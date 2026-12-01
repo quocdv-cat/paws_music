@@ -2,6 +2,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/services/update/update_models.dart';
@@ -241,8 +242,8 @@ class _AppShellState extends ConsumerState<AppShell>
       AppRoutes.explore => 1,
       AppRoutes.library => 2,
       AppRoutes.favorites => 2,
-      AppRoutes.playlists => 3,
-      AppRoutes.settings => 4,
+      AppRoutes.playlists => 2,
+      AppRoutes.settings => 3,
       _ => 0,
     };
 
@@ -250,7 +251,6 @@ class _AppShellState extends ConsumerState<AppShell>
       strings.navHome,
       strings.navExplore,
       strings.navLibrary,
-      strings.navPlaylists,
       strings.navSettings,
     ];
 
@@ -280,6 +280,7 @@ class _AppShellState extends ConsumerState<AppShell>
               elevation: 0,
               selectedIndex: selectedIndex,
               onDestinationSelected: (index) {
+                HapticFeedback.selectionClick();
                 final destination = appNavigationItems[index];
                 context.go(destination.route);
               },
@@ -288,6 +289,7 @@ class _AppShellState extends ConsumerState<AppShell>
                   NavigationDestination(
                     label: labels[i],
                     icon: Icon(appNavigationItems[i].icon),
+                    selectedIcon: Icon(appNavigationItems[i].selectedIcon),
                   ),
               ],
             ),

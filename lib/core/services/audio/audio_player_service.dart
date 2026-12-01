@@ -10,6 +10,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../models/song.dart';
+import '../youtube/youtube_backend.dart';
 import '../youtube/youtube_music_service.dart';
 import 'equalizer_service.dart';
 
@@ -579,13 +580,14 @@ class AudioPlayerService {
 
     try {
       Uri audioUri;
+      String? ytmVideoId;
       if (song.filePath.startsWith('ytm://')) {
-        final videoId = YouTubeMusicService.extractVideoId(song.filePath);
-        if (videoId == null) {
+        ytmVideoId = YouTubeMusicService.extractVideoId(song.filePath);
+        if (ytmVideoId == null) {
           throw StateError('Invalid YouTube Music ID');
         }
-        final resolved = await YouTubeMusicService.instance.resolveAudioStream(
-          videoId,
+        final resolved = await YouTubeBackend.instance.resolveStream(
+          ytmVideoId,
           quality: _streamQuality,
         );
         audioUri = Uri.parse(resolved.url);
@@ -609,23 +611,53 @@ class AudioPlayerService {
             : Uri.file(art);
       }
 
-      await _player.setAudioSource(
-        AudioSource.uri(
-          audioUri,
-          tag: MediaItem(
-            id: song.id,
-            album: song.album,
-            title: song.title,
-            artist: song.artist,
-            artUri: artUri,
-          ),
-        ),
+      final mediaItem = MediaItem(
+        id: song.id,
+        album: song.album,
+        title: song.title,
+        artist: song.artist,
+        artUri: artUri,
       );
+
+      try {
+        await _player.setAudioSource(
+          AudioSource.uri(audioUri, tag: mediaItem),
+        );
+      } catch (e) {
+        // Retry once with force-refreshed stream URL for expired YouTube streams
+        if (ytmVideoId != null) {
+          final refreshed = await YouTubeBackend.instance.resolveStream(
+            ytmVideoId,
+            quality: _streamQuality,
+            forceRefresh: true,
+          );
+          song = song.copyWith(
+            format: refreshed.format,
+            bitrate: refreshed.bitrateKbps,
+          );
+          _queue[index] = song;
+          await _player.setAudioSource(
+            AudioSource.uri(Uri.parse(refreshed.url), tag: mediaItem),
+          );
+        } else {
+          rethrow;
+        }
+      }
+
       final s = _stateController.value;
       _stateController.add(s.copyWith(currentSong: song, currentIndex: index, duration: _player.duration ?? Duration.zero));
 
       if (_crossfadeSeconds > 0) {
         unawaited(_fadeVolume(0.0, _baseVolume, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000))));
+      }
+
+      if (index + 1 < _queue.length) {
+        unawaited(
+          YouTubeBackend.instance.prefetchStream(
+            _queue[index + 1],
+            quality: _streamQuality,
+          ),
+        );
       }
     } catch (e) {
       // Keep song metadata for UI display even on missing/broken file or test environment

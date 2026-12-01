@@ -198,7 +198,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
     try {
       final localSong =
-          await YouTubeMusicService.instance.downloadTrackToLocal(song);
+          await ref.read(youtubeBackendProvider).downloadToLocal(song);
       await ref.read(songRepositoryProvider).upsertSongs([localSong]);
       ref.invalidate(librarySongsProvider);
       ref.invalidate(albumsListProvider);
@@ -232,7 +232,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     await playerSvc.play();
 
     try {
-      final related = await YouTubeMusicService.instance.getRelatedSongs(videoId);
+      final related =
+          await ref.read(youtubeBackendProvider).getRelatedTracks(videoId);
       for (final track in related) {
         await playerSvc.addToQueue(track);
       }

@@ -490,7 +490,7 @@ class SettingsScreen extends ConsumerWidget {
           _buildSectionHeader(context, 'About', Icons.info_outline_rounded),
           ListTile(
             title: const Text('App Version'),
-            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.3.0 (Build 4)'),
+            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.4.0 (Build 5)'),
           ),
           const ListTile(
             title: Text('Supported Formats'),
@@ -503,7 +503,7 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => showLicensePage(
               context: context,
               applicationName: 'Paws Music',
-              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.3.0+4',
+              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.4.0+5',
             ),
           ),
           const SizedBox(height: 40),
@@ -1076,7 +1076,7 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
-    final current = state.currentVersion?.displayVersion ?? '1.3.0 (Build 4)';
+    final current = state.currentVersion?.displayVersion ?? '1.4.0 (Build 5)';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''
