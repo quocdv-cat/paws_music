@@ -4,6 +4,7 @@ abstract final class AppRoutes {
   static const splash = '/splash';
   static const home = '/';
   static const explore = '/explore';
+  static const radio = '/radio';
   static const library = '/library';
   static const search = '/search';
   static const playlists = '/playlists';
@@ -43,10 +44,16 @@ const List<AppNavigationItem> appNavigationItems = <AppNavigationItem>[
     route: AppRoutes.home,
   ),
   AppNavigationItem(
-    label: 'Explore',
+    label: 'New',
     icon: Icons.grid_view_outlined,
     selectedIcon: Icons.grid_view_rounded,
     route: AppRoutes.explore,
+  ),
+  AppNavigationItem(
+    label: 'Radio',
+    icon: Icons.radio_outlined,
+    selectedIcon: Icons.radio_rounded,
+    route: AppRoutes.radio,
   ),
   AppNavigationItem(
     label: 'Library',

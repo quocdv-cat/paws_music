@@ -6,8 +6,32 @@ class AppStrings {
   final String navHome;
   final String navExplore;
   final String navNew;
+  final String navRadio;
   final String navLibrary;
   final String navSearch;
+  final String radioTitle;
+  final String radioSubtitle;
+  final String ytmRadioMixes;
+  final String ytmRadioMixesSub;
+  final String liveInternetRadio;
+  final String liveBadge;
+  final String addCustomStream;
+  final String customStreamDialogTitle;
+  final String stationNameLabel;
+  final String stationGenreLabel;
+  final String streamUrlLabel;
+  final String addStationAction;
+  final String invalidStreamUrl;
+  final String stationNameRequired;
+  final String customBadge;
+  final String nowStreaming;
+  final String radioStationAdded;
+  final String searchTitle;
+  final String filterYouTubeMusic;
+  final String recentSearches;
+  final String clearAll;
+  final String browseGenres;
+  final String noGenresYet;
   final String albumsAndSingles;
   final String musicVideos;
   final String moodsAndGenres;
@@ -259,6 +283,30 @@ class AppStrings {
         close = 'Close',
         updateSourceUrl = 'Update Manifest URL',
         navNew = 'New',
+        navRadio = 'Radio',
+        radioTitle = 'Radio',
+        radioSubtitle = 'Stations, mixes & live streams',
+        ytmRadioMixes = 'YouTube Music Mixes',
+        ytmRadioMixesSub = 'Mood & artist radio queues',
+        liveInternetRadio = 'Live Internet Radio',
+        liveBadge = 'LIVE',
+        addCustomStream = 'Add Stream URL',
+        customStreamDialogTitle = 'Add Custom Radio Stream',
+        stationNameLabel = 'Station Name',
+        stationGenreLabel = 'Genre / Tag',
+        streamUrlLabel = 'Stream URL (http/https)',
+        addStationAction = 'Add Station',
+        invalidStreamUrl = 'Enter a valid http:// or https:// stream URL',
+        stationNameRequired = 'Please enter a station name',
+        customBadge = 'CUSTOM',
+        nowStreaming = 'Streaming',
+        radioStationAdded = 'Added radio station',
+        searchTitle = 'Search',
+        filterYouTubeMusic = 'YouTube Music',
+        recentSearches = 'Recent Searches',
+        clearAll = 'Clear all',
+        browseGenres = 'Browse Genres',
+        noGenresYet = 'No music genres in library yet.',
         albumsAndSingles = 'Albums and singles',
         musicVideos = 'Music videos',
         moodsAndGenres = 'Moods & genres',
@@ -394,6 +442,30 @@ class AppStrings {
         close = 'Đóng',
         updateSourceUrl = 'URL Manifest cập nhật',
         navNew = 'Mới',
+        navRadio = 'Radio',
+        radioTitle = 'Radio',
+        radioSubtitle = 'Đài phát, mix nhạc & trực tuyến',
+        ytmRadioMixes = 'Mix từ YouTube Music',
+        ytmRadioMixesSub = 'Danh sách phát theo tâm trạng & nghệ sĩ',
+        liveInternetRadio = 'Đài Radio trực tuyến',
+        liveBadge = 'TRỰC TIẾP',
+        addCustomStream = 'Thêm URL phát',
+        customStreamDialogTitle = 'Thêm đài Radio tùy chỉnh',
+        stationNameLabel = 'Tên đài',
+        stationGenreLabel = 'Thể loại / Nhãn',
+        streamUrlLabel = 'URL phát (http/https)',
+        addStationAction = 'Thêm đài',
+        invalidStreamUrl = 'Nhập URL http:// hoặc https:// hợp lệ',
+        stationNameRequired = 'Vui lòng nhập tên đài',
+        customBadge = 'TỰ THÊM',
+        nowStreaming = 'Đang phát',
+        radioStationAdded = 'Đã thêm đài radio',
+        searchTitle = 'Tìm kiếm',
+        filterYouTubeMusic = 'YouTube Music',
+        recentSearches = 'Tìm kiếm gần đây',
+        clearAll = 'Xóa tất cả',
+        browseGenres = 'Khám phá thể loại',
+        noGenresYet = 'Chưa có thể loại nhạc nào trong thư viện.',
         albumsAndSingles = 'Đĩa nhạc và đĩa đơn',
         musicVideos = 'Video nhạc',
         moodsAndGenres = 'Tâm trạng & thể loại',

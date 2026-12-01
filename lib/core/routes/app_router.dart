@@ -26,6 +26,7 @@ import '../../screens/player/player_screen.dart';
 import '../../screens/playlists/playlists_screen.dart';
 import '../../screens/playlists/playlist_detail_screen.dart';
 import '../../screens/queue/queue_screen.dart';
+import '../../screens/radio/radio_screen.dart';
 import '../../screens/search/search_screen.dart';
 import '../../screens/settings/settings_screen.dart';
 import '../../screens/song_details/song_details_screen.dart';
@@ -51,6 +52,10 @@ class AppRouter {
           GoRoute(
             path: AppRoutes.explore,
             builder: (context, state) => const ExploreScreen(),
+          ),
+          GoRoute(
+            path: AppRoutes.radio,
+            builder: (context, state) => const RadioScreen(),
           ),
           GoRoute(
             path: AppRoutes.library,
@@ -244,16 +249,18 @@ class _AppShellState extends ConsumerState<AppShell>
     final selectedIndex = switch (location) {
       AppRoutes.home => 0,
       AppRoutes.explore => 1,
-      AppRoutes.library => 2,
-      AppRoutes.favorites => 2,
-      AppRoutes.playlists => 2,
-      AppRoutes.search => 3,
+      AppRoutes.radio => 2,
+      AppRoutes.library => 3,
+      AppRoutes.favorites => 3,
+      AppRoutes.playlists => 3,
+      AppRoutes.search => 4,
       _ => 0,
     };
 
     final labels = [
       strings.navHome,
       strings.navNew,
+      strings.navRadio,
       strings.navLibrary,
       strings.navSearch,
     ];
@@ -318,7 +325,7 @@ class _FloatingPillNavBar extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       child: GlassContainer(
         key: const Key('floating_pill_nav_bar'),
         borderRadius: BorderRadius.circular(34),
@@ -328,12 +335,13 @@ class _FloatingPillNavBar extends StatelessWidget {
         child: SizedBox(
           height: 64,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(
               children: [
                 for (var i = 0; i < appNavigationItems.length; i++)
                   Expanded(
                     child: _FloatingNavItem(
+                      key: ValueKey('nav_tab_${appNavigationItems[i].route}'),
                       label: labels[i],
                       icon: appNavigationItems[i].icon,
                       selectedIcon: appNavigationItems[i].selectedIcon,
@@ -352,6 +360,7 @@ class _FloatingPillNavBar extends StatelessWidget {
 
 class _FloatingNavItem extends StatelessWidget {
   const _FloatingNavItem({
+    super.key,
     required this.label,
     required this.icon,
     required this.selectedIcon,
@@ -371,40 +380,51 @@ class _FloatingNavItem extends StatelessWidget {
     final activeColor = colorScheme.onSurface;
     final inactiveColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Center(
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected
-                ? colorScheme.onSurface.withValues(alpha: 0.11)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                selected ? selectedIcon : icon,
-                size: 22,
-                color: selected ? activeColor : inactiveColor,
+    return Semantics(
+      label: label,
+      selected: selected,
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          height: double.infinity,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              decoration: BoxDecoration(
+                color: selected
+                    ? colorScheme.onSurface.withValues(alpha: 0.11)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(24),
               ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? activeColor : inactiveColor,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    selected ? selectedIcon : icon,
+                    size: 21,
+                    color: selected ? activeColor : inactiveColor,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10.0,
+                      height: 1.15,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected ? activeColor : inactiveColor,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
