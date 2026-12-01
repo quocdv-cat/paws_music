@@ -20,8 +20,8 @@ class MethodChannelAndroidUpdateBridge implements AndroidUpdateBridge {
 
   static const AppVersionInfo _fallbackInfo = AppVersionInfo(
     packageName: 'com.example.paws_music',
-    versionName: '1.3.0',
-    versionCode: 4,
+    versionName: '1.4.0',
+    versionCode: 5,
   );
 
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;

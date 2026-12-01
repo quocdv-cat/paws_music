@@ -80,7 +80,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         children: [
           if (_selectedGenreFilter == null) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
               child: Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -98,6 +98,33 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 }).toList(),
               ),
             ),
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  ActionChip(
+                    avatar: const Icon(Icons.playlist_play_rounded, size: 17),
+                    label: const Text('Playlists'),
+                    onPressed: () => context.push(AppRoutes.playlists),
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    avatar: const Icon(Icons.favorite_outline_rounded, size: 17),
+                    label: const Text('Favorites'),
+                    onPressed: () => context.push(AppRoutes.favorites),
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    avatar: const Icon(Icons.play_circle_outline_rounded, size: 17),
+                    label: const Text('YouTube Music'),
+                    onPressed: () => context.go(AppRoutes.explore),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(

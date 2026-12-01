@@ -10,6 +10,7 @@ import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/core/services/lyrics/lrc_parser.dart';
 import 'package:paws_music/core/services/lyrics/lrclib_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_auth_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_backend.dart';
 import 'package:paws_music/core/services/youtube/youtube_innertube_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
 import 'package:paws_music/models/song.dart';
@@ -503,6 +504,128 @@ void main() {
       expect(homeTracks.first.title, 'Nàng Thơ');
       expect(homeTracks.first.artist, 'Hoàng Dũng');
       expect(homeTracks.first.filePath, 'ytm://homeVid01');
+    });
+
+    test('YouTubeBackend caches streams, supports forceRefresh & prefetches next track', () async {
+      var resolveCount = 0;
+      var homeRequestCount = 0;
+
+      const session = YouTubeAccountSession(
+        cookie: 'SAPISID=backend_sapisid; SID=ok',
+        visitorData: 'vis_backend',
+      );
+
+      final mockClient = MockClient((request) async {
+        homeRequestCount++;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'contents': {
+                'singleColumnBrowseResultsRenderer': {
+                  'tabs': [
+                    {
+                      'tabRenderer': {
+                        'content': {
+                          'sectionListRenderer': {
+                            'contents': [
+                              {
+                                'musicCarouselShelfRenderer': {
+                                  'contents': [
+                                    {
+                                      'musicTwoRowItemRenderer': {
+                                        'title': {
+                                          'runs': [
+                                            {'text': 'Personalized Hit #$homeRequestCount'},
+                                          ],
+                                        },
+                                        'subtitle': {
+                                          'runs': [
+                                            {'text': 'Artist'},
+                                          ],
+                                        },
+                                        'navigationEndpoint': {
+                                          'watchEndpoint': {
+                                            'videoId': 'vid_$homeRequestCount',
+                                          },
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final backend = YouTubeBackend(
+        innerTubeService: YouTubeInnerTubeService(client: mockClient),
+        streamResolverOverride: (videoId, {quality = StreamQuality.high}) async {
+          resolveCount++;
+          return ResolvedAudioStream(
+            url: 'https://stream.example.com/$videoId?n=$resolveCount',
+            format: 'OPUS',
+            bitrateKbps: 160,
+          );
+        },
+      );
+
+      final first = await backend.resolveStream('abc123');
+      final second = await backend.resolveStream('abc123');
+      expect(resolveCount, 1);
+      expect(first.url, second.url);
+
+      final refreshed = await backend.resolveStream('abc123', forceRefresh: true);
+      expect(resolveCount, 2);
+      expect(refreshed.url, isNot(first.url));
+
+      final nextSong = Song(
+        id: 'ytm_next99',
+        title: 'Next',
+        artist: 'Artist',
+        album: 'YTM',
+        albumArtist: 'Artist',
+        genre: 'Pop',
+        year: 2026,
+        trackNumber: 0,
+        discNumber: 0,
+        duration: 180000,
+        filePath: 'ytm://next99',
+        fileName: 'next99.webm',
+        format: 'YTM',
+        bitrate: 160,
+        sampleRate: 48000,
+        fileSize: 0,
+        artworkPath: null,
+        dateAdded: DateTime.now(),
+        playCount: 0,
+        isFavorite: false,
+      );
+
+      await backend.prefetchStream(nextSong);
+      expect(resolveCount, 3);
+      await backend.resolveStream('next99');
+      expect(resolveCount, 3); // Served from prefetched cache
+
+      final feed1 = await backend.getHomeFeed(session: session, category: 'For You');
+      final feed2 = await backend.getHomeFeed(session: session, category: 'For You');
+      expect(homeRequestCount, 1);
+      expect(feed1.first.title, feed2.first.title);
+
+      backend.invalidateUserCache();
+      final feed3 = await backend.getHomeFeed(session: session, category: 'For You');
+      expect(homeRequestCount, 2);
+      expect(feed3.first.title, 'Personalized Hit #2');
     });
 
     test('YouTubeMusicService helpers parse ytm:// paths', () {

@@ -1,50 +1,97 @@
 import 'package:flutter/material.dart';
 
 abstract final class AppTheme {
-  static ThemeData lightTheme = ThemeData(
-    useMaterial3: true,
+  static const Color _brandSeed = Color(0xFF1DB954);
+
+  static ThemeData _buildTheme({
+    required ColorScheme colorScheme,
+    required Color scaffoldBackground,
+    required Color cardColor,
+    required Color cardBorderColor,
+    Color? navigationBarBg,
+    Color? appBarBg,
+  }) {
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: colorScheme,
+      scaffoldBackgroundColor: scaffoldBackground,
+      appBarTheme: AppBarTheme(
+        centerTitle: false,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        backgroundColor: appBarBg ?? scaffoldBackground,
+        surfaceTintColor: Colors.transparent,
+      ),
+      cardTheme: CardThemeData(
+        color: cardColor,
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: cardBorderColor, width: 1),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        showDragHandle: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        height: 68,
+        backgroundColor: navigationBarBg ?? Colors.transparent,
+        elevation: 0,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+      dividerTheme: DividerThemeData(
+        color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+        thickness: 0.8,
+      ),
+    );
+  }
+
+  static final ThemeData lightTheme = _buildTheme(
     colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xFF1DB954),
+      seedColor: _brandSeed,
       brightness: Brightness.light,
     ),
-    scaffoldBackgroundColor: const Color(0xFFF6F7FB),
-    appBarTheme: const AppBarTheme(
-      centerTitle: true,
-      elevation: 0,
-    ),
+    scaffoldBackground: const Color(0xFFF6F7FB),
+    cardColor: Colors.white,
+    cardBorderColor: const Color(0xFFE6E8EF),
   );
 
-  static ThemeData darkTheme = ThemeData(
-    useMaterial3: true,
+  static final ThemeData darkTheme = _buildTheme(
     colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xFF1DB954),
+      seedColor: _brandSeed,
       brightness: Brightness.dark,
+      surface: const Color(0xFF0D0F14),
     ),
-    scaffoldBackgroundColor: const Color(0xFF111827),
-    appBarTheme: const AppBarTheme(
-      centerTitle: true,
-      elevation: 0,
-    ),
+    scaffoldBackground: const Color(0xFF0D0F14),
+    cardColor: const Color(0xFF171B24),
+    cardBorderColor: Colors.white.withValues(alpha: 0.08),
   );
 
-  static ThemeData oledDarkTheme = ThemeData(
-    useMaterial3: true,
+  static final ThemeData oledDarkTheme = _buildTheme(
     colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xFF1DB954),
+      seedColor: _brandSeed,
       brightness: Brightness.dark,
       surface: Colors.black,
     ),
-    scaffoldBackgroundColor: Colors.black,
-    cardTheme: const CardThemeData(
-      color: Color(0xFF0E0E0E),
-    ),
-    navigationBarTheme: const NavigationBarThemeData(
-      backgroundColor: Colors.black,
-    ),
-    appBarTheme: const AppBarTheme(
-      centerTitle: true,
-      elevation: 0,
-      backgroundColor: Colors.black,
-    ),
+    scaffoldBackground: Colors.black,
+    cardColor: const Color(0xFF0D0D0D),
+    cardBorderColor: Colors.white.withValues(alpha: 0.09),
+    navigationBarBg: Colors.black,
+    appBarBg: Colors.black,
   );
 }

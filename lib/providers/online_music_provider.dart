@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/youtube/youtube_auth_service.dart';
+import '../core/services/youtube/youtube_backend.dart';
 import '../core/services/youtube/youtube_innertube_service.dart';
 import '../core/services/youtube/youtube_music_service.dart';
 import '../models/song.dart';
@@ -15,6 +16,10 @@ final youtubeAuthServiceProvider = Provider<YouTubeAuthService>((ref) {
 
 final youtubeInnerTubeServiceProvider = Provider<YouTubeInnerTubeService>((ref) {
   return YouTubeInnerTubeService();
+});
+
+final youtubeBackendProvider = Provider<YouTubeBackend>((ref) {
+  return YouTubeBackend.instance;
 });
 
 class YtmSearchQueryNotifier extends Notifier<String> {
@@ -44,16 +49,16 @@ final ytmCategoryProvider =
 class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
   @override
   Future<YouTubeAccountSession?> build() {
-    return ref.read(youtubeAuthServiceProvider).loadSession();
+    return ref.read(youtubeBackendProvider).loadSession();
   }
 
   Future<YouTubeAccountSession?> signInWithWebView() async {
-    final authService = ref.read(youtubeAuthServiceProvider);
-    final session = await authService.signInWithWebView();
+    final backend = ref.read(youtubeBackendProvider);
+    final session = await backend.signInWithWebView();
     if (session == null) return null;
 
-    final enriched = await _enrichAccountProfile(session);
-    await authService.saveSession(enriched);
+    final enriched = await _enrichAccountProfile(backend, session);
+    await backend.saveSession(enriched);
     state = AsyncData(enriched);
     _invalidateAccountData();
     return enriched;
@@ -64,15 +69,15 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     String visitorData = '',
     String dataSyncId = '',
   }) async {
-    final authService = ref.read(youtubeAuthServiceProvider);
-    final session = await authService.signInWithCookie(
+    final backend = ref.read(youtubeBackendProvider);
+    final session = await backend.signInWithCookie(
       rawCookie,
       visitorData: visitorData,
       dataSyncId: dataSyncId,
     );
 
-    final enriched = await _enrichAccountProfile(session);
-    await authService.saveSession(enriched);
+    final enriched = await _enrichAccountProfile(backend, session);
+    await backend.saveSession(enriched);
     state = AsyncData(enriched);
     _invalidateAccountData();
     return enriched;
@@ -82,24 +87,25 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     final current = state.asData?.value;
     if (current == null || !current.isValid) return;
 
-    final enriched = await _enrichAccountProfile(current);
-    await ref.read(youtubeAuthServiceProvider).saveSession(enriched);
+    final backend = ref.read(youtubeBackendProvider);
+    backend.invalidateUserCache();
+    final enriched = await _enrichAccountProfile(backend, current);
+    await backend.saveSession(enriched);
     state = AsyncData(enriched);
   }
 
   Future<void> signOut() async {
-    await ref.read(youtubeAuthServiceProvider).signOut();
+    await ref.read(youtubeBackendProvider).signOut();
     state = const AsyncData(null);
     _invalidateAccountData();
   }
 
   Future<YouTubeAccountSession> _enrichAccountProfile(
+    YouTubeBackend backend,
     YouTubeAccountSession session,
   ) async {
     try {
-      final profile = await ref
-          .read(youtubeInnerTubeServiceProvider)
-          .getAccountInfo(session);
+      final profile = await backend.getAccountInfo(session);
       if (profile != null) {
         return session.copyWith(
           accountName: profile.name,
@@ -114,6 +120,7 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
   }
 
   void _invalidateAccountData() {
+    ref.read(youtubeBackendProvider).invalidateUserCache();
     ref.invalidate(ytmLikedSongsProvider);
     ref.invalidate(ytmUserPlaylistsProvider);
     ref.invalidate(ytmPersonalizedHomeProvider);
@@ -129,14 +136,14 @@ final ytmAccountProvider =
 final ytmLikedSongsProvider = FutureProvider<List<Song>>((ref) async {
   final session = ref.watch(ytmAccountProvider).asData?.value;
   if (session == null || !session.isValid) return const [];
-  return ref.watch(youtubeInnerTubeServiceProvider).getLikedSongs(session);
+  return ref.watch(youtubeBackendProvider).getLikedSongs(session);
 });
 
 final ytmUserPlaylistsProvider =
     FutureProvider<List<YtmPlaylistInfo>>((ref) async {
   final session = ref.watch(ytmAccountProvider).asData?.value;
   if (session == null || !session.isValid) return const [];
-  return ref.watch(youtubeInnerTubeServiceProvider).getUserPlaylists(session);
+  return ref.watch(youtubeBackendProvider).getUserPlaylists(session);
 });
 
 final ytmPlaylistTracksProvider =
@@ -144,38 +151,30 @@ final ytmPlaylistTracksProvider =
   final session = ref.watch(ytmAccountProvider).asData?.value;
   if (session == null || !session.isValid) return const [];
   return ref
-      .watch(youtubeInnerTubeServiceProvider)
+      .watch(youtubeBackendProvider)
       .getPlaylistTracks(session, browseId);
 });
 
 final ytmPersonalizedHomeProvider = FutureProvider<List<Song>>((ref) async {
   final session = ref.watch(ytmAccountProvider).asData?.value;
   if (session == null || !session.isValid) return const [];
-  return ref
-      .watch(youtubeInnerTubeServiceProvider)
-      .getPersonalizedHome(session);
+  return ref.watch(youtubeBackendProvider).getPersonalizedHome(session);
+});
+
+final ytmRelatedTracksProvider =
+    FutureProvider.family<List<Song>, String>((ref, videoId) async {
+  if (videoId.trim().isEmpty) return const [];
+  return ref.watch(youtubeBackendProvider).getRelatedTracks(videoId);
 });
 
 final ytmTracksProvider = FutureProvider<List<Song>>((ref) async {
-  final service = ref.watch(youtubeMusicServiceProvider);
+  final backend = ref.watch(youtubeBackendProvider);
   final query = ref.watch(ytmSearchQueryProvider).trim();
   if (query.isNotEmpty) {
-    return service.searchTracks(query);
+    return backend.searchTracks(query);
   }
 
   final category = ref.watch(ytmCategoryProvider);
   final session = ref.watch(ytmAccountProvider).asData?.value;
-  if (category == 'For You' && session != null && session.isValid) {
-    try {
-      final homeSongs = await ref
-          .read(youtubeInnerTubeServiceProvider)
-          .getPersonalizedHome(session);
-      if (homeSongs.isNotEmpty) return homeSongs;
-    } catch (_) {
-      // Fallback to public picks on transient error
-    }
-    return service.getQuickPicks('Top Hits');
-  }
-
-  return service.getQuickPicks(category);
+  return backend.getHomeFeed(session: session, category: category);
 });

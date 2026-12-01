@@ -33,6 +33,15 @@ class AppStrings {
   final String ytmYourPlaylists;
   final String ytmForYou;
   final String ytmSignInWithCookie;
+  final String ytmQuickPicks;
+  final String upNext;
+  final String relatedTracks;
+  final String seeAll;
+  final String playAll;
+  final String shuffleAll;
+  final String searchHint;
+  final String scanLocalMusic;
+  final String history;
   final String playNow;
   final String playNext;
   final String addToQueue;
@@ -127,6 +136,15 @@ class AppStrings {
         ytmYourPlaylists = 'Your Playlists',
         ytmForYou = 'For You',
         ytmSignInWithCookie = 'Import Cookie Manually',
+        ytmQuickPicks = 'YouTube Music Picks',
+        upNext = 'Up Next',
+        relatedTracks = 'Related',
+        seeAll = 'See all',
+        playAll = 'Play all',
+        shuffleAll = 'Shuffle',
+        searchHint = 'Search songs, artists, albums...',
+        scanLocalMusic = 'Scan Local Music',
+        history = 'History',
         playNow = 'Play Now',
         playNext = 'Play Next',
         addToQueue = 'Add to Queue',
@@ -216,6 +234,15 @@ class AppStrings {
         ytmYourPlaylists = 'Playlist của bạn',
         ytmForYou = 'Dành cho bạn',
         ytmSignInWithCookie = 'Nhập Cookie thủ công',
+        ytmQuickPicks = 'Gợi ý YouTube Music',
+        upNext = 'Tiếp theo',
+        relatedTracks = 'Liên quan',
+        seeAll = 'Xem tất cả',
+        playAll = 'Phát tất cả',
+        shuffleAll = 'Trộn bài',
+        searchHint = 'Tìm bài hát, nghệ sĩ, album...',
+        scanLocalMusic = 'Quét nhạc trên máy',
+        history = 'Lịch sử',
         playNow = 'Phát ngay',
         playNext = 'Phát tiếp theo',
         addToQueue = 'Thêm vào hàng đợi',
