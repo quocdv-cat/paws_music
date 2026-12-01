@@ -1,0 +1,219 @@
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../core/services/database/app_database.dart';
+import '../models/song.dart';
+
+class PlaylistRepository {
+  PlaylistRepository(this.database);
+
+  final AppDatabase database;
+
+  /// Get all playlists
+  Future<List<PlaylistData>> getAllPlaylists() async {
+    final rows = await (database.select(database.playlists)
+          ..orderBy([(t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc)]))
+        .get();
+    return rows.map((row) => PlaylistData.fromDriftRow(row)).toList();
+  }
+
+  /// Create a new playlist
+  Future<String> createPlaylist({
+    required String name,
+    String? description,
+    String? cover,
+  }) async {
+    final id = const Uuid().v4();
+    await database.into(database.playlists).insert(
+      PlaylistsCompanion(
+        id: Value(id),
+        name: Value(name),
+        description: Value(description ?? ''),
+        cover: Value(cover),
+      ),
+    );
+    return id;
+  }
+
+  /// Get playlist with songs
+  Future<PlaylistWithSongs?> getPlaylistWithSongs(String playlistId) async {
+    final playlist = await (database.select(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .getSingleOrNull();
+
+    if (playlist == null) return null;
+
+    final entries = await (database.select(database.playlistEntries)
+          ..where((e) => e.playlistId.equals(playlistId))
+          ..orderBy([(e) => OrderingTerm(expression: e.position)]))
+        .get();
+
+    final songs = <Song>[];
+    for (final entry in entries) {
+      final song = await (database.select(database.musicSongs)
+            ..where((s) => s.id.equals(entry.songId)))
+          .getSingleOrNull();
+      if (song != null) {
+        songs.add(Song.fromDriftRow(song));
+      }
+    }
+
+    return PlaylistWithSongs(
+      id: playlist.id,
+      name: playlist.name,
+      description: playlist.description,
+      cover: playlist.cover,
+      songs: songs,
+    );
+  }
+
+  /// Add song to playlist
+  Future<void> addSongToPlaylist(String playlistId, String songId) async {
+    final exists = await (database.select(database.playlistEntries)
+          ..where((e) =>
+              e.playlistId.equals(playlistId) &
+              e.songId.equals(songId)))
+        .getSingleOrNull();
+
+    if (exists != null) return; // Already in playlist
+
+    final maxPos = database.playlistEntries.position.max();
+    final query = database.selectOnly(database.playlistEntries)
+      ..where(database.playlistEntries.playlistId.equals(playlistId))
+      ..addColumns([maxPos]);
+    final maxRow = await query.getSingleOrNull();
+    final maxPosition = maxRow?.read(maxPos) ?? -1;
+
+    await database.into(database.playlistEntries).insert(
+      PlaylistEntriesCompanion(
+        playlistId: Value(playlistId),
+        songId: Value(songId),
+        position: Value(maxPosition + 1),
+      ),
+    );
+  }
+
+  /// Remove song from playlist
+  Future<void> removeSongFromPlaylist(String playlistId, String songId) async {
+    await (database.delete(database.playlistEntries)
+          ..where((e) =>
+              e.playlistId.equals(playlistId) &
+              e.songId.equals(songId)))
+        .go();
+  }
+
+  /// Reorder songs in playlist
+  Future<void> reorderPlaylistSong(
+    String playlistId,
+    String songId,
+    int newPosition,
+  ) async {
+    await (database.update(database.playlistEntries)
+          ..where((e) =>
+              e.playlistId.equals(playlistId) &
+              e.songId.equals(songId)))
+        .write(PlaylistEntriesCompanion(position: Value(newPosition)));
+  }
+
+  /// Update playlist details (name and optional description)
+  Future<void> updatePlaylist(String playlistId, String name, [String? description]) async {
+    await (database.update(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .write(PlaylistsCompanion(
+      name: Value(name),
+      description: description != null ? Value(description) : const Value.absent(),
+    ));
+  }
+
+  /// Rename playlist
+  Future<void> renamePlaylist(String playlistId, String newName) async {
+    await (database.update(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .write(PlaylistsCompanion(name: Value(newName)));
+  }
+
+  /// Update playlist description
+  Future<void> updatePlaylistDescription(String playlistId, String description) async {
+    await (database.update(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .write(PlaylistsCompanion(description: Value(description)));
+  }
+
+  /// Update playlist cover
+  Future<void> updatePlaylistCover(String playlistId, String? cover) async {
+    await (database.update(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .write(PlaylistsCompanion(cover: Value(cover)));
+  }
+
+  /// Delete playlist
+  Future<void> deletePlaylist(String playlistId) async {
+    await (database.delete(database.playlistEntries)
+          ..where((e) => e.playlistId.equals(playlistId)))
+        .go();
+    await (database.delete(database.playlists)
+          ..where((p) => p.id.equals(playlistId)))
+        .go();
+  }
+
+  /// Get playlist song count
+  Future<int> getPlaylistSongCount(String playlistId) async {
+    final count = await (database.selectOnly(database.playlistEntries)
+          ..where(database.playlistEntries.playlistId.equals(playlistId)))
+        .get();
+    return count.length;
+  }
+
+  /// Get playlists (legacy)
+  Future<List<Playlist>> getPlaylists() async {
+    final rows = await database.select(database.playlists).get();
+    return rows.map((row) => Playlist(row.id, row.name, row.createdAt)).toList();
+  }
+}
+
+class Playlist {
+  const Playlist(this.id, this.name, this.createdAt);
+
+  final String id;
+  final String name;
+  final DateTime createdAt;
+}
+
+class PlaylistData {
+  final String id;
+  final String name;
+  final String description;
+  final String? cover;
+
+  PlaylistData({
+    required this.id,
+    required this.name,
+    required this.description,
+    this.cover,
+  });
+
+  factory PlaylistData.fromDriftRow(dynamic row) {
+    return PlaylistData(
+      id: row.id as String,
+      name: row.name as String,
+      description: row.description as String,
+      cover: row.cover as String?,
+    );
+  }
+}
+
+class PlaylistWithSongs {
+  final String id;
+  final String name;
+  final String description;
+  final String? cover;
+  final List<Song> songs;
+
+  PlaylistWithSongs({
+    required this.id,
+    required this.name,
+    required this.description,
+    this.cover,
+    required this.songs,
+  });
+}
