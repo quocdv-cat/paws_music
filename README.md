@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-1.5.0%2B8-1DB954?style=flat-square" alt="Version 1.5.0+8" />
+    <img src="https://img.shields.io/badge/version-1.5.1%2B9-1DB954?style=flat-square" alt="Version 1.5.1+9" />
     <img src="https://img.shields.io/badge/Flutter-3.44%2B-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.44+" />
     <img src="https://img.shields.io/badge/Dart-%5E3.12.2-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart ^3.12.2" />
     <img src="https://img.shields.io/badge/Platform-Android%20(SDK%2037)-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android" />
@@ -152,7 +152,7 @@ paws_music/
 │   └── widgets/                              # Reusable GlassContainer, MiniPlayer, ArtworkImage, dialogs
 ├── test/                                     # Unit, integration, performance & widget tests
 ├── update/manifest.json                      # Live OTA update manifest (versionCode, sha256, changelog)
-└── pubspec.yaml                              # Dependencies, version (1.5.0+8), assets & GoogleSans font config
+└── pubspec.yaml                              # Dependencies, version (1.5.1+9), assets & GoogleSans font config
 ```
 
 | Module | Key Files / Symbols | Responsibility |
@@ -219,7 +219,7 @@ flutter test --no-pub -j 2
 
 ## 📦 Release APK Build & Signing Overview
 
-1. **Bump `version` in `pubspec.yaml`** (for example, `1.5.0+8` → `versionName = 1.5.0`, `versionCode = 8`).
+1. **Bump `version` in `pubspec.yaml`** (for example, `1.5.1+9` → `versionName = 1.5.1`, `versionCode = 9`).
 2. **Build the release APK**:
    ```bash
    flutter build apk --release

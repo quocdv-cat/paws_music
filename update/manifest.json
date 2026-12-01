@@ -1,16 +1,16 @@
 {
-  "versionCode": 8,
-  "versionName": "1.5.0",
+  "versionCode": 9,
+  "versionName": "1.5.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.5.0/app-release.apk",
-  "sha256": "A297A7502F341BB44535B5160F924EDFCCFBBBA5D3999ED9AE3452FCE5410F30",
-  "fileSize": 74335900,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.5.1/app-release.apk",
+  "sha256": "7AD5FADF81BEA129A21E0C0705FD23135D1CBE12CD70D4D8EE03170F285BD002",
+  "fileSize": 74778976,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Đưa YouTube Music trực tiếp ra màn hình Trang chủ kèm nút hồ sơ góc trên bên phải mở Cài đặt",
-    "Thiết kế lại giao diện Cài đặt dạng Bento Grid 2 cột và thanh điều hướng / MiniPlayer dạng pill kính mờ nổi",
-    "Thiết kế lại màn hình Mới (Explore) với Đĩa nhạc & đĩa đơn, Video nhạc 4 hàng cuộn ngang và feed FEmusic_explore",
-    "Thiết kế lại Thư viện (THƯ VIỆN) và Danh sách phát với nghệ sĩ theo dõi, bộ lọc nhanh, tìm kiếm tại chỗ và lưới thẻ vuông lớn 2 cột",
-    "Sửa lỗi ArtworkImage khi hiển thị thẻ lưới kích thước linh hoạt và tối ưu bố cục nút yêu thích"
+    "Chi tiết Playlist toàn màn hình kiểu Square với ảnh bìa / ghép 4 ảnh tràn viền, nút Tìm kiếm & Thêm kính mờ, Phát và Trộn bài cho cả Playlist cục bộ và YouTube Music",
+    "Thêm tab Radio riêng biệt (Mix từ YouTube Music & Đài trực tuyến) cùng thanh điều hướng pill kính mờ 5 tab và màn hình Tìm kiếm mới",
+    "Nâng cấp toàn diện giao diện Player OLED, Lời bài hát Karaoke đồng bộ, Equalizer đường cong tần số và Hàng đợi phát",
+    "Tối ưu hiệu năng DB, xử lý rò rỉ bộ nhớ, giới hạn cache, sửa lỗi điều hướng/edge-case và nâng cao khả năng truy cập (144/144 test pass)",
+    "Cập nhật hoàn chỉnh tài liệu README.md cho thương hiệu Pawse"
   ]
 }
