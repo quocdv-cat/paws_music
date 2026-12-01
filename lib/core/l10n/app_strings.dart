@@ -104,7 +104,7 @@ class AppStrings {
 
   const AppStrings.en()
       : language = AppLanguage.en,
-        appTitle = 'Paws Music',
+        appTitle = 'Pawse',
         navHome = 'Home',
         navExplore = 'Explore',
         navLibrary = 'Library',
@@ -186,14 +186,14 @@ class AppStrings {
         later = 'Later',
         mandatoryUpdateBadge = 'Required Update',
         mandatoryUpdateNote =
-            'This version is no longer supported. Please update to continue using Paws Music.',
+            'This version is no longer supported. Please update to continue using Pawse.',
         downloadingUpdate = 'Downloading update...',
         verifyingApk = 'Verifying SHA-256 checksum & APK signature...',
         readyToInstall = 'Update verified and ready to install',
         installNow = 'Install Now',
         permissionRequiredTitle = 'Install Permission Required',
         permissionRequiredBody =
-            'Allow Paws Music to install unknown apps in Android Settings to finish updating without losing your data.',
+            'Allow Pawse to install unknown apps in Android Settings to finish updating without losing your data.',
         openSettings = 'Open Settings',
         retry = 'Retry',
         cancel = 'Cancel',
@@ -202,7 +202,7 @@ class AppStrings {
 
   const AppStrings.vi()
       : language = AppLanguage.vi,
-        appTitle = 'Paws Music',
+        appTitle = 'Pawse',
         navHome = 'Trang chủ',
         navExplore = 'Khám phá',
         navLibrary = 'Thư viện',
@@ -291,7 +291,7 @@ class AppStrings {
         installNow = 'Cài đặt ngay',
         permissionRequiredTitle = 'Cần cấp quyền cài đặt APK',
         permissionRequiredBody =
-            'Vui lòng bật "Cho phép cài đặt ứng dụng không rõ nguồn gốc" cho Paws Music để cập nhật đè mà không mất dữ liệu.',
+            'Vui lòng bật "Cho phép cài đặt ứng dụng không rõ nguồn gốc" cho Pawse để cập nhật đè mà không mất dữ liệu.',
         openSettings = 'Mở Cài đặt',
         retry = 'Thử lại',
         cancel = 'Hủy',

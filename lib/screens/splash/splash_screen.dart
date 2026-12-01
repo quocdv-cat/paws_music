@@ -78,40 +78,29 @@ class _SplashScreenState extends State<SplashScreen>
                     width: 104,
                     height: 104,
                     decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(28),
                       boxShadow: [
                         BoxShadow(
-                          color: theme.colorScheme.primary.withOpacity(0.2),
+                          color: theme.colorScheme.primary.withValues(alpha: 0.24),
                           blurRadius: 24,
                           offset: const Offset(0, 8),
                         ),
                       ],
                     ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Icon(
-                          Icons.pets_rounded,
-                          size: 56,
-                          color: theme.colorScheme.primary,
-                        ),
-                        Positioned(
-                          right: 18,
-                          bottom: 18,
-                          child: Icon(
-                            Icons.music_note_rounded,
-                            size: 24,
-                            color: theme.colorScheme.onPrimaryContainer,
-                          ),
-                        ),
-                      ],
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(28),
+                      child: Image.asset(
+                        'assets/images/app_logo.png',
+                        width: 104,
+                        height: 104,
+                        fit: BoxFit.cover,
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(height: 24),
                 Text(
-                  'Paws Music',
+                  'Pawse',
                   style: theme.textTheme.headlineMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                     color: theme.colorScheme.onSurface,

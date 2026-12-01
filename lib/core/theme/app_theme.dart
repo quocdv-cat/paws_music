@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 abstract final class AppTheme {
   static const Color _brandSeed = Color(0xFF1DB954);
+  static const String fontFamily = 'GoogleSans';
 
   static ThemeData _buildTheme({
     required ColorScheme colorScheme,
@@ -13,6 +14,7 @@ abstract final class AppTheme {
   }) {
     return ThemeData(
       useMaterial3: true,
+      fontFamily: fontFamily,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: scaffoldBackground,
       appBarTheme: AppBarTheme(

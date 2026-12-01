@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:paws_music/core/theme/app_theme.dart';
 import 'package:paws_music/widgets/animated_favorite_button.dart';
 import 'package:paws_music/widgets/animated_play_pause_button.dart';
 import 'package:paws_music/widgets/empty_state_view.dart';
@@ -191,6 +192,20 @@ void main() {
       );
 
       expect(find.byType(SkeletonBox), findsWidgets);
+    });
+  });
+
+  group('AppTheme Typography Tests', () {
+    test('uses GoogleSans fontFamily across all theme variants', () {
+      for (final theme in [
+        AppTheme.lightTheme,
+        AppTheme.darkTheme,
+        AppTheme.oledDarkTheme,
+      ]) {
+        expect(theme.textTheme.bodyMedium?.fontFamily, AppTheme.fontFamily);
+        expect(theme.textTheme.titleLarge?.fontFamily, AppTheme.fontFamily);
+        expect(AppTheme.fontFamily, 'GoogleSans');
+      }
     });
   });
 }

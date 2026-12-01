@@ -15,7 +15,7 @@ class App extends ConsumerWidget {
     final appearance = ref.watch(appearanceSettingsProvider).value ?? const AppearanceSettings();
 
     return MaterialApp.router(
-      title: 'Paws Music',
+      title: 'Pawse',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: appearance.usePureBlack ? AppTheme.oledDarkTheme : AppTheme.darkTheme,

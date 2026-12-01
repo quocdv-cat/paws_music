@@ -657,7 +657,7 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                         leading: Text(
                           tsLabel,
                           style: TextStyle(
-                            fontFamily: 'monospace',
+                            fontFeatures: const [FontFeature.tabularFigures()],
                             color: isSelected
                                 ? Theme.of(ctx).colorScheme.primary
                                 : Theme.of(ctx).colorScheme.onSurfaceVariant,

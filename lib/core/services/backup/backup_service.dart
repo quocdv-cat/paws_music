@@ -78,7 +78,7 @@ class BackupService {
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
-        text: 'Paws Music Library Backup',
+        text: 'Pawse Library Backup',
       ),
     );
     return file;

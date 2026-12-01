@@ -13,7 +13,7 @@ void main() async {
 
   await JustAudioBackground.init(
     androidNotificationChannelId: 'com.paws_music.channel.audio',
-    androidNotificationChannelName: 'Paws Music',
+    androidNotificationChannelName: 'Pawse',
     androidNotificationOngoing: true,
   );
 

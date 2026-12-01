@@ -490,7 +490,7 @@ class SettingsScreen extends ConsumerWidget {
           _buildSectionHeader(context, 'About', Icons.info_outline_rounded),
           ListTile(
             title: const Text('App Version'),
-            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.4.0 (Build 5)'),
+            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.4.2 (Build 7)'),
           ),
           const ListTile(
             title: Text('Supported Formats'),
@@ -502,8 +502,20 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => showLicensePage(
               context: context,
-              applicationName: 'Paws Music',
-              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.4.0+5',
+              applicationName: 'Pawse',
+              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.4.2+7',
+              applicationIcon: Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.asset(
+                    'assets/images/app_logo.png',
+                    width: 52,
+                    height: 52,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 40),

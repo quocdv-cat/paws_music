@@ -22,6 +22,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.byType(NavigationBar), findsOneWidget);
-    expect(find.text('Paws Music'), findsOneWidget);
+    expect(find.text('Pawse'), findsOneWidget);
   });
 }

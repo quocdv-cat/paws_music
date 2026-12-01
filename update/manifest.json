@@ -1,15 +1,14 @@
 {
-  "versionCode": 6,
-  "versionName": "1.4.1",
+  "versionCode": 7,
+  "versionName": "1.4.2",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.1/app-release.apk",
-  "sha256": "B626C2BA29EEC3D51A6B999A7948E8CC6D34285A5D5440EB7FCAC539CA1048AD",
-  "fileSize": 69984939,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.2/app-release.apk",
+  "sha256": "B879761BF0B81EBB261906AB3763CCCDEB9F470D916FA6E2FD64ADB3053AD210",
+  "fileSize": 74270936,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Sửa triệt để lỗi phát nhạc YouTube Music (HTTP 403): giải mã trực tiếp qua client VISIONOS kèm visitorData và bổ sung loopback proxy dự phòng",
-    "Sửa lỗi không quét được nhạc trên thiết bị Android mới bằng kênh native MediaStore + hỗ trợ URI content://",
-    "Sửa lỗi không phát được nhạc cục bộ: loại bỏ deadlock khởi tạo AudioPlayer/Equalizer, bổ sung MediaButtonReceiver và đồng bộ playQueue()",
-    "Sửa crash Dark Mode ở màn hình Discover (ShimmerSkeleton) và tăng độ tương phản nút Play/Pause trên MiniPlayer & Full Player"
+    "Đổi tên hiển thị ứng dụng thành Pawse trên toàn hệ thống và giao diện",
+    "Chuyển toàn bộ phông chữ ứng dụng sang bộ phông Google Sans (hỗ trợ đầy đủ tiếng Việt offline)",
+    "Cập nhật logo ứng dụng mới (Android Adaptive Icon đa mật độ, màn hình Home, Splash và Giấy phép)"
   ]
 }
