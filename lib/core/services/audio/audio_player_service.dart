@@ -1,0 +1,747 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+import 'package:rxdart/rxdart.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../models/song.dart';
+import '../youtube/youtube_music_service.dart';
+import 'equalizer_service.dart';
+
+enum RepeatMode { off, all, one }
+
+enum ShuffleMode { off, on }
+
+class PlayerStateModel {
+  const PlayerStateModel({
+    this.currentSong,
+    this.isPlaying = false,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+    this.queue = const [],
+    this.currentIndex = 0,
+    this.shuffleMode = ShuffleMode.off,
+    this.repeatMode = RepeatMode.off,
+    this.volume = 1.0,
+    this.speed = 1.0,
+    this.pitch = 1.0,
+    this.processingState = ProcessingState.idle,
+  });
+
+  final Song? currentSong;
+  final bool isPlaying;
+  final Duration position;
+  final Duration duration;
+  final List<Song> queue;
+  final int currentIndex;
+  final ShuffleMode shuffleMode;
+  final RepeatMode repeatMode;
+  final double volume;
+  final double speed;
+  final double pitch;
+  final ProcessingState processingState;
+
+  PlayerStateModel copyWith({
+    Song? currentSong,
+    bool clearCurrentSong = false,
+    bool? isPlaying,
+    Duration? position,
+    Duration? duration,
+    List<Song>? queue,
+    int? currentIndex,
+    ShuffleMode? shuffleMode,
+    RepeatMode? repeatMode,
+    double? volume,
+    double? speed,
+    double? pitch,
+    ProcessingState? processingState,
+  }) {
+    return PlayerStateModel(
+      currentSong: clearCurrentSong ? null : (currentSong ?? this.currentSong),
+      isPlaying: isPlaying ?? this.isPlaying,
+      position: position ?? this.position,
+      duration: duration ?? this.duration,
+      queue: queue ?? this.queue,
+      currentIndex: currentIndex ?? this.currentIndex,
+      shuffleMode: shuffleMode ?? this.shuffleMode,
+      repeatMode: repeatMode ?? this.repeatMode,
+      volume: volume ?? this.volume,
+      speed: speed ?? this.speed,
+      pitch: pitch ?? this.pitch,
+      processingState: processingState ?? this.processingState,
+    );
+  }
+}
+
+class AudioPlayerService {
+  AudioPlayerService._internal() {
+    _initAudioPlayer();
+    _init();
+  }
+
+  static final AudioPlayerService instance = AudioPlayerService._internal();
+
+  late final AudioPlayer _player;
+  AndroidEqualizer? _androidEqualizer;
+  AndroidLoudnessEnhancer? _androidLoudnessEnhancer;
+
+  final _stateController = BehaviorSubject<PlayerStateModel>.seeded(const PlayerStateModel());
+  Stream<PlayerStateModel> get stateStream => _stateController.stream;
+  PlayerStateModel get currentState => _stateController.value;
+
+  // Keep internal queue and shuffle list
+  final List<Song> _queue = [];
+  final List<Song> _shuffledOrder = [];
+
+  bool _rememberQueue = true;
+  int _crossfadeSeconds = 0;
+  bool _volumeNormalization = false;
+  double _baseVolume = 1.0;
+  StreamQuality _streamQuality = StreamQuality.high;
+  bool _fadeCancelled = false;
+
+  static const _keySavedQueue = 'player_saved_queue';
+  static const _keySavedIndex = 'player_saved_index';
+  static const _keyStreamQuality = 'player_stream_quality';
+
+  StreamQuality get streamQuality => _streamQuality;
+
+  Future<void> setStreamQuality(StreamQuality quality) async {
+    _streamQuality = quality;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyStreamQuality, quality.name);
+    } catch (_) {}
+    final s = _stateController.value;
+    _stateController.add(s.copyWith());
+  }
+
+  void _initAudioPlayer() {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        _androidEqualizer = AndroidEqualizer();
+        _androidLoudnessEnhancer = AndroidLoudnessEnhancer();
+        _player = AudioPlayer(
+          audioPipeline: AudioPipeline(
+            androidAudioEffects: [
+              _androidEqualizer!,
+              _androidLoudnessEnhancer!,
+            ],
+          ),
+        );
+        return;
+      } catch (_) {
+        _androidEqualizer = null;
+        _androidLoudnessEnhancer = null;
+      }
+    }
+    _player = AudioPlayer();
+  }
+
+  Future<void> _init() async {
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+
+      // Auto pause on headphone/bluetooth disconnection
+      session.becomingNoisyEventStream.listen((_) {
+        pause();
+      });
+
+      // Auto pause on incoming calls or audio interruptions
+      session.interruptionEventStream.listen((event) {
+        if (event.begin) {
+          pause();
+        }
+      });
+    } catch (_) {
+      // Ignore in test environments where AudioSession platform channel is unavailable
+    }
+
+    // Load persistent state & settings
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final volume = prefs.getDouble('player_volume') ?? 1.0;
+      _baseVolume = volume;
+      try {
+        await _player.setVolume(volume);
+      } catch (_) {}
+
+      _rememberQueue = prefs.getBool('settings_remember_queue') ?? true;
+      final qualityStr = prefs.getString(_keyStreamQuality) ?? 'high';
+      _streamQuality = StreamQuality.values.firstWhere(
+        (q) => q.name == qualityStr,
+        orElse: () => StreamQuality.high,
+      );
+      final defaultShuffle = prefs.getBool('settings_default_shuffle') ?? false;
+      final defaultRepeatStr = prefs.getString('settings_default_repeat') ?? 'off';
+      final defaultRepeat = switch (defaultRepeatStr) {
+        'all' => RepeatMode.all,
+        'one' => RepeatMode.one,
+        _ => RepeatMode.off,
+      };
+
+      var initialState = _stateController.value.copyWith(
+        volume: volume,
+        shuffleMode: defaultShuffle ? ShuffleMode.on : ShuffleMode.off,
+        repeatMode: defaultRepeat,
+      );
+      _stateController.add(initialState);
+
+      // Apply saved equalizer state
+      final eqState = await EqualizerService.instance.loadState();
+      await applyEqualizerState(eqState);
+
+      // Restore remembered queue if enabled
+      if (_rememberQueue) {
+        await _restoreQueueState(prefs);
+      }
+    } catch (_) {}
+
+    _player.positionStream.listen((pos) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(position: pos));
+    });
+
+    _player.durationStream.listen((dur) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(duration: dur ?? Duration.zero));
+    });
+
+    _player.playerStateStream.listen((ps) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(
+        isPlaying: ps.playing,
+        processingState: ps.processingState,
+      ));
+
+      if (ps.processingState == ProcessingState.completed) {
+        _handlePlaybackComplete();
+      }
+    });
+  }
+
+  // Public API
+  Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
+    _queue.clear();
+    _queue.addAll(songs);
+    _shuffledOrder.clear();
+    _shuffledOrder.addAll(_queue);
+
+    _updateState();
+    await _loadIndex(startIndex);
+  }
+
+  Future<void> addToQueue(Song song) async {
+    _queue.add(song);
+    _shuffledOrder.add(song);
+    _updateState();
+  }
+
+  Future<void> playIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    await _loadIndex(index);
+    await play();
+  }
+
+  Future<void> play() async {
+    try {
+      await _player.play();
+    } catch (_) {}
+  }
+
+  Future<void> pause() async {
+    try {
+      await _player.pause();
+    } catch (_) {}
+  }
+
+  Future<void> stop() async {
+    try {
+      await _player.stop();
+    } catch (_) {}
+  }
+
+  Future<void> seek(Duration position) async {
+    try {
+      await _player.seek(position);
+    } catch (_) {}
+  }
+
+  Future<void> setVolume(double volume) async {
+    _baseVolume = volume.clamp(0.0, 1.0);
+    try {
+      await _player.setVolume(_baseVolume);
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('player_volume', _baseVolume);
+    } catch (_) {}
+    final s = _stateController.value;
+    _stateController.add(s.copyWith(volume: _baseVolume));
+  }
+
+  Future<void> applyEqualizerState(EqualizerState eqState) async {
+    final eq = _androidEqualizer;
+    if (eq != null) {
+      try {
+        await eq.setEnabled(eqState.enabled);
+        final params = await eq.parameters;
+        final minDb = params.minDecibels;
+        final maxDb = params.maxDecibels;
+        for (var i = 0; i < params.bands.length && i < eqState.bands.length; i++) {
+          final targetGain = eqState.bands[i].clamp(minDb, maxDb);
+          await params.bands[i].setGain(targetGain);
+        }
+      } catch (_) {}
+    }
+
+    final enhancer = _androidLoudnessEnhancer;
+    if (enhancer != null) {
+      try {
+        final shouldEnable = (eqState.enabled && eqState.bassBoost > 0) || _volumeNormalization;
+        await enhancer.setEnabled(shouldEnable);
+        final boostGain = eqState.enabled ? eqState.bassBoost * 10.0 : 0.0;
+        final normGain = _volumeNormalization ? 3.0 : 0.0;
+        await enhancer.setTargetGain((boostGain + normGain).clamp(0.0, 15.0));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> applyAdvancedSettings({
+    int? crossfadeSeconds,
+    bool? volumeNormalization,
+    double? playbackSpeed,
+  }) async {
+    if (crossfadeSeconds != null) {
+      _crossfadeSeconds = crossfadeSeconds.clamp(0, 12);
+    }
+    if (volumeNormalization != null) {
+      _volumeNormalization = volumeNormalization;
+      final eqState = await EqualizerService.instance.loadState();
+      await applyEqualizerState(eqState);
+    }
+    if (playbackSpeed != null) {
+      await setSpeed(playbackSpeed);
+    }
+  }
+
+  Future<void> applyPlaybackSettings({
+    bool? rememberQueue,
+    bool? defaultShuffle,
+    String? defaultRepeat,
+  }) async {
+    if (rememberQueue != null) {
+      _rememberQueue = rememberQueue;
+      if (!rememberQueue) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.remove(_keySavedQueue);
+          await prefs.remove(_keySavedIndex);
+        } catch (_) {}
+      } else {
+        await _saveQueueState();
+      }
+    }
+    if (defaultShuffle != null) {
+      final s = _stateController.value;
+      if ((s.shuffleMode == ShuffleMode.on) != defaultShuffle) {
+        await toggleShuffle();
+      }
+    }
+    if (defaultRepeat != null) {
+      final mode = switch (defaultRepeat) {
+        'all' => RepeatMode.all,
+        'one' => RepeatMode.one,
+        _ => RepeatMode.off,
+      };
+      await setRepeatMode(mode);
+    }
+  }
+
+  Future<void> next() async {
+    if (_queue.isEmpty) return;
+
+    final s = _stateController.value;
+    if (s.shuffleMode == ShuffleMode.on && _shuffledOrder.isNotEmpty) {
+      final currentSong = s.currentSong;
+      final currentShuffledIndex = _shuffledOrder.indexWhere((song) => song.id == currentSong?.id);
+      var nextShuffledIndex = currentShuffledIndex + 1;
+      if (nextShuffledIndex >= _shuffledOrder.length) {
+        if (s.repeatMode == RepeatMode.all) {
+          nextShuffledIndex = 0;
+        } else {
+          await stop();
+          return;
+        }
+      }
+      final targetSong = _shuffledOrder[nextShuffledIndex];
+      final targetIndex = _queue.indexWhere((song) => song.id == targetSong.id);
+      await playIndex(targetIndex != -1 ? targetIndex : 0);
+      return;
+    }
+
+    final currentIndex = s.currentIndex;
+    var nextIndex = currentIndex + 1;
+    if (nextIndex >= _queue.length) {
+      if (s.repeatMode == RepeatMode.all) {
+        nextIndex = 0;
+      } else {
+        await stop();
+        return;
+      }
+    }
+    await playIndex(nextIndex);
+  }
+
+  Future<void> previous() async {
+    if (_queue.isEmpty) return;
+
+    final s = _stateController.value;
+    if (s.shuffleMode == ShuffleMode.on && _shuffledOrder.isNotEmpty) {
+      final currentSong = s.currentSong;
+      final currentShuffledIndex = _shuffledOrder.indexWhere((song) => song.id == currentSong?.id);
+      var prevShuffledIndex = currentShuffledIndex - 1;
+      if (prevShuffledIndex < 0) {
+        if (s.repeatMode == RepeatMode.all) {
+          prevShuffledIndex = _shuffledOrder.length - 1;
+        } else {
+          await seek(Duration.zero);
+          return;
+        }
+      }
+      final targetSong = _shuffledOrder[prevShuffledIndex];
+      final targetIndex = _queue.indexWhere((song) => song.id == targetSong.id);
+      await playIndex(targetIndex != -1 ? targetIndex : 0);
+      return;
+    }
+
+    final currentIndex = s.currentIndex;
+    var prevIndex = currentIndex - 1;
+    if (prevIndex < 0) {
+      if (s.repeatMode == RepeatMode.all) {
+        prevIndex = _queue.length - 1;
+      } else {
+        await seek(Duration.zero);
+        return;
+      }
+    }
+    await playIndex(prevIndex);
+  }
+
+  Future<void> toggleShuffle() async {
+    final s = _stateController.value;
+    if (s.shuffleMode == ShuffleMode.off) {
+      _shuffledOrder.clear();
+      _shuffledOrder.addAll(_queue);
+      _shuffledOrder.shuffle();
+      if (s.currentSong != null) {
+        _shuffledOrder.removeWhere((item) => item.id == s.currentSong!.id);
+        _shuffledOrder.insert(0, s.currentSong!);
+      }
+      _stateController.add(s.copyWith(shuffleMode: ShuffleMode.on));
+    } else {
+      _stateController.add(s.copyWith(shuffleMode: ShuffleMode.off));
+    }
+  }
+
+  Future<void> setRepeatMode(RepeatMode mode) async {
+    final s = _stateController.value;
+    _stateController.add(s.copyWith(repeatMode: mode));
+  }
+
+  Future<void> setSpeed(double speed) async {
+    try {
+      await _player.setSpeed(speed);
+    } catch (_) {}
+    final s = _stateController.value;
+    _stateController.add(s.copyWith(speed: speed));
+  }
+
+  Future<void> setPitch(double pitch) async {
+    try {
+      await _player.setPitch(pitch);
+    } catch (_) {}
+    final s = _stateController.value;
+    _stateController.add(s.copyWith(pitch: pitch));
+  }
+
+  Future<void> addNext(Song song) async {
+    if (_queue.isEmpty) {
+      await setQueue([song]);
+      return;
+    }
+    final insertIdx = (_stateController.value.currentIndex + 1).clamp(0, _queue.length);
+    _queue.insert(insertIdx, song);
+
+    final currentSongId = _stateController.value.currentSong?.id;
+    final shuffledCurIdx = currentSongId == null
+        ? -1
+        : _shuffledOrder.indexWhere((s) => s.id == currentSongId);
+    final shuffledInsertIdx = (shuffledCurIdx + 1).clamp(0, _shuffledOrder.length);
+    _shuffledOrder.insert(shuffledInsertIdx, song);
+
+    _updateState();
+  }
+
+  Future<void> removeFromQueueAt(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    final removed = _queue.removeAt(index);
+    final shuffledIdx = _shuffledOrder.indexWhere((s) => s.id == removed.id);
+    if (shuffledIdx != -1) {
+      _shuffledOrder.removeAt(shuffledIdx);
+    }
+
+    if (_queue.isEmpty) {
+      await clearQueue();
+      return;
+    }
+
+    final currentIdx = _stateController.value.currentIndex;
+    if (index < currentIdx) {
+      _stateController.add(
+        _stateController.value.copyWith(
+          queue: List.unmodifiable(_queue),
+          currentIndex: currentIdx - 1,
+        ),
+      );
+      unawaited(_saveQueueState());
+    } else if (index == currentIdx) {
+      final nextIdx = currentIdx.clamp(0, _queue.length - 1);
+      final wasPlaying = _stateController.value.isPlaying;
+      await _loadIndex(nextIdx);
+      if (wasPlaying) {
+        await play();
+      }
+      _updateState();
+    } else {
+      _updateState();
+    }
+  }
+
+  Future<void> reorderQueue(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _queue.length) return;
+    final targetIndex = newIndex.clamp(0, _queue.length - 1);
+    if (oldIndex == targetIndex) return;
+
+    final currentSongId = _stateController.value.currentSong?.id;
+    final item = _queue.removeAt(oldIndex);
+    _queue.insert(targetIndex, item);
+
+    var updatedCurrentIdx = _stateController.value.currentIndex;
+    if (currentSongId != null) {
+      final foundIdx = _queue.indexWhere((s) => s.id == currentSongId);
+      if (foundIdx != -1) {
+        updatedCurrentIdx = foundIdx;
+      }
+    }
+
+    _stateController.add(
+      _stateController.value.copyWith(
+        queue: List.unmodifiable(_queue),
+        currentIndex: updatedCurrentIdx,
+      ),
+    );
+    unawaited(_saveQueueState());
+  }
+
+  Future<void> clearQueue() async {
+    _queue.clear();
+    _shuffledOrder.clear();
+    await stop();
+    _stateController.add(
+      _stateController.value.copyWith(
+        clearCurrentSong: true,
+        queue: const [],
+        currentIndex: 0,
+        position: Duration.zero,
+        duration: Duration.zero,
+        isPlaying: false,
+      ),
+    );
+    unawaited(_saveQueueState());
+  }
+
+  // Internal helpers
+  Future<void> _loadIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    var song = _queue[index];
+
+    // Crossfade fade-out if enabled and currently playing
+    if (_crossfadeSeconds > 0 && _stateController.value.isPlaying) {
+      await _fadeVolume(_baseVolume, 0.0, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)));
+    }
+
+    try {
+      Uri audioUri;
+      if (song.filePath.startsWith('ytm://')) {
+        final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+        if (videoId == null) {
+          throw StateError('Invalid YouTube Music ID');
+        }
+        final resolved = await YouTubeMusicService.instance.resolveAudioStream(
+          videoId,
+          quality: _streamQuality,
+        );
+        audioUri = Uri.parse(resolved.url);
+        song = song.copyWith(
+          format: resolved.format,
+          bitrate: resolved.bitrateKbps,
+        );
+        _queue[index] = song;
+      } else if (song.filePath.startsWith('http://') ||
+          song.filePath.startsWith('https://')) {
+        audioUri = Uri.parse(song.filePath);
+      } else {
+        audioUri = Uri.file(song.filePath);
+      }
+
+      Uri? artUri;
+      if (song.artworkPath != null && song.artworkPath!.trim().isNotEmpty) {
+        final art = song.artworkPath!.trim();
+        artUri = (art.startsWith('http://') || art.startsWith('https://'))
+            ? Uri.parse(art)
+            : Uri.file(art);
+      }
+
+      await _player.setAudioSource(
+        AudioSource.uri(
+          audioUri,
+          tag: MediaItem(
+            id: song.id,
+            album: song.album,
+            title: song.title,
+            artist: song.artist,
+            artUri: artUri,
+          ),
+        ),
+      );
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(currentSong: song, currentIndex: index, duration: _player.duration ?? Duration.zero));
+
+      if (_crossfadeSeconds > 0) {
+        unawaited(_fadeVolume(0.0, _baseVolume, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000))));
+      }
+    } catch (e) {
+      // Keep song metadata for UI display even on missing/broken file or test environment
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(currentSong: song, currentIndex: index, processingState: ProcessingState.idle));
+      try {
+        await _player.setVolume(_baseVolume);
+      } catch (_) {}
+    }
+
+    unawaited(_saveQueueState());
+  }
+
+  Future<void> fadeOutAndPause({Duration duration = const Duration(seconds: 10)}) async {
+    _fadeCancelled = false;
+    const steps = 20;
+    final stepMs = (duration.inMilliseconds / steps).round().clamp(50, 1000);
+    for (var i = 1; i <= steps; i++) {
+      if (_fadeCancelled || !_stateController.value.isPlaying) {
+        try {
+          await _player.setVolume(_baseVolume);
+        } catch (_) {}
+        return;
+      }
+      final vol = (_baseVolume * (1.0 - (i / steps))).clamp(0.0, 1.0);
+      try {
+        await _player.setVolume(vol);
+      } catch (_) {}
+      await Future<void>.delayed(Duration(milliseconds: stepMs));
+    }
+    if (!_fadeCancelled) {
+      await pause();
+    }
+    try {
+      await _player.setVolume(_baseVolume);
+    } catch (_) {}
+  }
+
+  void cancelSleepFade() {
+    _fadeCancelled = true;
+    try {
+      _player.setVolume(_baseVolume);
+    } catch (_) {}
+  }
+
+  Future<void> _fadeVolume(double from, double to, Duration totalDuration) async {
+    const steps = 8;
+    final stepDuration = Duration(milliseconds: (totalDuration.inMilliseconds / steps).round().clamp(15, 250));
+    for (var i = 1; i <= steps; i++) {
+      final t = i / steps;
+      final vol = (from + (to - from) * t).clamp(0.0, 1.0);
+      try {
+        await _player.setVolume(vol);
+      } catch (_) {
+        break;
+      }
+      await Future<void>.delayed(stepDuration);
+    }
+  }
+
+  Future<void> _saveQueueState() async {
+    if (!_rememberQueue) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_queue.isEmpty) {
+        await prefs.remove(_keySavedQueue);
+        await prefs.remove(_keySavedIndex);
+      } else {
+        final encoded = jsonEncode(_queue.map((s) => s.toJson()).toList());
+        await prefs.setString(_keySavedQueue, encoded);
+        await prefs.setInt(_keySavedIndex, _stateController.value.currentIndex);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _restoreQueueState(SharedPreferences prefs) async {
+    try {
+      final raw = prefs.getString(_keySavedQueue);
+      if (raw == null || raw.isEmpty) return;
+      final list = (jsonDecode(raw) as List<dynamic>)
+          .map((e) => Song.fromJson(e as Map<String, dynamic>))
+          .toList();
+      if (list.isEmpty) return;
+      final savedIdx = (prefs.getInt(_keySavedIndex) ?? 0).clamp(0, list.length - 1);
+      _queue
+        ..clear()
+        ..addAll(list);
+      _shuffledOrder
+        ..clear()
+        ..addAll(list);
+      if (_stateController.value.shuffleMode == ShuffleMode.on) {
+        _shuffledOrder.shuffle();
+      }
+      await _loadIndex(savedIdx);
+      _updateState();
+    } catch (_) {}
+  }
+
+  void _updateState() {
+    final s = _stateController.value;
+    _stateController.add(s.copyWith(queue: List.unmodifiable(_queue), currentIndex: s.currentIndex));
+    unawaited(_saveQueueState());
+  }
+
+  void _handlePlaybackComplete() async {
+    final s = _stateController.value;
+    if (s.repeatMode == RepeatMode.one) {
+      await seek(Duration.zero);
+      await play();
+      return;
+    }
+    await next();
+  }
+
+  void dispose() {
+    _player.dispose();
+    _stateController.close();
+  }
+}
