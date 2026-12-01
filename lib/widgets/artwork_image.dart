@@ -35,6 +35,7 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
 
     final targetCacheWidth = effectiveWidth.isFinite
@@ -54,13 +55,18 @@ class ArtworkImage extends StatelessWidget {
           width: effectiveWidth,
           height: effectiveHeight,
           fit: fit,
+          gaplessPlayback: true,
           cacheWidth: targetCacheWidth,
           cacheHeight: targetCacheHeight,
           errorBuilder: (context, error, stackTrace) => _buildPlaceholder(theme),
-          loadingBuilder: (context, child, loadingProgress) {
-            if (loadingProgress == null) return child;
-            return _buildPlaceholder(theme);
-          },
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+              _buildFrameWithFade(
+            theme: theme,
+            child: child,
+            frame: frame,
+            wasSynchronouslyLoaded: wasSynchronouslyLoaded,
+            disableAnimations: disableAnimations,
+          ),
         );
       } else {
         final file = File(path);
@@ -69,15 +75,18 @@ class ArtworkImage extends StatelessWidget {
           width: effectiveWidth,
           height: effectiveHeight,
           fit: fit,
+          gaplessPlayback: true,
           cacheWidth: targetCacheWidth,
           cacheHeight: targetCacheHeight,
           errorBuilder: (context, error, stackTrace) => _buildPlaceholder(theme),
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-            if (wasSynchronouslyLoaded || frame != null) {
-              return child;
-            }
-            return _buildPlaceholder(theme);
-          },
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+              _buildFrameWithFade(
+            theme: theme,
+            child: child,
+            frame: frame,
+            wasSynchronouslyLoaded: wasSynchronouslyLoaded,
+            disableAnimations: disableAnimations,
+          ),
         );
       }
     } else {
@@ -102,6 +111,30 @@ class ArtworkImage extends StatelessWidget {
     );
   }
 
+  Widget _buildFrameWithFade({
+    required ThemeData theme,
+    required Widget child,
+    required int? frame,
+    required bool wasSynchronouslyLoaded,
+    required bool disableAnimations,
+  }) {
+    if (wasSynchronouslyLoaded || disableAnimations) {
+      return frame != null ? child : _buildPlaceholder(theme);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildPlaceholder(theme),
+        AnimatedOpacity(
+          opacity: frame == null ? 0.0 : 1.0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: child,
+        ),
+      ],
+    );
+  }
+
   Widget _buildPlaceholder(ThemeData theme) {
     if (placeholder != null) return placeholder!;
 
@@ -121,6 +154,83 @@ class ArtworkImage extends StatelessWidget {
           color: theme.colorScheme.onPrimaryContainer,
         ),
       ),
+    );
+  }
+}
+
+/// Smoothly transitions between album artworks on track changes (Next / Previous)
+/// using a fade + subtle scale transition while honoring Reduce Motion.
+class AnimatedArtworkSwitcher extends StatelessWidget {
+  const AnimatedArtworkSwitcher({
+    super.key,
+    required this.artworkPath,
+    this.artworkKey,
+    this.size,
+    this.width,
+    this.height,
+    this.fit = BoxFit.cover,
+    this.borderRadius,
+    this.placeholder,
+    this.iconSize,
+    this.duration = const Duration(milliseconds: 280),
+    this.transitionScale = 0.94,
+    this.child,
+  });
+
+  final String? artworkPath;
+  final Key? artworkKey;
+  final double? size;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final BorderRadius? borderRadius;
+  final Widget? placeholder;
+  final double? iconSize;
+  final Duration duration;
+  final double transitionScale;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final effectiveKey = artworkKey ?? ValueKey<String?>(artworkPath);
+
+    final content = child != null
+        ? KeyedSubtree(key: effectiveKey, child: child!)
+        : ArtworkImage(
+            key: effectiveKey,
+            artworkPath: artworkPath,
+            size: size,
+            width: width,
+            height: height,
+            fit: fit,
+            borderRadius: borderRadius,
+            placeholder: placeholder,
+            iconSize: iconSize,
+          );
+
+    return AnimatedSwitcher(
+      duration: disableAnimations ? Duration.zero : duration,
+      reverseDuration: disableAnimations ? Duration.zero : duration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) {
+        if (disableAnimations) return child;
+        final scaleAnimation = Tween<double>(
+          begin: transitionScale,
+          end: 1.0,
+        ).animate(
+          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+        );
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            scale: scaleAnimation,
+            child: child,
+          ),
+        );
+      },
+      child: content,
     );
   }
 }

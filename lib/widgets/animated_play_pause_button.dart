@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 class AnimatedPlayPauseButton extends StatefulWidget {
   const AnimatedPlayPauseButton({
@@ -34,49 +35,101 @@ class AnimatedPlayPauseButton extends StatefulWidget {
 }
 
 class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  double _scale = 1.0;
+    with TickerProviderStateMixin {
+  static final SpringDescription _releaseSpring =
+      SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 520.0,
+    ratio: 0.62,
+  );
+
+  late final AnimationController _iconController;
+  late final Animation<double> _iconProgress;
+  late final AnimationController _scaleController;
+  bool _disableAnimations = false;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
+    _iconController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 240),
       value: widget.isPlaying ? 1.0 : 0.0,
     );
+    _iconProgress = CurvedAnimation(
+      parent: _iconController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    _scaleController = AnimationController.unbounded(
+      vsync: this,
+      value: 1.0,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (_disableAnimations) {
+      _iconController.value = widget.isPlaying ? 1.0 : 0.0;
+      _scaleController.value = 1.0;
+    }
   }
 
   @override
   void didUpdateWidget(covariant AnimatedPlayPauseButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isPlaying != oldWidget.isPlaying) {
-      if (widget.isPlaying) {
-        _controller.forward();
+      if (_disableAnimations) {
+        _iconController.value = widget.isPlaying ? 1.0 : 0.0;
+      } else if (widget.isPlaying) {
+        _iconController.forward();
       } else {
-        _controller.reverse();
+        _iconController.reverse();
       }
     }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _iconController.dispose();
+    _scaleController.dispose();
     super.dispose();
   }
 
+  void _springBack({double velocity = 1.8}) {
+    if (_disableAnimations) {
+      _scaleController.value = 1.0;
+      return;
+    }
+    _scaleController.animateWith(
+      SpringSimulation(
+        _releaseSpring,
+        _scaleController.value,
+        1.0,
+        velocity,
+        tolerance: const Tolerance(distance: 0.002, velocity: 0.01),
+      ),
+    );
+  }
+
   void _handleTapDown(TapDownDetails _) {
-    setState(() => _scale = 0.90);
+    if (_disableAnimations) return;
+    _scaleController.animateTo(
+      0.90,
+      duration: const Duration(milliseconds: 70),
+      curve: Curves.easeOut,
+    );
   }
 
   void _handleTapUp(TapUpDetails _) {
-    setState(() => _scale = 1.0);
+    _springBack(velocity: 2.2);
     widget.callback();
   }
 
   void _handleTapCancel() {
-    setState(() => _scale = 1.0);
+    _springBack(velocity: 0.5);
   }
 
   @override
@@ -93,7 +146,7 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
     Widget buttonContent = Center(
       child: AnimatedIcon(
         icon: AnimatedIcons.play_pause,
-        progress: _controller,
+        progress: _iconProgress,
         size: actualIconSize,
         color: iconColor,
       ),
@@ -134,10 +187,8 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
               minWidth: kMinInteractiveDimension,
               minHeight: kMinInteractiveDimension,
             ),
-            child: AnimatedScale(
-              scale: _scale,
-              duration: const Duration(milliseconds: 120),
-              curve: Curves.easeOut,
+            child: ScaleTransition(
+              scale: _scaleController,
               child: Center(child: buttonContent),
             ),
           ),
