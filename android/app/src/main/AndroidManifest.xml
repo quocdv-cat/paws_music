@@ -36,6 +36,15 @@
             </intent-filter>
         </activity>
 
+        <!-- YouTube Music In-App WebView Login -->
+        <activity
+            android:name=".YouTubeLoginActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Audio Service Background Playback Support -->
         <service
             android:name="com.ryanheise.audioservice.AudioService"
