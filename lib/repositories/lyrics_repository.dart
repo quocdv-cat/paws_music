@@ -1,0 +1,161 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/services/lyrics/lrc_parser.dart';
+import '../core/services/lyrics/lrclib_service.dart';
+import '../models/song.dart';
+
+class LyricsRepository {
+  LyricsRepository({LrcLibService? lrcLibService})
+      : _lrcLibService = lrcLibService ?? LrcLibService();
+
+  final LrcLibService _lrcLibService;
+  static const _keyLyricsDelayMs = 'lyrics_delay_ms';
+
+  Future<int> getLyricsDelayMs() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keyLyricsDelayMs) ?? 0).clamp(-3000, 3000);
+  }
+
+  Future<void> setLyricsDelayMs(int ms) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyLyricsDelayMs, ms.clamp(-3000, 3000));
+  }
+  Future<Directory> _getLyricsDir() async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docs.path, 'lyrics'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// Get lyrics for a given song.
+  /// Checks local folder next to the audio file first, then app storage, and optionally LrcLib.
+  Future<ParsedLyrics?> getLyricsForSong(
+    Song song, {
+    bool autoFetchOnline = false,
+  }) async {
+    final isRemote = song.filePath.startsWith('http://') ||
+        song.filePath.startsWith('https://') ||
+        song.filePath.startsWith('ytm://');
+
+    // 1. Check same directory as local audio file (e.g., /Music/song.lrc or /Music/title.lrc)
+    if (song.filePath.isNotEmpty && !isRemote) {
+      final audioFile = File(song.filePath);
+      final audioDir = audioFile.parent.path;
+      final baseNameWithoutExt = p.basenameWithoutExtension(song.filePath);
+
+      final candidatePaths = [
+        p.join(audioDir, '$baseNameWithoutExt.lrc'),
+        p.join(audioDir, '$baseNameWithoutExt.LRC'),
+        p.join(audioDir, '$baseNameWithoutExt.txt'),
+        p.join(audioDir, '${song.title}.lrc'),
+        p.join(audioDir, '${song.title}.LRC'),
+      ];
+
+      for (final candidate in candidatePaths) {
+        final f = File(candidate);
+        if (await f.exists()) {
+          try {
+            final content = await f.readAsString(encoding: utf8);
+            if (content.trim().isNotEmpty) {
+              return LrcParser.parse(content);
+            }
+          } catch (_) {
+            // Try with system/latin1 if utf8 fails
+            try {
+              final bytes = await f.readAsBytes();
+              final content = latin1.decode(bytes);
+              if (content.trim().isNotEmpty) {
+                return LrcParser.parse(content);
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    }
+
+    // 2. Check internal app lyrics storage
+    final lyricsDir = await _getLyricsDir();
+    final appLrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
+    if (await appLrcFile.exists()) {
+      try {
+        final content = await appLrcFile.readAsString(encoding: utf8);
+        if (content.trim().isNotEmpty) {
+          return LrcParser.parse(content);
+        }
+      } catch (_) {}
+    }
+
+    // 3. Optionally fetch from LrcLib and cache locally
+    if (autoFetchOnline) {
+      return fetchAndCacheFromLrcLib(song);
+    }
+
+    return null;
+  }
+
+  /// Fetch lyrics from LrcLib API and cache locally for offline reuse
+  Future<ParsedLyrics?> fetchAndCacheFromLrcLib(Song song) async {
+    final raw = await _lrcLibService.fetchLyrics(
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      durationSeconds: song.duration > 0 ? (song.duration / 1000).round() : null,
+    );
+    if (raw == null || raw.trim().isEmpty) return null;
+    await saveLyricsForSong(song.id, raw);
+    return LrcParser.parse(raw);
+  }
+
+  /// Save raw lyrics text/LRC for a specific song ID
+  Future<void> saveLyricsForSong(String songId, String rawContent) async {
+    final lyricsDir = await _getLyricsDir();
+    final appLrcFile = File(p.join(lyricsDir.path, '$songId.lrc'));
+    await appLrcFile.writeAsString(rawContent, encoding: utf8, flush: true);
+  }
+
+  /// Delete saved lyrics for a specific song ID
+  Future<void> deleteLyricsForSong(String songId) async {
+    final lyricsDir = await _getLyricsDir();
+    final appLrcFile = File(p.join(lyricsDir.path, '$songId.lrc'));
+    if (await appLrcFile.exists()) {
+      await appLrcFile.delete();
+    }
+  }
+
+  /// Pick an external .lrc or .txt file and save it for the song
+  Future<ParsedLyrics?> importLyricsFile(String songId) async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['lrc', 'txt'],
+    );
+
+    if (result.isNotEmpty) {
+      final path = result.first.path;
+      if (path != null) {
+        final file = File(path);
+        if (await file.exists()) {
+          String content;
+          try {
+            content = await file.readAsString(encoding: utf8);
+          } catch (_) {
+            final bytes = await file.readAsBytes();
+            content = latin1.decode(bytes);
+          }
+
+          if (content.trim().isNotEmpty) {
+            await saveLyricsForSong(songId, content);
+            return LrcParser.parse(content);
+          }
+        }
+      }
+    }
+    return null;
+  }
+}
