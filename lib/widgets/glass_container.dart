@@ -33,6 +33,7 @@ class GlassContainer extends ConsumerWidget {
             const AppearanceSettings();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final effectiveRadius = borderRadius ?? BorderRadius.circular(16);
 
     final baseTint = tintColor ??
@@ -40,49 +41,81 @@ class GlassContainer extends ConsumerWidget {
             ? theme.colorScheme.surfaceContainerHigh
             : theme.colorScheme.surface);
 
+    final rawBlur = (blurOverride ?? appearance.glassBlur).clamp(0.0, 30.0);
+    final useGlass = appearance.useGlassEffect && rawBlur > 0.0;
+
     final borderSide = showBorder
         ? Border.all(
-            color: Colors.white.withValues(alpha: isDark ? 0.14 : 0.35),
-            width: 0.8,
+            color: useGlass
+                ? Colors.white.withValues(alpha: isDark ? 0.16 : 0.48)
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.10)
+                    : theme.colorScheme.outlineVariant.withValues(alpha: 0.55)),
+            width: 0.9,
           )
         : null;
 
-    if (!appearance.useGlassEffect || (blurOverride ?? appearance.glassBlur) <= 0.0) {
-      return Container(
-        margin: margin,
-        padding: padding,
-        decoration: BoxDecoration(
-          color: baseTint.withValues(alpha: isDark ? 0.88 : 0.94),
-          borderRadius: effectiveRadius,
-          border: borderSide,
+    final tintOpacity =
+        (appearance.glassOpacity + (isDark ? 0.25 : 0.45)).clamp(0.10, 0.88);
+    final surfaceColor = useGlass
+        ? baseTint.withValues(alpha: tintOpacity)
+        : baseTint.withValues(alpha: isDark ? 0.90 : 0.96);
+
+    final topHighlight = useGlass
+        ? Color.alphaBlend(
+            Colors.white.withValues(alpha: isDark ? 0.09 : 0.28),
+            surfaceColor,
+          )
+        : Color.alphaBlend(
+            Colors.white.withValues(alpha: isDark ? 0.03 : 0.10),
+            surfaceColor,
+          );
+
+    final bottomShade = useGlass
+        ? Color.alphaBlend(
+            Colors.black.withValues(alpha: isDark ? 0.08 : 0.02),
+            surfaceColor,
+          )
+        : surfaceColor;
+
+    final animDuration =
+        disableAnimations ? Duration.zero : const Duration(milliseconds: 220);
+
+    Widget surface = AnimatedContainer(
+      duration: animDuration,
+      curve: Curves.easeOutCubic,
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: effectiveRadius,
+        border: borderSide,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [topHighlight, surfaceColor, bottomShade],
+          stops: const [0.0, 0.35, 1.0],
         ),
-        child: child,
+      ),
+      child: child,
+    );
+
+    if (useGlass) {
+      surface = ClipRRect(
+        borderRadius: effectiveRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(
+            sigmaX: rawBlur,
+            sigmaY: rawBlur,
+            tileMode: TileMode.clamp,
+          ),
+          child: surface,
+        ),
       );
     }
 
-    final blur = blurOverride ?? appearance.glassBlur;
-    final tintOpacity = (appearance.glassOpacity + (isDark ? 0.25 : 0.45)).clamp(0.10, 0.88);
-
-    Widget content = BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-      child: Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          color: baseTint.withValues(alpha: tintOpacity),
-          borderRadius: effectiveRadius,
-          border: borderSide,
-        ),
-        child: child,
-      ),
-    );
-
     if (margin != null) {
-      content = Padding(padding: margin!, child: content);
+      surface = Padding(padding: margin!, child: surface);
     }
 
-    return ClipRRect(
-      borderRadius: effectiveRadius,
-      child: content,
-    );
+    return surface;
   }
 }

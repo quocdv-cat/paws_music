@@ -35,6 +35,121 @@ import '../../screens/statistics/statistics_screen.dart';
 import '../constants/app_constants.dart';
 
 class AppRouter {
+  static CustomTransitionPage<void> buildSlideFadePage({
+    required BuildContext context,
+    required GoRouterState state,
+    required Widget child,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return CustomTransitionPage<void>(
+      key: state.pageKey,
+      transitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 240),
+      reverseTransitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+      child: child,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        if (MediaQuery.disableAnimationsOf(context)) return child;
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        final slide = Tween<Offset>(
+          begin: const Offset(0.12, 0),
+          end: Offset.zero,
+        ).animate(curved);
+        final fade = CurvedAnimation(
+          parent: animation,
+          curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
+          reverseCurve: Curves.easeIn,
+        );
+        return FadeTransition(
+          opacity: fade,
+          child: SlideTransition(
+            position: slide,
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
+  static CustomTransitionPage<void> buildPlayerPage({
+    required BuildContext context,
+    required GoRouterState state,
+    required Widget child,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return CustomTransitionPage<void>(
+      key: state.pageKey,
+      transitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 300),
+      reverseTransitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 250),
+      child: child,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        if (MediaQuery.disableAnimationsOf(context)) return child;
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        final slide = Tween<Offset>(
+          begin: const Offset(0, 0.18),
+          end: Offset.zero,
+        ).animate(curved);
+        final scale = Tween<double>(
+          begin: 0.94,
+          end: 1.0,
+        ).animate(curved);
+        final fade = CurvedAnimation(
+          parent: animation,
+          curve: const Interval(0.0, 0.70, curve: Curves.easeOut),
+          reverseCurve: Curves.easeIn,
+        );
+        return FadeTransition(
+          opacity: fade,
+          child: SlideTransition(
+            position: slide,
+            child: ScaleTransition(
+              scale: scale,
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  static CustomTransitionPage<void> buildFadePage({
+    required BuildContext context,
+    required GoRouterState state,
+    required Widget child,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return CustomTransitionPage<void>(
+      key: state.pageKey,
+      transitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+      reverseTransitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
+      child: child,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        if (MediaQuery.disableAnimationsOf(context)) return child;
+        final fade = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: fade,
+          child: child,
+        );
+      },
+    );
+  }
+
   static final GoRouter router = GoRouter(
     initialLocation: AppRoutes.splash,
     routes: <RouteBase>[
@@ -47,131 +162,155 @@ class AppRouter {
         routes: <RouteBase>[
           GoRoute(
             path: AppRoutes.home,
-            builder: (context, state) => const HomeScreen(),
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: const HomeScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.explore,
-            builder: (context, state) => const ExploreScreen(),
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: const ExploreScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.radio,
-            builder: (context, state) => const RadioScreen(),
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: const RadioScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.library,
-            builder: (context, state) => const LibraryScreen(),
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: const LibraryScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.playlists,
-            builder: (context, state) => const PlaylistsScreen(),
+            pageBuilder: (context, state) => buildSlideFadePage(
+              context: context,
+              state: state,
+              child: const PlaylistsScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.favorites,
-            builder: (context, state) => const FavoritesScreen(),
+            pageBuilder: (context, state) => buildSlideFadePage(
+              context: context,
+              state: state,
+              child: const FavoritesScreen(),
+            ),
           ),
           GoRoute(
             path: AppRoutes.search,
-            builder: (context, state) => const SearchScreen(),
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: const SearchScreen(),
+            ),
           ),
         ],
       ),
       GoRoute(
         path: AppRoutes.settings,
-        pageBuilder: (context, state) => CustomTransitionPage(
-          key: state.pageKey,
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
           child: const SettingsScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final tween = Tween<Offset>(
-              begin: const Offset(1, 0),
-              end: Offset.zero,
-            ).chain(CurveTween(curve: Curves.easeOutCubic));
-            return SlideTransition(position: animation.drive(tween), child: child);
-          },
         ),
       ),
       GoRoute(
         path: AppRoutes.album,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final albumName = state.uri.queryParameters['albumName'] ?? '';
-          return AlbumScreen(albumName: albumName);
+          return buildSlideFadePage(
+            context: context,
+            state: state,
+            child: AlbumScreen(albumName: albumName),
+          );
         },
       ),
       GoRoute(
         path: AppRoutes.artist,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final artistName = state.uri.queryParameters['artistName'] ?? '';
-          return ArtistScreen(artistName: artistName);
+          return buildSlideFadePage(
+            context: context,
+            state: state,
+            child: ArtistScreen(artistName: artistName),
+          );
         },
       ),
       GoRoute(
         path: AppRoutes.player,
-        pageBuilder: (context, state) => CustomTransitionPage(
-          key: state.pageKey,
+        pageBuilder: (context, state) => buildPlayerPage(
+          context: context,
+          state: state,
           child: const PlayerScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final tween = Tween<Offset>(
-              begin: const Offset(0, 1),
-              end: Offset.zero,
-            ).chain(CurveTween(curve: Curves.easeOutCubic));
-            return SlideTransition(position: animation.drive(tween), child: child);
-          },
         ),
       ),
       GoRoute(
         path: AppRoutes.queue,
-        pageBuilder: (context, state) => CustomTransitionPage(
-          key: state.pageKey,
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
           child: const QueueScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final tween = Tween<Offset>(
-              begin: const Offset(1, 0),
-              end: Offset.zero,
-            ).chain(CurveTween(curve: Curves.easeOutCubic));
-            return SlideTransition(position: animation.drive(tween), child: child);
-          },
         ),
       ),
       GoRoute(
         path: AppRoutes.songDetails,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final songId = state.uri.queryParameters['songId'] ?? '';
-          return SongDetailsScreen(songId: songId);
+          return buildSlideFadePage(
+            context: context,
+            state: state,
+            child: SongDetailsScreen(songId: songId),
+          );
         },
       ),
       GoRoute(
         path: AppRoutes.statistics,
-        builder: (context, state) => const StatisticsScreen(),
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
+          child: const StatisticsScreen(),
+        ),
       ),
       GoRoute(
         path: AppRoutes.playlistDetail,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final playlistId = state.uri.queryParameters['playlistId'] ?? '';
-          return PlaylistDetailScreen(playlistId: playlistId);
+          return buildSlideFadePage(
+            context: context,
+            state: state,
+            child: PlaylistDetailScreen(playlistId: playlistId),
+          );
         },
       ),
       GoRoute(
         path: AppRoutes.equalizer,
-        builder: (context, state) => const EqualizerScreen(),
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
+          child: const EqualizerScreen(),
+        ),
       ),
       GoRoute(
         path: AppRoutes.history,
-        builder: (context, state) => const HistoryScreen(),
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
+          child: const HistoryScreen(),
+        ),
       ),
       GoRoute(
         path: AppRoutes.lyrics,
-        pageBuilder: (context, state) => CustomTransitionPage(
-          key: state.pageKey,
+        pageBuilder: (context, state) => buildFadePage(
+          context: context,
+          state: state,
           child: const LyricsScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final tween = Tween<Offset>(
-              begin: const Offset(0, 0.15),
-              end: Offset.zero,
-            ).chain(CurveTween(curve: Curves.easeOutCubic));
-            return SlideTransition(
-              position: animation.drive(tween),
-              child: FadeTransition(opacity: animation, child: child),
-            );
-          },
         ),
       ),
     ],
@@ -232,6 +371,7 @@ class _AppShellState extends ConsumerState<AppShell>
     final location = GoRouterState.of(context).matchedLocation;
     final hasCurrentSong = ref.watch(hasCurrentSongProvider).asData?.value ?? false;
     final strings = ref.watch(appStringsProvider);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     ref.listen<UpdateState>(updateStateProvider, (previous, next) {
       if (next.isMandatory &&
@@ -277,14 +417,18 @@ class _AppShellState extends ConsumerState<AppShell>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 300),
+                    duration: disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 260),
                     switchInCurve: Curves.easeOutCubic,
                     switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) => SizeTransition(
-                      sizeFactor: animation,
-                      axisAlignment: -1.0,
-                      child: child,
-                    ),
+                    transitionBuilder: (child, animation) => disableAnimations
+                        ? child
+                        : SizeTransition(
+                            sizeFactor: animation,
+                            axisAlignment: -1.0,
+                            child: child,
+                          ),
                     child: hasCurrentSong
                         ? const MiniPlayer(key: ValueKey('mini_player'))
                         : const SizedBox.shrink(key: ValueKey('mini_player_empty')),
@@ -379,6 +523,7 @@ class _FloatingNavItem extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final activeColor = colorScheme.onSurface;
     final inactiveColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     return Semantics(
       label: label,
@@ -391,7 +536,9 @@ class _FloatingNavItem extends StatelessWidget {
           height: double.infinity,
           child: Center(
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               decoration: BoxDecoration(

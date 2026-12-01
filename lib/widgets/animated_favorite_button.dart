@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 class AnimatedFavoriteButton extends StatefulWidget {
   const AnimatedFavoriteButton({
@@ -24,41 +25,63 @@ class AnimatedFavoriteButton extends StatefulWidget {
 
 class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
     with SingleTickerProviderStateMixin {
+  static final SpringDescription _spring = SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 460.0,
+    ratio: 0.52,
+  );
+
   late final AnimationController _controller;
-  late final Animation<double> _scaleAnimation;
+  bool _disableAnimations = false;
+  bool _suppressNextUpdateSpring = false;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
+    _controller = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      value: 1.0,
     );
+  }
 
-    _scaleAnimation = TweenSequence<double>([
-      TweenSequenceItem(
-        tween: Tween<double>(begin: 1.0, end: 1.35)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 40,
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (_disableAnimations && _controller.value != 1.0) {
+      _controller.value = 1.0;
+    }
+  }
+
+  void _triggerSpring({required double from, required double velocity}) {
+    if (_disableAnimations) {
+      _controller.value = 1.0;
+      return;
+    }
+    _controller.value = from;
+    _controller.animateWith(
+      SpringSimulation(
+        _spring,
+        from,
+        1.0,
+        velocity,
+        tolerance: const Tolerance(distance: 0.002, velocity: 0.01),
       ),
-      TweenSequenceItem(
-        tween: Tween<double>(begin: 1.35, end: 0.85)
-            .chain(CurveTween(curve: Curves.easeInOutCubic)),
-        weight: 30,
-      ),
-      TweenSequenceItem(
-        tween: Tween<double>(begin: 0.85, end: 1.0)
-            .chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 30,
-      ),
-    ]).animate(_controller);
+    );
   }
 
   @override
   void didUpdateWidget(covariant AnimatedFavoriteButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isFavorite != widget.isFavorite) {
-      _controller.forward(from: 0.0);
+      if (_suppressNextUpdateSpring) {
+        _suppressNextUpdateSpring = false;
+        return;
+      }
+      _triggerSpring(
+        from: 0.82,
+        velocity: widget.isFavorite ? 4.2 : 1.6,
+      );
     }
   }
 
@@ -68,8 +91,30 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
     super.dispose();
   }
 
+  void _handleTapDown(TapDownDetails _) {
+    if (_disableAnimations) return;
+    _controller.animateTo(
+      0.86,
+      duration: const Duration(milliseconds: 70),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _handleTapCancel() {
+    if (_disableAnimations) return;
+    _triggerSpring(from: _controller.value, velocity: 0.5);
+  }
+
   void _handleTap() {
-    _controller.forward(from: 0.0);
+    _suppressNextUpdateSpring = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _suppressNextUpdateSpring = false;
+    });
+    final willBeFavorite = !widget.isFavorite;
+    _triggerSpring(
+      from: _controller.value.clamp(0.78, 1.0),
+      velocity: willBeFavorite ? 4.2 : 1.8,
+    );
     widget.onToggle();
   }
 
@@ -88,6 +133,8 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
         message: tooltip,
         child: InkResponse(
           onTap: _handleTap,
+          onTapDown: _handleTapDown,
+          onTapCancel: _handleTapCancel,
           radius: 24,
           highlightShape: BoxShape.circle,
           child: SizedBox(
@@ -95,7 +142,7 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
             height: kMinInteractiveDimension,
             child: Center(
               child: ScaleTransition(
-                scale: _scaleAnimation,
+                scale: _controller,
                 child: Icon(
                   widget.isFavorite
                       ? Icons.favorite_rounded
