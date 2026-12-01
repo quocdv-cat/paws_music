@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
+import 'package:paws_music/core/services/audio/sleep_timer_service.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/core/services/lyrics/lrc_parser.dart';
 import 'package:paws_music/core/theme/app_theme.dart';
@@ -25,8 +27,13 @@ import 'package:paws_music/repositories/song_repository.dart';
 import 'package:paws_music/screens/equalizer/equalizer_screen.dart';
 import 'package:paws_music/screens/lyrics/lyrics_screen.dart';
 import 'package:paws_music/screens/player/player_screen.dart';
+import 'package:paws_music/screens/player/tabs/player_credits_tab.dart';
+import 'package:paws_music/screens/player/tabs/player_effects_tab.dart';
+import 'package:paws_music/screens/player/tabs/player_lyrics_tab.dart';
+import 'package:paws_music/screens/player/tabs/player_queue_tab.dart';
 import 'package:paws_music/screens/queue/queue_screen.dart';
 import 'package:paws_music/widgets/animated_play_pause_button.dart';
+import 'package:paws_music/widgets/glass_container.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeLyricsRepository extends LyricsRepository {
@@ -191,12 +198,26 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
-  group('PlayerScreen Square OLED & Responsive Tests', () {
+  group('PlayerScreen Square OLED & 5-Tab Inline Shell Tests', () {
+    const inlineSampleLrc = '''
+[00:05.00]First inline lyric line
+[00:12.00]Second active karaoke line
+[00:20.00]Third trailing lyric line
+''';
+
     testWidgets(
-      'renders cleanly on 1080x2400 (360x800dp) and 800x600 without overflow',
+      'renders all 5 inline tabs cleanly on 1080x2400 (360x800dp) and 800x600 without overflow',
       (tester) async {
         final song = createSampleSong('p1');
-        await songRepo.upsertSongs([song]);
+        final nextSong = createSampleSong(
+          'p1_next',
+          title: 'Solar Echoes',
+          artist: 'Pawse Collective',
+        );
+        await songRepo.upsertSongs([song, nextSong]);
+        final fakeLyricsRepo = _FakeLyricsRepository(
+          initialLyrics: LrcParser.parse(inlineSampleLrc),
+        );
 
         for (final viewport in [
           (size: const Size(1080, 2400), dpr: 3.0, theme: AppTheme.oledDarkTheme),
@@ -214,11 +235,22 @@ void main() {
               key: ValueKey(viewport.size),
               theme: viewport.theme,
               overrides: [
+                lyricsRepositoryProvider.overrideWithValue(fakeLyricsRepo),
                 currentSongProvider.overrideWith((ref) => Stream.value(song)),
                 isPlayingProvider.overrideWith((ref) => Stream.value(true)),
+                playerStateStreamProvider.overrideWith(
+                  (ref) => Stream.value(
+                    PlayerStateModel(
+                      queue: [song, nextSong],
+                      currentSong: song,
+                      currentIndex: 0,
+                      isPlaying: true,
+                    ),
+                  ),
+                ),
                 playbackProgressProvider.overrideWith(
                   (ref) => Stream.value((
-                    position: const Duration(seconds: 42),
+                    position: const Duration(seconds: 13),
                     duration: const Duration(minutes: 3, seconds: 35),
                   )),
                 ),
@@ -235,16 +267,44 @@ void main() {
           expect(find.byType(AnimatedPlayPauseButton), findsOneWidget);
           expect(find.byType(PlayerProgressBar), findsOneWidget);
           expect(find.text('Aa'), findsOneWidget);
+          expect(find.byTooltip('Now Playing'), findsOneWidget);
           expect(find.byTooltip('Lyrics'), findsOneWidget);
-          expect(find.byTooltip('Up Next'), findsOneWidget);
-          expect(find.byTooltip('Audio Controls'), findsOneWidget);
-          expect(find.byTooltip('Info & More'), findsOneWidget);
+          expect(find.byTooltip('Queue'), findsOneWidget);
+          expect(find.byTooltip('Effects'), findsOneWidget);
+          expect(find.byTooltip('Credits'), findsOneWidget);
+
+          // Switch through all 5 tabs on this viewport and confirm zero overflow
+          await tester.tap(find.byTooltip('Lyrics'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(tester.takeException(), isNull);
+          expect(find.byType(PlayerLyricsTab), findsOneWidget);
+
+          await tester.tap(find.byTooltip('Queue'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(PlayerQueueTab), findsOneWidget);
+
+          await tester.tap(find.byTooltip('Effects'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(PlayerEffectsTab), findsOneWidget);
+
+          await tester.tap(find.byTooltip('Credits'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(PlayerCreditsTab), findsOneWidget);
+
+          await tester.tap(find.byTooltip('Now Playing'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('OLED Sessions'), findsOneWidget);
         }
       },
     );
 
     testWidgets(
-      'supports Driving Mode, Speed & Pitch sheet, Sleep Timer sheet, and Favorite toggle',
+      'switches inline tabs with header updates, active capsule highlight, Effects presets/sliders/timer, Credits + Driving Mode, and Favorite toggle',
       (tester) async {
         await setViewport(
           tester,
@@ -252,17 +312,36 @@ void main() {
           dpr: 3.0,
         );
         final song = createSampleSong('p2');
-        await songRepo.upsertSongs([song]);
+        final nextSong = createSampleSong(
+          'p2_next',
+          title: 'Velvet Skyline',
+          artist: 'Luna Drift',
+        );
+        await songRepo.upsertSongs([song, nextSong]);
+        final fakeLyricsRepo = _FakeLyricsRepository(
+          initialLyrics: LrcParser.parse(inlineSampleLrc),
+        );
 
         await tester.pumpWidget(
           buildHarness(
             const PlayerScreen(),
             overrides: [
+              lyricsRepositoryProvider.overrideWithValue(fakeLyricsRepo),
               currentSongProvider.overrideWith((ref) => Stream.value(song)),
               isPlayingProvider.overrideWith((ref) => Stream.value(false)),
+              playerStateStreamProvider.overrideWith(
+                (ref) => Stream.value(
+                  PlayerStateModel(
+                    queue: [song, nextSong],
+                    currentSong: song,
+                    currentIndex: 0,
+                    isPlaying: false,
+                  ),
+                ),
+              ),
               playbackProgressProvider.overrideWith(
                 (ref) => Stream.value((
-                  position: const Duration(seconds: 15),
+                  position: const Duration(seconds: 13),
                   duration: const Duration(minutes: 3),
                 )),
               ),
@@ -270,6 +349,26 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+
+        bool isTabPillActive(String tooltip) {
+          final container = tester.widget<AnimatedContainer>(
+            find.descendant(
+              of: find.byTooltip(tooltip),
+              matching: find.byType(AnimatedContainer),
+            ),
+          );
+          final decoration = container.decoration as BoxDecoration?;
+          return decoration?.color != Colors.transparent;
+        }
+
+        // Tab 0 active initially; tapping Tab 0 again is a no-op
+        expect(find.text('OLED Sessions'), findsOneWidget);
+        expect(isTabPillActive('Now Playing'), isTrue);
+        expect(isTabPillActive('Lyrics'), isFalse);
+        await tester.tap(find.byTooltip('Now Playing'));
+        await tester.pumpAndSettle();
+        expect(isTabPillActive('Now Playing'), isTrue);
+        expect(find.text('OLED Sessions'), findsOneWidget);
 
         // Toggle Favorite via Track Info pill (+) -> (check)
         expect(find.byIcon(Icons.add_rounded), findsOneWidget);
@@ -279,29 +378,72 @@ void main() {
         expect(updatedSong?.isFavorite, isTrue);
         expect(find.byIcon(Icons.check_rounded), findsOneWidget);
 
-        // Open Audio Controls sheet and open Speed & Pitch
-        await tester.tap(find.byTooltip('Audio Controls'));
+        // Tab 1: Lyrics Aa
+        await tester.tap(find.byTooltip('Lyrics'));
         await tester.pumpAndSettle();
-        expect(find.text('Equalizer'), findsOneWidget);
-        await tester.tap(find.text('Speed & Pitch'));
+        expect(isTabPillActive('Lyrics'), isTrue);
+        expect(isTabPillActive('Now Playing'), isFalse);
+        expect(find.text('Lyrics'), findsOneWidget);
+        expect(find.byType(PlayerLyricsTab), findsOneWidget);
+        expect(find.text('First inline lyric line'), findsOneWidget);
+        expect(find.text('Second active karaoke line'), findsOneWidget);
+
+        // Tab 2: Queue
+        await tester.tap(find.byTooltip('Queue'));
         await tester.pumpAndSettle();
-        expect(find.text('Slowed'), findsOneWidget);
+        expect(isTabPillActive('Queue'), isTrue);
+        expect(find.text('Queue'), findsOneWidget);
+        expect(find.byType(PlayerQueueTab), findsOneWidget);
+        expect(find.text('Up next from: OLED Sessions'), findsOneWidget);
+        expect(find.text('Velvet Skyline'), findsOneWidget);
+
+        // Tab 3: Effects (presets, sliders, EQ pill, sleep timer)
+        await tester.tap(find.byTooltip('Effects'));
+        await tester.pumpAndSettle();
+        expect(isTabPillActive('Effects'), isTrue);
+        expect(find.text('Effects'), findsOneWidget);
+        expect(find.byType(PlayerEffectsTab), findsOneWidget);
+        expect(find.text('PRESETS'), findsOneWidget);
+        expect(find.text('Slowed + Reverb'), findsOneWidget);
         expect(find.text('Nightcore'), findsOneWidget);
-        Navigator.of(tester.element(find.text('Slowed'))).pop();
+        expect(find.text('SPEED'), findsOneWidget);
+        expect(find.text('PITCH'), findsOneWidget);
+        expect(find.text('REVERB'), findsOneWidget);
+        expect(find.text('LYRICS DELAY'), findsOneWidget);
+        expect(find.text('5-Band EQ'), findsOneWidget);
+        expect(find.text('Sleep Timer'), findsOneWidget);
+
+        await tester.tap(find.text('Slowed + Reverb'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.scrollUntilVisible(
+          find.text('15 min'),
+          120,
+          scrollable: find.descendant(
+            of: find.byType(PlayerEffectsTab),
+            matching: find.byType(Scrollable),
+          ).first,
+        );
+        await tester.tap(find.text('15 min'));
+        await tester.pumpAndSettle();
+        expect(SleepTimerService.instance.isActive, isTrue);
+        SleepTimerService.instance.cancel();
         await tester.pumpAndSettle();
 
-        // Open Audio Controls sheet and open Sleep Timer
-        await tester.tap(find.byTooltip('Audio Controls'));
+        // Tab 4: Credits (metadata + Driving Mode entry & exit)
+        await tester.tap(find.byTooltip('Credits'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Sleep Timer'));
-        await tester.pumpAndSettle();
-        expect(find.text('Set Sleep Timer'), findsOneWidget);
-        expect(find.text('15 min'), findsOneWidget);
-        Navigator.of(tester.element(find.text('15 min'))).pop();
-        await tester.pumpAndSettle();
+        expect(isTabPillActive('Credits'), isTrue);
+        expect(find.text('Credits'), findsOneWidget);
+        expect(find.byType(PlayerCreditsTab), findsOneWidget);
+        expect(find.text('Artists:'), findsOneWidget);
+        expect(find.text('Album:'), findsOneWidget);
+        expect(find.text('Audio Quality:'), findsOneWidget);
+        expect(find.text('Tag Editor'), findsOneWidget);
+        expect(find.text('Driving Mode'), findsOneWidget);
 
-        // Open Audio Controls sheet and enter/exit Driving Mode
-        await tester.tap(find.byTooltip('Audio Controls'));
+        await tester.ensureVisible(find.text('Driving Mode'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Driving Mode'));
         await tester.pumpAndSettle();
@@ -309,6 +451,93 @@ void main() {
         await tester.tap(find.text('Exit'));
         await tester.pumpAndSettle();
         expect(find.byType(PlayerProgressBar), findsOneWidget);
+        expect(find.byType(PlayerCreditsTab), findsOneWidget);
+
+        // Return to Tab 0 (Now Playing)
+        await tester.tap(find.byTooltip('Now Playing'));
+        await tester.pumpAndSettle();
+        expect(isTabPillActive('Now Playing'), isTrue);
+        expect(find.text('OLED Sessions'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'localizes 5-tab titles in Vietnamese and wires GlassContainer blur & reduceMotion',
+      (tester) async {
+        await setViewport(
+          tester,
+          physicalSize: const Size(1080, 2400),
+          dpr: 3.0,
+        );
+        final song = createSampleSong('p3');
+        await songRepo.upsertSongs([song]);
+        final fakeLyricsRepo = _FakeLyricsRepository(
+          initialLyrics: LrcParser.parse(inlineSampleLrc),
+        );
+        await settingsRepo.setLanguage(AppLanguage.vi);
+        await settingsRepo.saveAppearanceSettings(
+          const AppearanceSettings(
+            glassBlur: 16.0,
+            backgroundBlurIntensity: 0.0,
+            reduceMotion: true,
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildHarness(
+            const Column(
+              children: [
+                GlassContainer(child: Text('Zero Blur Glass')),
+                Expanded(child: PlayerScreen()),
+              ],
+            ),
+            overrides: [
+              lyricsRepositoryProvider.overrideWithValue(fakeLyricsRepo),
+              currentSongProvider.overrideWith((ref) => Stream.value(song)),
+              isPlayingProvider.overrideWith((ref) => Stream.value(false)),
+              playbackProgressProvider.overrideWith(
+                (ref) => Stream.value((
+                  position: Duration.zero,
+                  duration: const Duration(minutes: 3),
+                )),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // GlassContainer honors backgroundBlurIntensity=0 (no BackdropFilter) and reduceMotion=true (Duration.zero)
+        final glassAnimated = tester.widget<AnimatedContainer>(
+          find.descendant(
+            of: find.byType(GlassContainer),
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        expect(glassAnimated.duration, Duration.zero);
+        expect(
+          find.descendant(
+            of: find.byType(GlassContainer),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsNothing,
+        );
+
+        // Vietnamese tab tooltips and header updates
+        await tester.tap(find.byTooltip('Lời bài hát'));
+        await tester.pumpAndSettle();
+        expect(find.text('Lời bài hát'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Hàng đợi'));
+        await tester.pumpAndSettle();
+        expect(find.text('Hàng đợi'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Hiệu ứng'));
+        await tester.pumpAndSettle();
+        expect(find.text('Hiệu ứng'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Ghi công'));
+        await tester.pumpAndSettle();
+        expect(find.text('Ghi công'), findsOneWidget);
       },
     );
   });

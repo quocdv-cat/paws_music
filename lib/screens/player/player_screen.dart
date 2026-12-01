@@ -7,10 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/animation/app_motion.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/audio_player_service.dart';
-import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../models/song.dart';
@@ -18,9 +18,14 @@ import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../repositories/settings_repository.dart';
 import '../../widgets/animated_play_pause_button.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
+import 'tabs/player_credits_tab.dart';
+import 'tabs/player_effects_tab.dart';
+import 'tabs/player_lyrics_tab.dart';
+import 'tabs/player_queue_tab.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({super.key});
@@ -47,6 +52,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return trimmed;
   }
 
+  int _activeTabIndex = 0;
   bool _isDrivingMode = false;
   String? _lastArtworkPath;
   Color? _dynamicAccent;
@@ -124,6 +130,86 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     GoRouter.maybeOf(context)?.push(route);
   }
 
+  void _selectTab(int index) {
+    if (_activeTabIndex == index) return;
+    HapticFeedback.selectionClick();
+    setState(() => _activeTabIndex = index);
+  }
+
+  void _handleHorizontalSwipe(
+    DragEndDetails details,
+    AudioPlayerService playerSvc,
+  ) {
+    final velocity = details.primaryVelocity;
+    if (velocity == null) return;
+    if (velocity < -300) {
+      HapticFeedback.lightImpact();
+      playerSvc.next();
+    } else if (velocity > 300) {
+      HapticFeedback.lightImpact();
+      playerSvc.previous();
+    }
+  }
+
+  String _headerTitleForTab(Song? song, AppStrings strings) {
+    if (song == null) return strings.nowPlaying;
+    return switch (_activeTabIndex) {
+      1 => strings.lyricsTabTitle,
+      2 => strings.queueTabTitle,
+      3 => strings.effectsTabTitle,
+      4 => strings.creditsTabTitle,
+      _ => song.album.trim().isNotEmpty
+          ? song.album.trim()
+          : strings.nowPlaying,
+    };
+  }
+
+  Widget _buildActiveTabContent(
+    BuildContext context, {
+    required Song song,
+    required Color accentColor,
+    required AppearanceSettings appearance,
+    required bool reduceMotion,
+  }) {
+    return switch (_activeTabIndex) {
+      1 => KeyedSubtree(
+          key: const ValueKey('player_tab_lyrics'),
+          child: PlayerLyricsTab(
+            song: song,
+            accentColor: accentColor,
+            onOpenFullLyrics: () => _pushRoute(context, AppRoutes.lyrics),
+            enableAnimation: appearance.enableLyricsAnimation,
+            reduceMotion: reduceMotion,
+            glowIntensity: appearance.glowIntensity,
+            animationSpeed: appearance.lyricsAnimationSpeed,
+          ),
+        ),
+      2 => KeyedSubtree(
+          key: const ValueKey('player_tab_queue'),
+          child: PlayerQueueTab(currentSong: song),
+        ),
+      3 => KeyedSubtree(
+          key: const ValueKey('player_tab_effects'),
+          child: PlayerEffectsTab(
+            accentColor: accentColor,
+            onOpenEqualizer: () => _pushRoute(context, AppRoutes.equalizer),
+          ),
+        ),
+      4 => KeyedSubtree(
+          key: const ValueKey('player_tab_credits'),
+          child: PlayerCreditsTab(
+            song: song,
+            onOpenSongDetails: () => _pushRoute(
+              context,
+              '${AppRoutes.songDetails}?songId=${Uri.encodeComponent(song.id)}',
+            ),
+            onOpenDrivingMode: () => setState(() => _isDrivingMode = true),
+          ),
+        ),
+      _ => const SizedBox.expand(key: ValueKey('player_tab_artwork')),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentSongAsync = ref.watch(currentSongProvider);
@@ -133,6 +219,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final repeatMode =
         ref.watch(repeatModeProvider).asData?.value ?? RepeatMode.off;
     final strings = ref.watch(appStringsProvider);
+    final appearance = ref.watch(
+          appearanceSettingsProvider.select((s) => s.value),
+        ) ??
+        const AppearanceSettings();
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -184,6 +275,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         strings: strings,
                         playerSvc: playerSvc,
                         accentColor: accentColor,
+                        reduceMotion: reduceMotion,
                       ),
                       Expanded(
                         child: _buildEmptyPlayerState(
@@ -200,6 +292,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
             final heroArtworkPath = _upgradeArtworkUrl(song.artworkPath);
             final hasArtwork = heroArtworkPath != null;
+            final bgBlurSigma = AppMotion.resolveBackgroundBlur(
+              appearance.backgroundBlurIntensity,
+              reduceMotion: reduceMotion,
+            );
+            final frostedBlurSigma =
+                (18.0 * appearance.backgroundBlurIntensity).clamp(0.0, 27.0);
+            final enableFrostedBlur =
+                !_isTestEnv && !reduceMotion && frostedBlurSigma > 0.0;
+            final showHeroArtwork = _activeTabIndex == 0;
             final backdropTop = Color.lerp(
                   _dominantBackdropColor,
                   const Color(0xFF1A1613),
@@ -213,116 +314,152 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ) ??
                 const Color(0xFF100E0C);
 
-            return GestureDetector(
-              onHorizontalDragEnd: (details) {
-                final velocity = details.primaryVelocity;
-                if (velocity == null) return;
-                if (velocity < -300) {
-                  HapticFeedback.lightImpact();
-                  playerSvc.next();
-                } else if (velocity > 300) {
-                  HapticFeedback.lightImpact();
-                  playerSvc.previous();
-                }
-              },
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final screenHeight = constraints.maxHeight;
-                  final isCompact = screenHeight < 650;
-                  final heroHeight = screenHeight * (isCompact ? 0.46 : 0.60);
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final screenHeight = constraints.maxHeight;
+                final isCompact = screenHeight < 650;
+                final heroHeight = screenHeight * (isCompact ? 0.46 : 0.60);
 
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      // Atmospheric base tinted from dominant artwork colors
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Atmospheric base tinted from dominant artwork colors
+                    Positioned.fill(
+                      child: AnimatedContainer(
+                        duration: AppMotion.resolveDuration(
+                          AppMotion.expressive,
+                          reduceMotion: reduceMotion,
+                        ),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [backdropTop, backdropBottom],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // Blurred full-bleed atmospheric artwork backdrop
+                    if (hasArtwork && !_isTestEnv && bgBlurSigma > 0.0)
                       Positioned.fill(
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 500),
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [backdropTop, backdropBottom],
+                        child: ImageFiltered(
+                          imageFilter: ImageFilter.blur(
+                            sigmaX: bgBlurSigma,
+                            sigmaY: bgBlurSigma,
+                          ),
+                          child: AnimatedArtworkSwitcher(
+                            artworkKey: ValueKey(
+                              'backdrop_art_${song.id}_$heroArtworkPath',
+                            ),
+                            artworkPath: heroArtworkPath,
+                            width: double.infinity,
+                            height: double.infinity,
+                            fit: BoxFit.cover,
+                            duration: AppMotion.resolveDuration(
+                              AppMotion.slow,
+                              reduceMotion: reduceMotion,
                             ),
                           ),
                         ),
                       ),
 
-                      // Blurred full-bleed atmospheric artwork backdrop
-                      if (hasArtwork && !_isTestEnv)
-                        Positioned.fill(
-                          child: ImageFiltered(
-                            imageFilter: ImageFilter.blur(
-                              sigmaX: 48,
-                              sigmaY: 48,
-                            ),
-                            child: ArtworkImage(
-                              artworkPath: heroArtworkPath,
-                              width: double.infinity,
-                              height: double.infinity,
-                              fit: BoxFit.cover,
-                            ),
+                    // Subtle dark scrim to keep frosted controls and tab text crisp
+                    Positioned.fill(
+                      child: AnimatedContainer(
+                        duration: AppMotion.resolveDuration(
+                          AppMotion.medium,
+                          reduceMotion: reduceMotion,
+                        ),
+                        curve: AppMotion.standard,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.55, 1.0],
+                            colors: showHeroArtwork
+                                ? [
+                                    Colors.black.withValues(alpha: 0.12),
+                                    Colors.black.withValues(alpha: 0.44),
+                                    Colors.black.withValues(alpha: 0.54),
+                                  ]
+                                : [
+                                    Colors.black.withValues(alpha: 0.28),
+                                    Colors.black.withValues(alpha: 0.46),
+                                    Colors.black.withValues(alpha: 0.58),
+                                  ],
                           ),
                         ),
+                      ),
+                    ),
 
-                      // Subtle dark scrim to keep frosted controls crisp
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: const [0.0, 0.55, 1.0],
-                              colors: [
-                                Colors.black.withValues(alpha: 0.12),
-                                Colors.black.withValues(alpha: 0.44),
-                                Colors.black.withValues(alpha: 0.54),
-                              ],
+                    // Full-bleed Hero Artwork on upper half (Tab 0), smoothly fading out on Tabs 1..4
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: heroHeight,
+                      child: IgnorePointer(
+                        ignoring: !showHeroArtwork,
+                        child: AnimatedOpacity(
+                          opacity: showHeroArtwork ? 1.0 : 0.0,
+                          duration: AppMotion.resolveDuration(
+                            AppMotion.medium,
+                            reduceMotion: reduceMotion,
+                          ),
+                          curve: AppMotion.standard,
+                          child: AnimatedScale(
+                            scale: showHeroArtwork ? 1.0 : 0.94,
+                            duration: AppMotion.resolveDuration(
+                              AppMotion.medium,
+                              reduceMotion: reduceMotion,
+                            ),
+                            curve: AppMotion.standard,
+                            child: ShaderMask(
+                              blendMode: BlendMode.dstIn,
+                              shaderCallback: (bounds) {
+                                return LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  stops: const [0.0, 0.70, 0.90, 1.0],
+                                  colors: [
+                                    Colors.white,
+                                    Colors.white,
+                                    Colors.white.withValues(alpha: 0.25),
+                                    Colors.transparent,
+                                  ],
+                                ).createShader(bounds);
+                              },
+                              child: Hero(
+                                tag: 'artwork-${song.id}',
+                                child: AnimatedArtworkSwitcher(
+                                  artworkKey: ValueKey(
+                                    'hero_art_${song.id}_${heroArtworkPath ?? ''}',
+                                  ),
+                                  artworkPath: heroArtworkPath,
+                                  width: double.infinity,
+                                  height: heroHeight,
+                                  fit: BoxFit.cover,
+                                  iconSize: isCompact ? 72 : 96,
+                                  duration: AppMotion.resolveDuration(
+                                    AppMotion.pageTransition,
+                                    reduceMotion: reduceMotion,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
+                    ),
 
-                      // Full-bleed Hero Artwork on upper half, smoothly feathered downward
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        height: heroHeight,
-                        child: ShaderMask(
-                          blendMode: BlendMode.dstIn,
-                          shaderCallback: (bounds) {
-                            return LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: const [0.0, 0.70, 0.90, 1.0],
-                              colors: [
-                                Colors.white,
-                                Colors.white,
-                                Colors.white.withValues(alpha: 0.25),
-                                Colors.transparent,
-                              ],
-                            ).createShader(bounds);
-                          },
-                          child: Hero(
-                            tag: 'artwork-${song.id}',
-                            child: ArtworkImage(
-                              artworkPath: heroArtworkPath,
-                              width: double.infinity,
-                              height: heroHeight,
-                              fit: BoxFit.cover,
-                              iconSize: isCompact ? 72 : 96,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // Top legibility gradient over status bar & header controls
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        height: isCompact ? 88 : 116,
+                    // Top legibility gradient over status bar & header controls
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: isCompact ? 88 : 116,
+                      child: IgnorePointer(
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
@@ -336,58 +473,115 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           ),
                         ),
                       ),
+                    ),
 
-                      // Foreground controls layout
-                      SafeArea(
-                        child: Column(
-                          children: [
-                            _buildImmersiveTopHeader(
-                              context,
-                              song: song,
-                              strings: strings,
-                              playerSvc: playerSvc,
-                              accentColor: accentColor,
+                    // Foreground controls layout
+                    SafeArea(
+                      child: Column(
+                        children: [
+                          _buildImmersiveTopHeader(
+                            context,
+                            song: song,
+                            strings: strings,
+                            playerSvc: playerSvc,
+                            accentColor: accentColor,
+                            reduceMotion: reduceMotion,
+                          ),
+                          Expanded(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onHorizontalDragEnd: showHeroArtwork
+                                  ? (d) => _handleHorizontalSwipe(d, playerSvc)
+                                  : null,
+                              child: AnimatedSwitcher(
+                                duration: AppMotion.resolveDuration(
+                                  AppMotion.medium,
+                                  reduceMotion: reduceMotion,
+                                ),
+                                reverseDuration: AppMotion.resolveDuration(
+                                  AppMotion.fast,
+                                  reduceMotion: reduceMotion,
+                                ),
+                                switchInCurve: AppMotion.standard,
+                                switchOutCurve: AppMotion.accelerate,
+                                transitionBuilder: (child, animation) {
+                                  if (reduceMotion) return child;
+                                  final curved = CurvedAnimation(
+                                    parent: animation,
+                                    curve: AppMotion.standard,
+                                  );
+                                  return FadeTransition(
+                                    opacity: curved,
+                                    child: SlideTransition(
+                                      position: Tween<Offset>(
+                                        begin: const Offset(0, 0.04),
+                                        end: Offset.zero,
+                                      ).animate(curved),
+                                      child: ScaleTransition(
+                                        scale: Tween<double>(
+                                          begin: 0.98,
+                                          end: 1.0,
+                                        ).animate(curved),
+                                        child: child,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: _buildActiveTabContent(
+                                  context,
+                                  song: song,
+                                  accentColor: accentColor,
+                                  appearance: appearance,
+                                  reduceMotion: reduceMotion,
+                                ),
+                              ),
                             ),
-                            const Spacer(),
-                            _buildTrackInfoPill(
+                          ),
+                          GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onHorizontalDragEnd: (d) =>
+                                _handleHorizontalSwipe(d, playerSvc),
+                            child: _buildTrackInfoPill(
                               context,
                               song: song,
                               strings: strings,
                               playerSvc: playerSvc,
                               accentColor: accentColor,
                               isCompact: isCompact,
+                              enableBlur: enableFrostedBlur,
+                              blurSigma: frostedBlurSigma,
                             ),
-                            SizedBox(height: isCompact ? 8 : 14),
-                            const PlayerProgressBar(
-                              immersiveLight: true,
-                              accentColor: Colors.white,
-                            ),
-                            SizedBox(height: isCompact ? 4 : 10),
-                            _buildImmersiveTransportBar(
-                              context,
-                              isPlaying: isPlaying,
-                              shuffleMode: shuffleMode,
-                              repeatMode: repeatMode,
-                              playerSvc: playerSvc,
-                              isCompact: isCompact,
-                            ),
-                            SizedBox(height: isCompact ? 10 : 18),
-                            _buildBottomModePillBar(
-                              context,
-                              song: song,
-                              strings: strings,
-                              playerSvc: playerSvc,
-                              accentColor: accentColor,
-                              isCompact: isCompact,
-                            ),
-                            SizedBox(height: isCompact ? 10 : 16),
-                          ],
-                        ),
+                          ),
+                          SizedBox(height: isCompact ? 8 : 14),
+                          const PlayerProgressBar(
+                            immersiveLight: true,
+                            accentColor: Colors.white,
+                          ),
+                          SizedBox(height: isCompact ? 4 : 10),
+                          _buildImmersiveTransportBar(
+                            context,
+                            isPlaying: isPlaying,
+                            shuffleMode: shuffleMode,
+                            repeatMode: repeatMode,
+                            playerSvc: playerSvc,
+                            isCompact: isCompact,
+                          ),
+                          SizedBox(height: isCompact ? 10 : 18),
+                          _buildBottomModePillBar(
+                            context,
+                            strings: strings,
+                            isCompact: isCompact,
+                            reduceMotion: reduceMotion,
+                            enableBlur: enableFrostedBlur,
+                            blurSigma: frostedBlurSigma,
+                          ),
+                          SizedBox(height: isCompact ? 10 : 16),
+                        ],
                       ),
-                    ],
-                  );
-                },
-              ),
+                    ),
+                  ],
+                );
+              },
             );
           },
           loading: () => const Center(child: CircularProgressIndicator()),
@@ -407,10 +601,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required AppStrings strings,
     required AudioPlayerService playerSvc,
     required Color accentColor,
+    required bool reduceMotion,
   }) {
-    final headerLabel = (song != null && song.album.trim().isNotEmpty)
-        ? song.album.trim()
-        : strings.nowPlaying;
+    final headerLabel = _headerTitleForTab(song, strings);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
@@ -425,23 +618,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              headerLabel,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    shadows: const [
-                      Shadow(
-                        blurRadius: 8,
-                        color: Colors.black54,
-                        offset: Offset(0, 1),
-                      ),
-                    ],
-                  ),
+            child: AnimatedSwitcher(
+              duration: AppMotion.resolveDuration(
+                AppMotion.fast,
+                reduceMotion: reduceMotion,
+              ),
+              child: Text(
+                headerLabel,
+                key: ValueKey('header_${_activeTabIndex}_$headerLabel'),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      shadows: const [
+                        Shadow(
+                          blurRadius: 8,
+                          color: Colors.black54,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+              ),
             ),
           ),
           const SizedBox(width: 12),
@@ -472,6 +672,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required AudioPlayerService playerSvc,
     required Color accentColor,
     required bool isCompact,
+    required bool enableBlur,
+    required double blurSigma,
   }) {
     final theme = Theme.of(context);
     final isYtm = YouTubeMusicService.isYouTubeSong(song);
@@ -480,7 +682,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: _ImmersiveFrostedSurface(
         borderRadius: BorderRadius.circular(28),
-        enableBlur: !_isTestEnv,
+        enableBlur: enableBlur,
+        blurSigma: blurSigma,
         padding: EdgeInsets.fromLTRB(
           18,
           isCompact ? 9 : 12,
@@ -662,46 +865,57 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Widget _buildBottomModePillBar(
     BuildContext context, {
-    required Song song,
     required AppStrings strings,
-    required AudioPlayerService playerSvc,
-    required Color accentColor,
     required bool isCompact,
+    required bool reduceMotion,
+    required bool enableBlur,
+    required double blurSigma,
   }) {
     final pillHeight = isCompact ? 46.0 : 52.0;
+    final tabDuration = AppMotion.resolveDuration(
+      AppMotion.fast,
+      reduceMotion: reduceMotion,
+    );
+    Color tabColor(int index) => _activeTabIndex == index
+        ? Colors.white
+        : Colors.white.withValues(alpha: 0.72);
 
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: isCompact ? 24 : 36),
       child: _ImmersiveFrostedSurface(
         borderRadius: BorderRadius.circular(28),
-        enableBlur: !_isTestEnv,
+        enableBlur: enableBlur,
+        blurSigma: blurSigma,
         padding: const EdgeInsets.all(4),
         child: SizedBox(
           height: pillHeight - 8,
           child: Row(
             children: [
-              // Tab 1: Active Now Playing View
+              // Tab 0: Now Playing Artwork
               Expanded(
                 child: _BottomModeTab(
                   tooltip: strings.nowPlaying,
-                  isActive: true,
-                  onTap: () => HapticFeedback.selectionClick(),
-                  child: const Icon(
+                  isActive: _activeTabIndex == 0,
+                  duration: tabDuration,
+                  onTap: () => _selectTab(0),
+                  child: Icon(
                     Icons.album_rounded,
                     size: 20,
-                    color: Colors.white,
+                    color: tabColor(0),
                   ),
                 ),
               ),
-              // Tab 2: Lyrics (Aa)
+              // Tab 1: Lyrics (Aa)
               Expanded(
                 child: _BottomModeTab(
-                  tooltip: strings.lyrics,
-                  onTap: () => _pushRoute(context, AppRoutes.lyrics),
+                  tooltip: strings.lyricsTabTitle,
+                  isActive: _activeTabIndex == 1,
+                  duration: tabDuration,
+                  onTap: () => _selectTab(1),
                   child: Text(
                     'Aa',
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.78),
+                      color: tabColor(1),
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
@@ -709,138 +923,47 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
               ),
-              // Tab 3: Queue
+              // Tab 2: Queue
               Expanded(
                 child: _BottomModeTab(
-                  tooltip: strings.upNext,
-                  onTap: () => _pushRoute(context, AppRoutes.queue),
+                  tooltip: strings.queueTabTitle,
+                  isActive: _activeTabIndex == 2,
+                  duration: tabDuration,
+                  onTap: () => _selectTab(2),
                   child: Icon(
                     Icons.playlist_play_rounded,
                     size: 22,
-                    color: Colors.white.withValues(alpha: 0.78),
+                    color: tabColor(2),
                   ),
                 ),
               ),
-              // Tab 4: Audio Controls (EQ, Speed/Pitch, Sleep Timer, Driving)
+              // Tab 3: Effects (Speed, Pitch, Reverb, Lyrics Delay, Sleep Timer, EQ)
               Expanded(
                 child: _BottomModeTab(
-                  tooltip: 'Audio Controls',
-                  onTap: () => _showAudioControlsSheet(
-                    context,
-                    ref,
-                    song,
-                    strings,
-                    accentColor,
-                  ),
+                  tooltip: strings.effectsTabTitle,
+                  isActive: _activeTabIndex == 3,
+                  duration: tabDuration,
+                  onTap: () => _selectTab(3),
                   child: Icon(
                     Icons.tune_rounded,
                     size: 20,
-                    color: Colors.white.withValues(alpha: 0.78),
+                    color: tabColor(3),
                   ),
                 ),
               ),
-              // Tab 5: Song Info & More
+              // Tab 4: Credits & Song Metadata
               Expanded(
                 child: _BottomModeTab(
-                  tooltip: 'Info & More',
-                  onTap: () => _showTrackMoreSheet(
-                    context,
-                    song,
-                    strings,
-                    playerSvc,
-                    accentColor,
-                  ),
+                  tooltip: strings.creditsTabTitle,
+                  isActive: _activeTabIndex == 4,
+                  duration: tabDuration,
+                  onTap: () => _selectTab(4),
                   child: Icon(
                     Icons.info_outline_rounded,
                     size: 20,
-                    color: Colors.white.withValues(alpha: 0.78),
+                    color: tabColor(4),
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showAudioControlsSheet(
-    BuildContext context,
-    WidgetRef ref,
-    Song song,
-    AppStrings strings,
-    Color accentColor,
-  ) {
-    HapticFeedback.selectionClick();
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Text(
-                  'Audio Controls',
-                  style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                ),
-              ),
-              ListTile(
-                leading: Icon(Icons.equalizer_rounded, color: accentColor),
-                title: const Text('Equalizer'),
-                subtitle: const Text('5-band EQ & Bass Boost'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _pushRoute(context, AppRoutes.equalizer);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.speed_rounded),
-                title: Text(strings.speedAndPitch),
-                subtitle: const Text('Normal, Slowed, Nightcore'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _showSpeedAndPitchSheet(context, ref);
-                },
-              ),
-              Consumer(
-                builder: (ctx, ref, _) {
-                  final remaining = ref.watch(sleepTimerRemainingProvider).value;
-                  final hasTimer = remaining != null && remaining > Duration.zero;
-                  return ListTile(
-                    leading: Icon(
-                      Icons.timer_outlined,
-                      color: hasTimer ? accentColor : null,
-                    ),
-                    title: Text(strings.sleepTimer),
-                    subtitle: Text(
-                      hasTimer
-                          ? '${remaining.inMinutes}:${remaining.inSeconds.remainder(60).toString().padLeft(2, '0')} remaining'
-                          : 'Auto-pause with fade out',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _showSleepTimerSheet(context, ref);
-                    },
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.directions_car_rounded),
-                title: Text(strings.drivingMode),
-                subtitle: const Text('Large simplified touch controls'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  setState(() => _isDrivingMode = true);
-                },
               ),
             ],
           ),
@@ -1386,198 +1509,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
-  void _showSpeedAndPitchSheet(BuildContext context, WidgetRef ref) {
-    final playerSvc = ref.read(audioPlayerServiceProvider);
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) {
-        return Consumer(
-          builder: (ctx, ref, _) {
-            final speed = ref.watch(playbackSpeedProvider).asData?.value ?? 1.0;
-            final pitch = ref.watch(playbackPitchProvider).asData?.value ?? 1.0;
-
-            Future<void> applyPreset(
-              double targetSpeed,
-              double targetPitch,
-            ) async {
-              await playerSvc.setSpeed(targetSpeed);
-              await playerSvc.setPitch(targetPitch);
-            }
-
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            ref.watch(appStringsProvider).speedAndPitch,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: () => applyPreset(1.0, 1.0),
-                          child: const Text('Reset'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ActionChip(
-                          label: const Text('Normal'),
-                          onPressed: () => applyPreset(1.0, 1.0),
-                        ),
-                        ActionChip(
-                          label: const Text('Slowed'),
-                          onPressed: () => applyPreset(0.85, 0.88),
-                        ),
-                        ActionChip(
-                          label: const Text('Deep Slowed'),
-                          onPressed: () => applyPreset(0.78, 0.80),
-                        ),
-                        ActionChip(
-                          label: const Text('Nightcore'),
-                          onPressed: () => applyPreset(1.25, 1.22),
-                        ),
-                        ActionChip(
-                          label: const Text('Fast 1.5x'),
-                          onPressed: () => applyPreset(1.50, 1.0),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Speed',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text('${speed.toStringAsFixed(2)}x'),
-                      ],
-                    ),
-                    Slider(
-                      value: speed.clamp(0.5, 2.0),
-                      min: 0.5,
-                      max: 2.0,
-                      divisions: 30,
-                      onChanged: (v) => playerSvc.setSpeed(v),
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Pitch',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text('${pitch.toStringAsFixed(2)}x'),
-                      ],
-                    ),
-                    Slider(
-                      value: pitch.clamp(0.5, 1.5),
-                      min: 0.5,
-                      max: 1.5,
-                      divisions: 20,
-                      onChanged: (v) => playerSvc.setPitch(v),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _showSleepTimerSheet(BuildContext context, WidgetRef ref) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (context) {
-        return SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Set Sleep Timer',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [15, 30, 45, 60, 90].map((mins) {
-                    return ActionChip(
-                      label: Text('$mins min'),
-                      onPressed: () {
-                        SleepTimerService.instance
-                            .setTimer(Duration(minutes: mins));
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Sleep timer set for $mins minutes'),
-                          ),
-                        );
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 8),
-                ListTile(
-                  leading: const Icon(Icons.music_off_rounded),
-                  title: const Text('Stop after current song'),
-                  onTap: () {
-                    SleepTimerService.instance.setStopAfterCurrentSong();
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Playback will stop after current song finishes',
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                if (SleepTimerService.instance.isActive) ...[
-                  const SizedBox(height: 8),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      SleepTimerService.instance.cancel();
-                      Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Sleep timer canceled')),
-                      );
-                    },
-                    child: const Text('Cancel Timer'),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   void _showAddToPlaylistBottomSheet(
     BuildContext context,
     WidgetRef ref,
@@ -1664,12 +1595,14 @@ class _ImmersiveFrostedSurface extends StatelessWidget {
     required this.borderRadius,
     this.padding = EdgeInsets.zero,
     this.enableBlur = true,
+    this.blurSigma = 18.0,
   });
 
   final Widget child;
   final BorderRadius borderRadius;
   final EdgeInsetsGeometry padding;
   final bool enableBlur;
+  final double blurSigma;
 
   @override
   Widget build(BuildContext context) {
@@ -1686,14 +1619,14 @@ class _ImmersiveFrostedSurface extends StatelessWidget {
       child: child,
     );
 
-    if (!enableBlur) {
+    if (!enableBlur || blurSigma <= 0.0) {
       return ClipRRect(borderRadius: borderRadius, child: surface);
     }
 
     return ClipRRect(
       borderRadius: borderRadius,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
         child: surface,
       ),
     );
@@ -1805,26 +1738,42 @@ class _BottomModeTab extends StatelessWidget {
     required this.onTap,
     required this.child,
     this.isActive = false,
+    this.duration = const Duration(milliseconds: 140),
   });
 
   final String tooltip;
   final VoidCallback onTap;
   final Widget child;
   final bool isActive;
+  final Duration duration;
 
   @override
   Widget build(BuildContext context) {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: isActive
-            ? Colors.white.withValues(alpha: 0.18)
-            : Colors.transparent,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(24),
         child: InkWell(
           borderRadius: BorderRadius.circular(24),
           onTap: onTap,
-          child: Center(child: child),
+          child: AnimatedContainer(
+            duration: duration,
+            curve: AppMotion.standard,
+            decoration: BoxDecoration(
+              color: isActive
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(24),
+              border: isActive
+                  ? Border.all(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      width: 0.8,
+                    )
+                  : null,
+            ),
+            child: Center(child: child),
+          ),
         ),
       ),
     );

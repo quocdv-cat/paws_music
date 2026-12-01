@@ -115,6 +115,10 @@ class AppStrings {
   final String audioQuality;
   final String sleepTimer;
   final String lyrics;
+  final String lyricsTabTitle;
+  final String queueTabTitle;
+  final String effectsTabTitle;
+  final String creditsTabTitle;
   final String fetchFromLrcLib;
   final String lyricsDelayOffset;
   final String tapToSync;
@@ -240,6 +244,10 @@ class AppStrings {
         audioQuality = 'Audio Quality',
         sleepTimer = 'Sleep Timer',
         lyrics = 'Lyrics',
+        lyricsTabTitle = 'Lyrics',
+        queueTabTitle = 'Queue',
+        effectsTabTitle = 'Effects',
+        creditsTabTitle = 'Credits',
         fetchFromLrcLib = 'Auto-fetch from LrcLib',
         lyricsDelayOffset = 'Lyrics Delay (Bluetooth)',
         tapToSync = 'Tap-to-Sync timestamps',
@@ -399,6 +407,10 @@ class AppStrings {
         audioQuality = 'Chất lượng âm thanh',
         sleepTimer = 'Hẹn giờ tắt',
         lyrics = 'Lời bài hát',
+        lyricsTabTitle = 'Lời bài hát',
+        queueTabTitle = 'Hàng đợi',
+        effectsTabTitle = 'Hiệu ứng',
+        creditsTabTitle = 'Ghi công',
         fetchFromLrcLib = 'Tự tìm lời qua LrcLib',
         lyricsDelayOffset = 'Độ trễ lời (Bluetooth)',
         tapToSync = 'Đồng bộ lời thủ công',

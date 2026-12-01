@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/animation/app_motion.dart';
 import '../providers/settings_provider.dart';
 import '../repositories/settings_repository.dart';
 
@@ -33,7 +34,7 @@ class GlassContainer extends ConsumerWidget {
             const AppearanceSettings();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
     final effectiveRadius = borderRadius ?? BorderRadius.circular(16);
 
     final baseTint = tintColor ??
@@ -41,7 +42,9 @@ class GlassContainer extends ConsumerWidget {
             ? theme.colorScheme.surfaceContainerHigh
             : theme.colorScheme.surface);
 
-    final rawBlur = (blurOverride ?? appearance.glassBlur).clamp(0.0, 30.0);
+    final baseBlur = (blurOverride ?? appearance.glassBlur).clamp(0.0, 30.0);
+    final rawBlur =
+        (baseBlur * appearance.backgroundBlurIntensity).clamp(0.0, 45.0);
     final useGlass = appearance.useGlassEffect && rawBlur > 0.0;
 
     final borderSide = showBorder
@@ -78,8 +81,10 @@ class GlassContainer extends ConsumerWidget {
           )
         : surfaceColor;
 
-    final animDuration =
-        disableAnimations ? Duration.zero : const Duration(milliseconds: 220);
+    final animDuration = AppMotion.resolveDuration(
+      const Duration(milliseconds: 220),
+      reduceMotion: reduceMotion,
+    );
 
     Widget surface = AnimatedContainer(
       duration: animDuration,
