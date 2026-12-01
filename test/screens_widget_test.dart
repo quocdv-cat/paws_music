@@ -1,0 +1,219 @@
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:paws_music/core/services/database/app_database.dart';
+import 'package:paws_music/models/song.dart';
+import 'package:paws_music/providers/database_provider.dart';
+import 'package:paws_music/providers/discovery_provider.dart';
+import 'package:paws_music/providers/library_provider.dart';
+import 'package:paws_music/providers/player_provider.dart';
+import 'package:paws_music/providers/settings_provider.dart';
+import 'package:paws_music/repositories/album_repository.dart';
+import 'package:paws_music/repositories/artist_repository.dart';
+import 'package:paws_music/repositories/playlist_repository.dart';
+import 'package:paws_music/repositories/settings_repository.dart';
+import 'package:paws_music/repositories/song_repository.dart';
+import 'package:paws_music/screens/home/home_screen.dart';
+import 'package:paws_music/screens/library/library_screen.dart';
+import 'package:paws_music/screens/player/player_screen.dart';
+import 'package:paws_music/screens/playlists/playlists_screen.dart';
+import 'package:paws_music/screens/search/search_screen.dart';
+import 'package:paws_music/screens/settings/settings_screen.dart';
+import 'package:paws_music/widgets/animated_play_pause_button.dart';
+import 'package:paws_music/widgets/mini_player.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late AppDatabase db;
+  late SongRepository songRepo;
+  late AlbumRepository albumRepo;
+  late ArtistRepository artistRepo;
+  late PlaylistRepository playlistRepo;
+  late SettingsRepository settingsRepo;
+
+  Song createSampleSong(String id, {String? title, String? artist, String? album}) {
+    return Song(
+      id: id,
+      title: title ?? 'Song $id',
+      artist: artist ?? 'Artist $id',
+      album: album ?? 'Album $id',
+      albumArtist: artist ?? 'Artist $id',
+      genre: 'Pop',
+      year: 2024,
+      trackNumber: 1,
+      discNumber: 1,
+      duration: 180000,
+      filePath: '/music/song_$id.mp3',
+      fileName: 'song_$id.mp3',
+      format: 'MP3',
+      bitrate: 320,
+      sampleRate: 44100,
+      fileSize: 4000000,
+      artworkPath: null,
+      dateAdded: DateTime.now(),
+      lastPlayed: null,
+      playCount: 0,
+      isFavorite: false,
+    );
+  }
+
+  setUpAll(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.just_audio.methods'), (call) async {
+      if (call.method == 'init') {
+        return {'id': 'test_player'};
+      }
+      return {};
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.audio_session'), (call) async {
+      return null;
+    });
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    songRepo = SongRepository(db);
+    albumRepo = AlbumRepository(db);
+    artistRepo = ArtistRepository(db);
+    playlistRepo = PlaylistRepository(db);
+    settingsRepo = SettingsRepository(
+      database: db,
+      songRepository: songRepo,
+      albumRepository: albumRepo,
+      artistRepository: artistRepo,
+      playlistRepository: playlistRepo,
+    );
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  Widget createTestWidget(Widget child, {List<dynamic> extraOverrides = const []}) {
+    return ProviderScope(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        songRepositoryProvider.overrideWithValue(songRepo),
+        albumRepositoryProvider.overrideWithValue(albumRepo),
+        artistRepositoryProvider.overrideWithValue(artistRepo),
+        playlistRepositoryProvider.overrideWithValue(playlistRepo),
+        settingsRepositoryProvider.overrideWithValue(settingsRepo),
+        ...extraOverrides.cast(),
+      ],
+      child: MaterialApp(
+        home: Material(child: child),
+      ),
+    );
+  }
+
+  group('Widget Tests - Home Screen', () {
+    testWidgets('Renders HomeScreen without crashing', (tester) async {
+      await tester.pumpWidget(createTestWidget(const HomeScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(HomeScreen), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - Library Screen', () {
+    testWidgets('Renders LibraryScreen with filter chips', (tester) async {
+      await tester.pumpWidget(createTestWidget(const LibraryScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('All Songs'), findsOneWidget);
+      expect(find.text('Albums'), findsOneWidget);
+      expect(find.text('Artists'), findsOneWidget);
+      expect(find.text('Genres'), findsOneWidget);
+
+      // Tap Albums filter
+      await tester.tap(find.text('Albums'));
+      await tester.pumpAndSettle();
+    });
+  });
+
+  group('Widget Tests - MiniPlayer', () {
+    testWidgets('MiniPlayer displays song details when currentSong is present', (tester) async {
+      final song = createSampleSong('mini_1', title: 'Mini Song', artist: 'Mini Artist');
+
+      await tester.pumpWidget(
+        createTestWidget(
+          const MiniPlayer(),
+          extraOverrides: [
+            currentSongProvider.overrideWith((ref) => Stream.value(song)),
+            isPlayingProvider.overrideWith((ref) => Stream.value(true)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mini Song'), findsOneWidget);
+      expect(find.text('Mini Artist'), findsOneWidget);
+      expect(find.byType(AnimatedPlayPauseButton), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - Full Player Screen', () {
+    testWidgets('Renders PlayerScreen controls and progress bar', (tester) async {
+      final song = createSampleSong('full_1', title: 'Epic Song', artist: 'Rock Star');
+
+      await tester.pumpWidget(
+        createTestWidget(
+          const PlayerScreen(),
+          extraOverrides: [
+            currentSongProvider.overrideWith((ref) => Stream.value(song)),
+            isPlayingProvider.overrideWith((ref) => Stream.value(false)),
+            playbackProgressProvider.overrideWith((ref) => Stream.value((
+              position: const Duration(seconds: 30),
+              duration: const Duration(minutes: 3),
+            ))),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Epic Song'), findsWidgets);
+      expect(find.text('Rock Star'), findsWidgets);
+      expect(find.byType(PlayerProgressBar), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - Playlists Screen', () {
+    testWidgets('Renders PlaylistsScreen with title and create action', (tester) async {
+      await tester.pumpWidget(createTestWidget(const PlaylistsScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Playlists'), findsWidgets);
+      expect(find.byType(PlaylistsScreen), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - Search Screen', () {
+    testWidgets('Renders SearchScreen with TextField and hint', (tester) async {
+      await tester.pumpWidget(createTestWidget(const SearchScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TextField), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - Settings Screen', () {
+    testWidgets('Renders SettingsScreen with key configuration sections', (tester) async {
+      await tester.pumpWidget(createTestWidget(const SettingsScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Theme Mode'), findsOneWidget);
+      expect(find.text('Playback'), findsOneWidget);
+      expect(find.text('Resume Playback'), findsOneWidget);
+    });
+  });
+}

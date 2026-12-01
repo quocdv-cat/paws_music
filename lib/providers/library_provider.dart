@@ -1,0 +1,211 @@
+import 'package:drift/drift.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/services/audio/audio_player_service.dart';
+import '../core/services/audio/playback_tracker.dart';
+import '../repositories/favorites_repository.dart';
+import '../repositories/history_repository.dart';
+import '../repositories/playback_position_repository.dart';
+import '../repositories/playlist_repository.dart';
+import '../repositories/smart_playlist_repository.dart';
+import '../models/song.dart';
+import 'database_provider.dart';
+
+// ==================== Favorites Providers ====================
+
+final favoritesRepositoryProvider = Provider<FavoritesRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return FavoritesRepository(db);
+});
+
+final favoriteSongsProvider = FutureProvider<List<Song>>((ref) async {
+  final repository = ref.watch(favoritesRepositoryProvider);
+  return repository.getFavoriteSongs();
+});
+
+final favoritesCountProvider = FutureProvider<int>((ref) async {
+  final repository = ref.watch(favoritesRepositoryProvider);
+  return repository.getFavoritesCount();
+});
+
+final isSongFavoriteProvider = FutureProvider.family<bool, String>((ref, songId) async {
+  final repository = ref.watch(favoritesRepositoryProvider);
+  return repository.isFavorite(songId);
+});
+
+// ==================== Playlists Providers ====================
+
+final playlistRepositoryProvider = Provider<PlaylistRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return PlaylistRepository(db);
+});
+
+final playlistsProvider = FutureProvider<List<PlaylistData>>((ref) async {
+  final repository = ref.watch(playlistRepositoryProvider);
+  return repository.getAllPlaylists();
+});
+
+final playlistWithSongsProvider =
+    FutureProvider.family<PlaylistWithSongs?, String>((ref, playlistId) async {
+  final repository = ref.watch(playlistRepositoryProvider);
+  return repository.getPlaylistWithSongs(playlistId);
+});
+
+final playlistSongCountProvider = FutureProvider.family<int, String>((ref, playlistId) async {
+  final repository = ref.watch(playlistRepositoryProvider);
+  return repository.getPlaylistSongCount(playlistId);
+});
+
+// ==================== Recently Played Providers ====================
+
+final historyRepositoryProvider = Provider<HistoryRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return HistoryRepository(db);
+});
+
+final recentlyPlayedProvider = FutureProvider<List<Song>>((ref) async {
+  final repository = ref.watch(historyRepositoryProvider);
+  return repository.getUniqueRecentlyPlayedSongs(limit: 10);
+});
+
+final allPlayHistoryProvider = FutureProvider<List<Song>>((ref) async {
+  final repository = ref.watch(historyRepositoryProvider);
+  return repository.getRecentlyPlayedSongs(limit: 50);
+});
+
+final songPlayHistoryProvider = FutureProvider.family<List<DateTime>, String>((ref, songId) async {
+  final repository = ref.watch(historyRepositoryProvider);
+  return repository.getPlayHistoryForSong(songId);
+});
+
+// ==================== Most Played Providers ====================
+
+final mostPlayedSongsProvider = FutureProvider<List<Song>>((ref) async {
+  final db = ref.watch(appDatabaseProvider);
+  final rows = await (db.select(db.musicSongs)
+        ..where((s) => s.playCount.isBiggerThanValue(0))
+        ..orderBy([(t) => OrderingTerm(expression: t.playCount, mode: OrderingMode.desc)])
+        ..limit(20))
+      .get();
+  return rows.map((row) => Song.fromDriftRow(row)).toList();
+});
+
+final mostPlayedArtistsProvider = FutureProvider<Map<String, int>>((ref) async {
+  final db = ref.watch(appDatabaseProvider);
+  final rows = await (db.select(db.musicSongs)
+        ..where((s) => s.playCount.isBiggerThanValue(0))
+        ..orderBy([(t) => OrderingTerm(expression: t.playCount, mode: OrderingMode.desc)]))
+      .get();
+
+  final artistPlayCounts = <String, int>{};
+  for (final song in rows) {
+    final artist = song.artist;
+    artistPlayCounts[artist] = (artistPlayCounts[artist] ?? 0) + song.playCount;
+  }
+
+  // Sort by play count descending
+  final sortedEntries = artistPlayCounts.entries.toList()
+    ..sort((a, b) => b.value.compareTo(a.value));
+  return {for (final entry in sortedEntries.take(20)) entry.key: entry.value};
+});
+
+// ==================== Playback Position (Continue Listening) Providers ====================
+
+final playbackPositionRepositoryProvider = Provider<PlaybackPositionRepository>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return PlaybackPositionRepository(db);
+});
+
+final playbackPositionProvider =
+    FutureProvider.family<int?, String>((ref, songId) async {
+  final repository = ref.watch(playbackPositionRepositoryProvider);
+  return repository.getPosition(songId);
+});
+
+final continueListeningProvider = FutureProvider<List<SongWithPosition>>((ref) async {
+  final repository = ref.watch(playbackPositionRepositoryProvider);
+  return repository.getRecentlyPlayedWithPositions(limit: 10);
+});
+
+// ==================== Home Screen Aggregated Provider ====================
+
+class HomeScreenData {
+  final List<Song> recentlyPlayed;
+  final List<Song> recentlyAdded;
+  final List<Song> favorites;
+  final List<Song> mostPlayed;
+  final List<SongWithPosition> continueListening;
+
+  HomeScreenData({
+    required this.recentlyPlayed,
+    required this.recentlyAdded,
+    required this.favorites,
+    required this.mostPlayed,
+    required this.continueListening,
+  });
+}
+
+final homeScreenDataProvider = FutureProvider<HomeScreenData>((ref) async {
+  final db = ref.watch(appDatabaseProvider);
+  final historyRepo = ref.watch(historyRepositoryProvider);
+  final favoritesRepo = ref.watch(favoritesRepositoryProvider);
+  final positionRepo = ref.watch(playbackPositionRepositoryProvider);
+
+  // Recently played (unique, ordered)
+  final recentlyPlayed = await historyRepo.getUniqueRecentlyPlayedSongs(limit: 8);
+
+  // Recently added (by date added)
+  final recentlyAddedRows = await (db.select(db.musicSongs)
+        ..orderBy([(t) => OrderingTerm(expression: t.dateAdded, mode: OrderingMode.desc)])
+        ..limit(8))
+      .get();
+  final recentlyAdded = recentlyAddedRows.map((row) => Song.fromDriftRow(row)).toList();
+
+  // Favorites
+  final favorites = await favoritesRepo.getFavoriteSongs();
+
+  // Most played
+  final mostPlayedRows = await (db.select(db.musicSongs)
+        ..where((s) => s.playCount.isBiggerThanValue(0))
+        ..orderBy([(t) => OrderingTerm(expression: t.playCount, mode: OrderingMode.desc)])
+        ..limit(8))
+      .get();
+  final mostPlayed = mostPlayedRows.map((row) => Song.fromDriftRow(row)).toList();
+
+  // Continue listening
+  final continueListening = await positionRepo.getRecentlyPlayedWithPositions(limit: 5);
+
+  return HomeScreenData(
+    recentlyPlayed: recentlyPlayed,
+    recentlyAdded: recentlyAdded,
+    favorites: favorites,
+    mostPlayed: mostPlayed,
+    continueListening: continueListening,
+  );
+});
+
+// ==================== Playback Tracker Provider ====================
+
+final playbackTrackerProvider = Provider<PlaybackTracker>((ref) {
+  final tracker = PlaybackTracker(
+    playerService: AudioPlayerService.instance,
+    historyRepository: ref.watch(historyRepositoryProvider),
+    playbackPositionRepository: ref.watch(playbackPositionRepositoryProvider),
+    database: ref.watch(appDatabaseProvider),
+  );
+  tracker.start();
+  ref.onDispose(tracker.dispose);
+  return tracker;
+});
+
+// ==================== Smart Playlists Provider ====================
+
+final smartPlaylistRepositoryProvider = Provider<SmartPlaylistRepository>((ref) {
+  return SmartPlaylistRepository(ref.watch(songRepositoryProvider));
+});
+
+final smartPlaylistsProvider = FutureProvider<List<SmartPlaylist>>((ref) async {
+  return ref.watch(smartPlaylistRepositoryProvider).getSmartPlaylists();
+});
+
+
