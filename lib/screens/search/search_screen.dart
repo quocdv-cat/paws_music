@@ -407,8 +407,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             onTap: () {
               final playerService = ref.read(audioPlayerServiceProvider);
               final index = result.songs.indexOf(song);
-              playerService.setQueue(result.songs, startIndex: index);
-              playerService.play();
+              playerService.playQueue(result.songs, startIndex: index);
               context.push(AppRoutes.player);
             },
             onFavoriteToggle: () async {

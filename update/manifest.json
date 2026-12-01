@@ -1,15 +1,15 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4.0",
+  "versionCode": 6,
+  "versionName": "1.4.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.0/app-release.apk",
-  "sha256": "0B797F4AA6E36F201DEDF674D45AEE814F7FED89785896A35B3AC64E0BCA24F6",
-  "fileSize": 69935259,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.1/app-release.apk",
+  "sha256": "B626C2BA29EEC3D51A6B999A7948E8CC6D34285A5D5440EB7FCAC539CA1048AD",
+  "fileSize": 69984939,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Tái cấu trúc tầng YouTubeBackend thống nhất: TTL cache 15 phút cho stream, tự động retry forceRefresh khi URL hết hạn và pre-fetch bài kế tiếp",
-    "Tinh gọn thanh điều hướng còn 4 tab (Home, Explore, Library, Settings) và nâng cấp MiniPlayer dạng floating glass hỗ trợ vuốt ngang/lên",
-    "Tích hợp YouTube Music Picks / For You và Quick Access Pills ngay trên màn hình Home & Library",
-    "Làm mới Ambient Full Player với Dynamic Gradient, hiệu ứng scale bìa nhạc, Haptic Feedback và sheet bài hát Liên quan"
+    "Sửa triệt để lỗi phát nhạc YouTube Music (HTTP 403): giải mã trực tiếp qua client VISIONOS kèm visitorData và bổ sung loopback proxy dự phòng",
+    "Sửa lỗi không quét được nhạc trên thiết bị Android mới bằng kênh native MediaStore + hỗ trợ URI content://",
+    "Sửa lỗi không phát được nhạc cục bộ: loại bỏ deadlock khởi tạo AudioPlayer/Equalizer, bổ sung MediaButtonReceiver và đồng bộ playQueue()",
+    "Sửa crash Dark Mode ở màn hình Discover (ShimmerSkeleton) và tăng độ tương phản nút Play/Pause trên MiniPlayer & Full Player"
   ]
 }

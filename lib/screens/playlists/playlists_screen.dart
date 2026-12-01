@@ -363,8 +363,7 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                   ),
                   FilledButton.icon(
                     onPressed: () {
-                      playerSvc.setQueue(sp.songs, startIndex: 0);
-                      playerSvc.play();
+                      playerSvc.playQueue(sp.songs, startIndex: 0);
                       Navigator.pop(ctx);
                     },
                     icon: const Icon(Icons.play_arrow_rounded),
@@ -393,8 +392,7 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     onTap: () {
-                      playerSvc.setQueue(sp.songs, startIndex: idx);
-                      playerSvc.play();
+                      playerSvc.playQueue(sp.songs, startIndex: idx);
                       Navigator.pop(ctx);
                     },
                   );

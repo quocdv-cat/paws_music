@@ -228,8 +228,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     final videoId = YouTubeMusicService.extractVideoId(song.filePath);
     if (videoId == null) return;
     final playerSvc = ref.read(audioPlayerServiceProvider);
-    await playerSvc.setQueue([song], startIndex: 0);
-    await playerSvc.play();
+    await playerSvc.playQueue([song], startIndex: 0);
 
     try {
       final related =
@@ -331,8 +330,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     if (songs.isEmpty) return;
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final queue = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
-    await playerSvc.setQueue(queue, startIndex: shuffle ? 0 : index);
-    await playerSvc.play();
+    await playerSvc.playQueue(queue, startIndex: shuffle ? 0 : index);
     if (mounted) {
       context.push(AppRoutes.player);
     }

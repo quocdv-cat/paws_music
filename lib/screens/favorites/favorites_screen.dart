@@ -55,8 +55,7 @@ class FavoritesScreen extends ConsumerWidget {
                       child: FilledButton.icon(
                         onPressed: () {
                           final playerService = ref.read(audioPlayerServiceProvider);
-                          playerService.setQueue(songs, startIndex: 0);
-                          playerService.play();
+                          playerService.playQueue(songs, startIndex: 0);
                           context.push('/player');
                         },
                         icon: const Icon(Icons.play_arrow),
@@ -69,8 +68,7 @@ class FavoritesScreen extends ConsumerWidget {
                         onPressed: () {
                           final playerService = ref.read(audioPlayerServiceProvider);
                           final shuffled = List.of(songs)..shuffle();
-                          playerService.setQueue(shuffled, startIndex: 0);
-                          playerService.play();
+                          playerService.playQueue(shuffled, startIndex: 0);
                           context.push('/player');
                         },
                         icon: const Icon(Icons.shuffle),
@@ -90,8 +88,7 @@ class FavoritesScreen extends ConsumerWidget {
                       showFavoriteButton: true,
                       onTap: () {
                         final playerService = ref.read(audioPlayerServiceProvider);
-                        playerService.setQueue(songs, startIndex: index);
-                        playerService.play();
+                        playerService.playQueue(songs, startIndex: index);
                         context.push('/player');
                       },
                       onFavoriteToggle: () async {

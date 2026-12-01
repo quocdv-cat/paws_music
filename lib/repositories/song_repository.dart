@@ -177,6 +177,7 @@ class SongRepository {
       final filePath = row.read(database.musicSongs.filePath);
       if (id != null && filePath != null && filePath.isNotEmpty) {
         final isRemote = filePath.startsWith('ytm://') ||
+            filePath.startsWith('content://') ||
             filePath.startsWith('http://') ||
             filePath.startsWith('https://');
         if (!isRemote && !File(filePath).existsSync()) {

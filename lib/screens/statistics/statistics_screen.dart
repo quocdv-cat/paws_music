@@ -219,8 +219,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                 ),
                 onTap: () {
                   final player = ref.read(audioPlayerServiceProvider);
-                  player.setQueue(stats.rankedSongs, startIndex: index);
-                  player.play();
+                  player.playQueue(stats.rankedSongs, startIndex: index);
                   context.push(AppRoutes.player);
                 },
               ),

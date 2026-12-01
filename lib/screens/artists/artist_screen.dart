@@ -276,16 +276,14 @@ class ArtistScreen extends ConsumerWidget {
 
   void _playSongs(WidgetRef ref, BuildContext context, List<Song> songs, int startIndex) {
     final playerService = ref.read(audioPlayerServiceProvider);
-    playerService.setQueue(songs, startIndex: startIndex);
-    playerService.play();
+    playerService.playQueue(songs, startIndex: startIndex);
     context.push(AppRoutes.player);
   }
 
   void _shuffleSongs(WidgetRef ref, BuildContext context, List<Song> songs) {
     final playerService = ref.read(audioPlayerServiceProvider);
     final shuffled = List<Song>.from(songs)..shuffle();
-    playerService.setQueue(shuffled, startIndex: 0);
-    playerService.play();
+    playerService.playQueue(shuffled, startIndex: 0);
     context.push(AppRoutes.player);
   }
 }

@@ -168,6 +168,19 @@ void main() {
       expect(find.byType(SongListTileSkeleton), findsNWidgets(4));
     });
 
+    testWidgets('renders SongListSkeleton cleanly in Dark Mode without null shade crash', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: const Scaffold(
+            body: SongListSkeleton(itemCount: 3),
+          ),
+        ),
+      );
+
+      expect(find.byType(SongListTileSkeleton), findsNWidgets(3));
+    });
+
     testWidgets('renders CardGridSkeleton', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(

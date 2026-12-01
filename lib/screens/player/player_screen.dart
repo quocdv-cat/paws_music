@@ -81,6 +81,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         theme.brightness == Brightness.dark;
     final accentColor = _dynamicAccent ?? theme.colorScheme.primary;
 
+    ref.listen<AsyncValue<PlayerStateModel>>(playerStateStreamProvider, (prev, next) {
+      final prevErr = prev?.asData?.value.lastError;
+      final nextErr = next.asData?.value.lastError;
+      if (nextErr != null && nextErr != prevErr && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Playback error: $nextErr')),
+        );
+      }
+    });
+
     return Scaffold(
       body: currentSongAsync.when(
         data: (song) {
@@ -295,9 +305,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 ),
                                 AnimatedPlayPauseButton(
                                   isPlaying: isPlaying,
-                                  size: 62,
+                                  size: 36,
                                   iconSize: 34,
-                                  color: accentColor,
+                                  showBackground: true,
+                                  backgroundColor: accentColor,
                                   iconColor: theme.colorScheme.onPrimary,
                                   tooltip: isPlaying ? 'Pause' : 'Play',
                                   onPressed: () {
@@ -489,9 +500,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                   AnimatedPlayPauseButton(
                     isPlaying: isPlaying,
-                    size: 96,
-                    iconSize: 52,
-                    color: accentColor,
+                    size: 52,
+                    iconSize: 50,
+                    showBackground: true,
+                    backgroundColor: accentColor,
                     iconColor: theme.colorScheme.onPrimary,
                     onPressed: () => isPlaying ? playerSvc.pause() : playerSvc.play(),
                   ),

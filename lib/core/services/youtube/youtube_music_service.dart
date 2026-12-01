@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -13,11 +16,19 @@ class ResolvedAudioStream {
     required this.url,
     required this.format,
     required this.bitrateKbps,
+    this.headers = const {},
+    this.contentLength = 0,
+    this.mimeType = 'audio/mp4',
+    this.requiresProxy = false,
   });
 
   final String url;
   final String format;
   final int bitrateKbps;
+  final Map<String, String> headers;
+  final int contentLength;
+  final String mimeType;
+  final bool requiresProxy;
 }
 
 class _CachedStreamEntry {
@@ -28,12 +39,23 @@ class _CachedStreamEntry {
 }
 
 class YouTubeMusicService {
-  YouTubeMusicService._internal();
+  YouTubeMusicService._internal() : _probeClient = http.Client();
+
+  @visibleForTesting
+  YouTubeMusicService.forTesting({http.Client? httpClient})
+      : _probeClient = httpClient ?? http.Client();
 
   static final YouTubeMusicService instance = YouTubeMusicService._internal();
 
+  static const String _visionOsUserAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+
   YoutubeExplode? _ytClient;
   YoutubeExplode get _yt => _ytClient ??= YoutubeExplode();
+  final http.Client _probeClient;
+  String? _visitorData;
+  DateTime? _visitorDataExpiresAt;
 
   final Map<String, _CachedStreamEntry> _streamCache = {};
   final Map<String, List<Song>> _quickPicksCache = {};
@@ -129,30 +151,289 @@ class YouTubeMusicService {
       return cached.stream;
     }
 
-    final manifest = await _yt.videos.streamsClient.getManifest(videoId);
-    final audioStreams = manifest.audioOnly.sortByBitrate();
-    if (audioStreams.isEmpty) {
-      throw StateError('No audio stream available for video $videoId');
+    final skipProbe = Platform.environment.containsKey('FLUTTER_TEST');
+
+    final visionResolved = await _resolveViaVisionOs(
+      videoId,
+      quality,
+      skipProbe: skipProbe,
+    );
+    if (visionResolved != null) {
+      _streamCache[cacheKey] = _CachedStreamEntry(
+        visionResolved,
+        DateTime.now().add(const Duration(minutes: 20)),
+      );
+      return visionResolved;
     }
 
-    final AudioOnlyStreamInfo selected = switch (quality) {
-      StreamQuality.low => audioStreams.first,
-      StreamQuality.medium => audioStreams[audioStreams.length ~/ 2],
-      StreamQuality.high => audioStreams.last,
+    final clientFallbackOrder = <List<YoutubeApiClient>>[
+      [YoutubeApiClient.androidSdkless],
+      [YoutubeApiClient.android],
+      [YoutubeApiClient.ios],
+      [YoutubeApiClient.androidVr],
+      [YoutubeApiClient.tv],
+    ];
+
+    Object? lastError;
+
+    for (final clients in clientFallbackOrder) {
+      try {
+        final manifest = await _yt.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: clients,
+        );
+        final List<StreamInfo> sorted = manifest.audioOnly.isNotEmpty
+            ? manifest.audioOnly.sortByBitrate()
+            : manifest.muxed.sortByBitrate();
+        if (sorted.isEmpty) continue;
+
+        final candidates = _orderByQuality(sorted, quality);
+        final clientInfo = clients.first.payload['context']?['client'];
+        final ua = clientInfo is Map ? clientInfo['userAgent'] as String? : null;
+        final headers = <String, String>{
+          if (ua != null && ua.trim().isNotEmpty) 'User-Agent': ua.trim(),
+        };
+
+        for (final candidate in candidates) {
+          final playable = skipProbe ||
+              await _probeStreamUrl(candidate.url, headers: headers);
+          if (!playable) continue;
+
+          final containerName = candidate.container.name.toLowerCase();
+          final resolved = ResolvedAudioStream(
+            url: candidate.url.toString(),
+            format: candidate.container.name.toUpperCase(),
+            bitrateKbps: candidate.bitrate.kiloBitsPerSecond.round(),
+            headers: headers,
+            contentLength: candidate.size.totalBytes,
+            mimeType: containerName == 'webm' ? 'audio/webm' : 'audio/mp4',
+            requiresProxy: true,
+          );
+          _streamCache[cacheKey] = _CachedStreamEntry(
+            resolved,
+            DateTime.now().add(const Duration(minutes: 20)),
+          );
+          return resolved;
+        }
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    throw lastError ?? StateError('No playable audio stream available for video $videoId');
+  }
+
+  Future<String?> _getVisitorData() async {
+    final cached = _visitorData;
+    final expiresAt = _visitorDataExpiresAt;
+    if (cached != null &&
+        cached.isNotEmpty &&
+        expiresAt != null &&
+        DateTime.now().isBefore(expiresAt)) {
+      return cached;
+    }
+
+    try {
+      final resp = await _probeClient
+          .post(
+            Uri.parse(
+              'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
+            ),
+            headers: const {
+              'Content-Type': 'application/json',
+              'User-Agent': _visionOsUserAgent,
+            },
+            body: jsonEncode({
+              'context': {
+                'client': {
+                  'clientName': 'IOS',
+                  'clientVersion': '20.10.4',
+                },
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return null;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final vd =
+          (data['responseContext'] as Map<String, dynamic>?)?['visitorData']
+              as String?;
+      if (vd == null || vd.isEmpty) return null;
+      _visitorData = vd;
+      _visitorDataExpiresAt = DateTime.now().add(const Duration(minutes: 30));
+      return vd;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ResolvedAudioStream?> _resolveViaVisionOs(
+    String videoId,
+    StreamQuality quality, {
+    required bool skipProbe,
+  }) async {
+    try {
+      final visitorData = await _getVisitorData();
+      if (visitorData == null || visitorData.isEmpty) return null;
+
+      final resp = await _probeClient
+          .post(
+            Uri.parse(
+              'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': _visionOsUserAgent,
+              'X-Goog-Visitor-Id': visitorData,
+            },
+            body: jsonEncode({
+              'videoId': videoId,
+              'contentCheckOk': true,
+              'racyCheckOk': true,
+              'context': {
+                'client': {
+                  'clientName': 'VISIONOS',
+                  'clientVersion': '0.1',
+                  'osName': 'visionOS',
+                  'osVersion': '1.3.21O771',
+                  'deviceMake': 'Apple',
+                  'deviceModel': 'RealityDevice14,1',
+                  'visitorData': visitorData,
+                  'hl': 'en',
+                  'gl': 'US',
+                },
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (resp.statusCode != 200) return null;
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
+      final status =
+          (json['playabilityStatus'] as Map<String, dynamic>?)?['status'];
+      if (status != 'OK') return null;
+
+      final streamingData = json['streamingData'] as Map<String, dynamic>?;
+      if (streamingData == null) return null;
+
+      final rawFormats =
+          (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
+      final audioMaps = rawFormats
+          .whereType<Map<String, dynamic>>()
+          .where((f) {
+            final mime = (f['mimeType'] as String?)?.toLowerCase() ?? '';
+            final url = (f['url'] as String?) ?? '';
+            return mime.startsWith('audio/') && url.isNotEmpty;
+          })
+          .toList()
+        ..sort(
+          (a, b) => (((a['bitrate'] as num?)?.toInt() ?? 0))
+              .compareTo((b['bitrate'] as num?)?.toInt() ?? 0),
+        );
+
+      const visionHeaders = {'User-Agent': _visionOsUserAgent};
+      for (final f in _orderByQuality(audioMaps, quality)) {
+        final rawUrl = f['url'] as String;
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null) continue;
+
+        final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+        final bitrate = (f['bitrate'] as num?)?.toInt() ?? 128000;
+        final mimeBase = ((f['mimeType'] as String?) ?? 'audio/mp4')
+            .split(';')
+            .first
+            .trim()
+            .toLowerCase();
+        final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
+
+        if (!skipProbe) {
+          final headOk = await _probeStreamUrl(uri, headers: visionHeaders);
+          if (!headOk) continue;
+          if (contentLength > 2048) {
+            final tailOk = await _probeStreamUrl(
+              uri,
+              headers: visionHeaders,
+              rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
+            );
+            if (!tailOk) continue;
+          }
+        }
+
+        return ResolvedAudioStream(
+          url: rawUrl,
+          format: format,
+          bitrateKbps: (bitrate / 1000).round(),
+          headers: visionHeaders,
+          contentLength: contentLength,
+          mimeType: mimeBase,
+          requiresProxy: false,
+        );
+      }
+
+      final hlsUrl = streamingData['hlsManifestUrl'] as String?;
+      if (hlsUrl != null && hlsUrl.isNotEmpty) {
+        final hlsUri = Uri.tryParse(hlsUrl);
+        if (hlsUri != null &&
+            (skipProbe ||
+                await _probeStreamUrl(
+                  hlsUri,
+                  headers: visionHeaders,
+                  rangeHeader: null,
+                ))) {
+          return ResolvedAudioStream(
+            url: hlsUrl,
+            format: 'HLS',
+            bitrateKbps: 128,
+            headers: visionHeaders,
+            contentLength: 0,
+            mimeType: 'application/x-mpegURL',
+            requiresProxy: false,
+          );
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<T> _orderByQuality<T>(
+    List<T> sortedAscending,
+    StreamQuality quality,
+  ) {
+    if (sortedAscending.length <= 1) return sortedAscending;
+    return switch (quality) {
+      StreamQuality.low => sortedAscending,
+      StreamQuality.high => sortedAscending.reversed.toList(),
+      StreamQuality.medium => [
+          sortedAscending[sortedAscending.length ~/ 2],
+          ...sortedAscending.reversed.where(
+            (s) => s != sortedAscending[sortedAscending.length ~/ 2],
+          ),
+        ],
     };
+  }
 
-    final resolved = ResolvedAudioStream(
-      url: selected.url.toString(),
-      format: selected.container.name.toUpperCase(),
-      bitrateKbps: selected.bitrate.kiloBitsPerSecond.round(),
-    );
-
-    _streamCache[cacheKey] = _CachedStreamEntry(
-      resolved,
-      DateTime.now().add(const Duration(minutes: 20)),
-    );
-
-    return resolved;
+  Future<bool> _probeStreamUrl(
+    Uri url, {
+    required Map<String, String> headers,
+    String? rangeHeader = 'bytes=0-1023',
+  }) async {
+    try {
+      final req = http.Request('GET', url);
+      if (rangeHeader != null && rangeHeader.isNotEmpty) {
+        req.headers['Range'] = rangeHeader;
+      }
+      req.headers.addAll(headers);
+      final resp = await _probeClient
+          .send(req)
+          .timeout(const Duration(seconds: 6));
+      final ok = resp.statusCode == 200 || resp.statusCode == 206;
+      await resp.stream.drain<void>().catchError((_) {});
+      return ok;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Song> downloadTrackToLocal(
@@ -164,6 +445,59 @@ class YouTubeMusicService {
       throw ArgumentError('Song is not a YouTube Music track');
     }
 
+    final docsDir = await getApplicationDocumentsDirectory();
+    final downloadsDir = Directory(p.join(docsDir.path, 'downloads'));
+    if (!await downloadsDir.exists()) {
+      await downloadsDir.create(recursive: true);
+    }
+
+    // Prefer direct full-stream URL from VISIONOS when available
+    try {
+      final resolved = await resolveAudioStream(
+        videoId,
+        quality: StreamQuality.high,
+      );
+      if (!resolved.requiresProxy && resolved.format != 'HLS') {
+        final ext = resolved.format.toLowerCase() == 'webm' ? 'webm' : 'm4a';
+        final filePath = p.join(downloadsDir.path, '$videoId.$ext');
+        final file = File(filePath);
+        final req = http.Request('GET', Uri.parse(resolved.url));
+        req.headers.addAll(resolved.headers);
+        final resp = await _probeClient.send(req);
+        if (resp.statusCode == 200 || resp.statusCode == 206) {
+          final sink = file.openWrite();
+          final totalBytes = resolved.contentLength > 0
+              ? resolved.contentLength
+              : (resp.contentLength ?? 0);
+          var downloadedBytes = 0;
+          try {
+            await for (final chunk in resp.stream) {
+              sink.add(chunk);
+              downloadedBytes += chunk.length;
+              if (onProgress != null && totalBytes > 0) {
+                onProgress((downloadedBytes / totalBytes).clamp(0.0, 1.0));
+              }
+            }
+            await sink.flush();
+          } finally {
+            await sink.close();
+          }
+          return ytmSong.copyWith(
+            id: 'local_ytm_$videoId',
+            filePath: filePath,
+            fileName: '$videoId.$ext',
+            format: ext.toUpperCase(),
+            bitrate: resolved.bitrateKbps,
+            fileSize: await file.length(),
+            dateAdded: DateTime.now(),
+          );
+        }
+        await resp.stream.drain<void>().catchError((_) {});
+      }
+    } catch (_) {
+      // Fall through to youtube_explode_dart download fallback
+    }
+
     final manifest = await _yt.videos.streamsClient.getManifest(videoId);
     final audioStreams = manifest.audioOnly.sortByBitrate();
     if (audioStreams.isEmpty) {
@@ -172,12 +506,6 @@ class YouTubeMusicService {
 
     final streamInfo = audioStreams.last;
     final ext = streamInfo.container.name.toLowerCase();
-    final docsDir = await getApplicationDocumentsDirectory();
-    final downloadsDir = Directory(p.join(docsDir.path, 'downloads'));
-    if (!await downloadsDir.exists()) {
-      await downloadsDir.create(recursive: true);
-    }
-
     final filePath = p.join(downloadsDir.path, '$videoId.$ext');
     final file = File(filePath);
     final sink = file.openWrite();

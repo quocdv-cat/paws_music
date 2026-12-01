@@ -1,15 +1,21 @@
 package com.example.paws_music
 
+import android.Manifest
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.CookieManager
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -17,18 +23,29 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.example.paws_music/app_updater"
         private const val YTM_AUTH_CHANNEL = "com.example.paws_music/ytm_auth"
+        private const val MEDIA_SCANNER_CHANNEL = "com.example.paws_music/media_scanner"
         private const val REQUEST_CODE_YTM_LOGIN = 4091
     }
 
     private var pendingYtmLoginResult: MethodChannel.Result? = null
+    private val mediaScanExecutor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "scanDeviceAudio" -> scanDeviceAudio(result)
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, YTM_AUTH_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -311,5 +328,130 @@ class MainActivity : AudioServiceActivity() {
                 "errorReason" to (e.message ?: "APK verification failed")
             )
         }
+    }
+
+    private fun hasAudioReadPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun scanDeviceAudio(result: MethodChannel.Result) {
+        if (!hasAudioReadPermission()) {
+            result.error("PERMISSION_DENIED", "READ_MEDIA_AUDIO permission is required", null)
+            return
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val appCtx = applicationContext
+
+        mediaScanExecutor.execute {
+            try {
+                val tracks = ArrayList<Map<String, Any?>>()
+                val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                val projection = mutableListOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DATA,
+                    MediaStore.Audio.Media.SIZE,
+                    MediaStore.Audio.Media.TRACK,
+                    MediaStore.Audio.Media.YEAR,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.MIME_TYPE,
+                    MediaStore.Audio.Media.ALBUM_ID
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    projection.add(MediaStore.Audio.Media.GENRE)
+                }
+
+                val selection =
+                    "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%'"
+                val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
+
+                appCtx.contentResolver.query(
+                    collection,
+                    projection.toTypedArray(),
+                    selection,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                    val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                    val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                    val durationCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                    val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                    val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
+                    val yearCol = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+                    val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                    val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                    val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+                    } else {
+                        -1
+                    }
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val contentUri = ContentUris.withAppendedId(collection, id).toString()
+                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
+                        val displayName =
+                            if (displayNameCol >= 0) cursor.getString(displayNameCol) ?: "" else ""
+                        val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
+                        val duration = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
+
+                        // Skip camera/messenger video clips that MediaStore occasionally tags as audio/mp4
+                        val lowerPath = dataPath.lowercase()
+                        if (lowerPath.endsWith(".mp4") &&
+                            (lowerPath.contains("/movies/") || lowerPath.contains("/dcim/"))) {
+                            continue
+                        }
+
+                        tracks.add(
+                            mapOf(
+                                "id" to id,
+                                "contentUri" to contentUri,
+                                "data" to dataPath,
+                                "displayName" to displayName,
+                                "title" to (if (titleCol >= 0) cursor.getString(titleCol) else null),
+                                "artist" to (if (artistCol >= 0) cursor.getString(artistCol) else null),
+                                "album" to (if (albumCol >= 0) cursor.getString(albumCol) else null),
+                                "genre" to (if (genreCol >= 0) cursor.getString(genreCol) else null),
+                                "duration" to duration,
+                                "size" to (if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L),
+                                "track" to (if (trackCol >= 0) cursor.getInt(trackCol) else 0),
+                                "year" to (if (yearCol >= 0) cursor.getInt(yearCol) else 0),
+                                "mimeType" to mimeType,
+                                "albumId" to (if (albumIdCol >= 0) cursor.getLong(albumIdCol) else 0L)
+                            )
+                        )
+                    }
+                }
+
+                mainHandler.post { result.success(tracks) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("SCAN_ERROR", e.message ?: "Failed to scan MediaStore audio", null)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        mediaScanExecutor.shutdownNow()
+        super.onDestroy()
     }
 }

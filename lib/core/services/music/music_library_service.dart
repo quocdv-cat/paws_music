@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:on_audio_query_pluse/on_audio_query.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
@@ -34,6 +35,9 @@ class MusicLibraryService {
     'alac',
   };
 
+  static const MethodChannel _mediaScannerChannel =
+      MethodChannel('com.example.paws_music/media_scanner');
+
   final SongRepository _songRepository;
   final OnAudioQuery _audioQuery = OnAudioQuery();
 
@@ -42,20 +46,30 @@ class MusicLibraryService {
   Future<bool> requestMediaPermission() async {
     if (!Platform.isAndroid) return true;
 
+    if (await Permission.audio.isGranted || await Permission.storage.isGranted) {
+      return true;
+    }
+
     // Request both AUDIO (Android 13+) and STORAGE (legacy) permissions and
     // succeed if at least one grants access to media files.
     final statuses = await [Permission.audio, Permission.storage].request();
     final audioGranted = statuses[Permission.audio]?.isGranted ?? false;
     final storageGranted = statuses[Permission.storage]?.isGranted ?? false;
-    if (audioGranted || storageGranted) {
-      return true;
-    }
+    return audioGranted || storageGranted;
+  }
 
-    var hasPermission = await _audioQuery.permissionsStatus();
-    if (!hasPermission) {
-      hasPermission = await _audioQuery.permissionsRequest();
-    }
-    return hasPermission;
+  static String _extensionFromMimeType(String mimeType) {
+    final lower = mimeType.toLowerCase();
+    if (lower.contains('mpeg') || lower.contains('mp3')) return 'mp3';
+    if (lower.contains('mp4') || lower.contains('m4a')) return 'm4a';
+    if (lower.contains('aac')) return 'aac';
+    if (lower.contains('flac')) return 'flac';
+    if (lower.contains('opus')) return 'opus';
+    if (lower.contains('ogg')) return 'ogg';
+    if (lower.contains('wav')) return 'wav';
+    if (lower.contains('aiff')) return 'aiff';
+    if (lower.contains('alac')) return 'alac';
+    return '';
   }
 
   Future<List<Song>> scanDevice() async {
@@ -64,6 +78,29 @@ class MusicLibraryService {
       throw const MusicLibraryException(
         'Permission denied. Grant access to music files to scan your device.',
       );
+    }
+
+    if (Platform.isAndroid) {
+      try {
+        final rawTracks =
+            await _mediaScannerChannel.invokeListMethod<dynamic>('scanDeviceAudio');
+        if (rawTracks != null) {
+          final songs = _mapNativeMediaStoreTracks(rawTracks);
+          if (songs.isNotEmpty) {
+            await _songRepository.upsertSongs(songs);
+          }
+          return songs;
+        }
+      } on MissingPluginException {
+        // Fallback to on_audio_query if native channel is unavailable
+      } on PlatformException catch (e) {
+        if (e.code == 'PERMISSION_DENIED') {
+          throw MusicLibraryException(
+            e.message ?? 'Permission denied. Grant access to music files to scan your device.',
+          );
+        }
+        rethrow;
+      }
     }
 
     final tracks = await _audioQuery.querySongs(
@@ -143,6 +180,90 @@ class MusicLibraryService {
       await _songRepository.upsertSongs(songs);
     }
 
+    return songs;
+  }
+
+  List<Song> _mapNativeMediaStoreTracks(List<dynamic> rawTracks) {
+    final songs = <Song>[];
+    for (final entry in rawTracks) {
+      if (entry is! Map) continue;
+      final dataPath = _trimOrEmpty(entry['data'] as String?);
+      final contentUri = _trimOrEmpty(entry['contentUri'] as String?);
+      final displayName = _trimOrEmpty(entry['displayName'] as String?);
+      final mimeType = _trimOrEmpty(entry['mimeType'] as String?);
+
+      String extension = '';
+      if (dataPath.isNotEmpty) {
+        extension = p.extension(dataPath).replaceFirst('.', '').toLowerCase();
+      } else if (displayName.isNotEmpty) {
+        extension = p.extension(displayName).replaceFirst('.', '').toLowerCase();
+      }
+      if (extension.isEmpty || extension == 'mp4') {
+        final fromMime = _extensionFromMimeType(mimeType);
+        if (fromMime.isNotEmpty) extension = fromMime;
+      }
+
+      final isAudioMime = mimeType.toLowerCase().startsWith('audio/');
+      if (!supportedFormats.contains(extension) && !isAudioMime) {
+        continue;
+      }
+      if (extension.isEmpty) extension = 'audio';
+
+      final hasReadableFile = dataPath.isNotEmpty && File(dataPath).existsSync();
+      final effectivePath = hasReadableFile
+          ? dataPath
+          : (contentUri.isNotEmpty ? contentUri : dataPath);
+      if (effectivePath.isEmpty) continue;
+
+      final fileName = displayName.isNotEmpty
+          ? displayName
+          : (dataPath.isNotEmpty ? p.basename(dataPath) : 'track.$extension');
+      final rawTitle = _trimOrEmpty(entry['title'] as String?);
+      final rawArtist = _trimOrEmpty(entry['artist'] as String?);
+      final rawAlbum = _trimOrEmpty(entry['album'] as String?);
+      final rawGenre = _trimOrEmpty(entry['genre'] as String?);
+
+      final title = rawTitle.isEmpty ? p.basenameWithoutExtension(fileName) : rawTitle;
+      final artist =
+          rawArtist.isEmpty || rawArtist == '<unknown>' ? 'Unknown Artist' : rawArtist;
+      final album =
+          rawAlbum.isEmpty || rawAlbum == '<unknown>' ? 'Unknown Album' : rawAlbum;
+      final genre =
+          rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
+
+      var size = (entry['size'] as num?)?.toInt() ?? 0;
+      if (size == 0 && hasReadableFile) {
+        try {
+          size = File(dataPath).lengthSync();
+        } catch (_) {}
+      }
+
+      songs.add(
+        Song(
+          id: _songIdFromPath(effectivePath),
+          title: title,
+          artist: artist,
+          album: album,
+          albumArtist: artist,
+          genre: genre,
+          year: (entry['year'] as num?)?.toInt() ?? 0,
+          trackNumber: (entry['track'] as num?)?.toInt() ?? 0,
+          discNumber: 0,
+          duration: (entry['duration'] as num?)?.toInt() ?? 0,
+          filePath: effectivePath,
+          fileName: fileName,
+          format: extension.toUpperCase(),
+          bitrate: 0,
+          sampleRate: 0,
+          fileSize: size,
+          artworkPath: null,
+          dateAdded: DateTime.now(),
+          lastPlayed: null,
+          playCount: 0,
+          isFavorite: false,
+        ),
+      );
+    }
     return songs;
   }
 

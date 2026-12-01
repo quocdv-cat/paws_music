@@ -607,8 +607,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   void _playSong(List<Song> songs, int index) {
     final playerSvc = ref.read(audioPlayerServiceProvider);
-    playerSvc.setQueue(songs, startIndex: index);
-    playerSvc.play();
+    playerSvc.playQueue(songs, startIndex: index);
     context.push(AppRoutes.player);
   }
 

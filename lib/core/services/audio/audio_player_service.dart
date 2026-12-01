@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../models/song.dart';
 import '../youtube/youtube_backend.dart';
 import '../youtube/youtube_music_service.dart';
+import '../youtube/youtube_stream_proxy.dart';
 import 'equalizer_service.dart';
 
 enum RepeatMode { off, all, one }
@@ -32,6 +33,7 @@ class PlayerStateModel {
     this.speed = 1.0,
     this.pitch = 1.0,
     this.processingState = ProcessingState.idle,
+    this.lastError,
   });
 
   final Song? currentSong;
@@ -46,6 +48,7 @@ class PlayerStateModel {
   final double speed;
   final double pitch;
   final ProcessingState processingState;
+  final String? lastError;
 
   PlayerStateModel copyWith({
     Song? currentSong,
@@ -61,6 +64,8 @@ class PlayerStateModel {
     double? speed,
     double? pitch,
     ProcessingState? processingState,
+    String? lastError,
+    bool clearError = false,
   }) {
     return PlayerStateModel(
       currentSong: clearCurrentSong ? null : (currentSong ?? this.currentSong),
@@ -75,6 +80,7 @@ class PlayerStateModel {
       speed: speed ?? this.speed,
       pitch: pitch ?? this.pitch,
       processingState: processingState ?? this.processingState,
+      lastError: clearError ? null : (lastError ?? this.lastError),
     );
   }
 }
@@ -105,6 +111,10 @@ class AudioPlayerService {
   double _baseVolume = 1.0;
   StreamQuality _streamQuality = StreamQuality.high;
   bool _fadeCancelled = false;
+  EqualizerState? _pendingEqualizerState;
+  bool _isLoadingSource = false;
+  bool _playRequestedWhileLoading = false;
+  int _loadGeneration = 0;
 
   static const _keySavedQueue = 'player_saved_queue';
   static const _keySavedIndex = 'player_saved_index';
@@ -145,6 +155,39 @@ class AudioPlayerService {
   }
 
   Future<void> _init() async {
+    // Attach player stream listeners immediately before any async init so
+    // playback state/position/duration updates are never blocked by Equalizer setup.
+    _player.positionStream.listen((pos) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(position: pos));
+    });
+
+    _player.durationStream.listen((dur) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(duration: dur ?? Duration.zero));
+    });
+
+    _player.playerStateStream.listen((ps) {
+      final s = _stateController.value;
+      _stateController.add(s.copyWith(
+        isPlaying: ps.playing,
+        processingState: ps.processingState,
+      ));
+
+      if (ps.processingState == ProcessingState.completed) {
+        _handlePlaybackComplete();
+      }
+    });
+
+    try {
+      _player.androidAudioSessionIdStream.listen((sessionId) {
+        final pendingEq = _pendingEqualizerState;
+        if (sessionId != null && pendingEq != null) {
+          unawaited(applyEqualizerState(pendingEq));
+        }
+      });
+    } catch (_) {}
+
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
@@ -187,47 +230,31 @@ class AudioPlayerService {
         _ => RepeatMode.off,
       };
 
-      var initialState = _stateController.value.copyWith(
+      final initialState = _stateController.value.copyWith(
         volume: volume,
         shuffleMode: defaultShuffle ? ShuffleMode.on : ShuffleMode.off,
         repeatMode: defaultRepeat,
       );
       _stateController.add(initialState);
 
-      // Apply saved equalizer state
+      // Apply saved equalizer state asynchronously without blocking startup
       final eqState = await EqualizerService.instance.loadState();
-      await applyEqualizerState(eqState);
+      _pendingEqualizerState = eqState;
+      unawaited(applyEqualizerState(eqState));
 
       // Restore remembered queue if enabled
       if (_rememberQueue) {
         await _restoreQueueState(prefs);
       }
     } catch (_) {}
-
-    _player.positionStream.listen((pos) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(position: pos));
-    });
-
-    _player.durationStream.listen((dur) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(duration: dur ?? Duration.zero));
-    });
-
-    _player.playerStateStream.listen((ps) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(
-        isPlaying: ps.playing,
-        processingState: ps.processingState,
-      ));
-
-      if (ps.processingState == ProcessingState.completed) {
-        _handlePlaybackComplete();
-      }
-    });
   }
 
   // Public API
+  Future<void> playQueue(List<Song> songs, {int startIndex = 0}) async {
+    await setQueue(songs, startIndex: startIndex);
+    await play();
+  }
+
   Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
     _queue.clear();
     _queue.addAll(songs);
@@ -251,9 +278,15 @@ class AudioPlayerService {
   }
 
   Future<void> play() async {
+    if (_isLoadingSource) {
+      _playRequestedWhileLoading = true;
+      return;
+    }
     try {
       await _player.play();
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[AudioPlayerService] play() failed: $e');
+    }
   }
 
   Future<void> pause() async {
@@ -288,11 +321,12 @@ class AudioPlayerService {
   }
 
   Future<void> applyEqualizerState(EqualizerState eqState) async {
+    _pendingEqualizerState = eqState;
     final eq = _androidEqualizer;
     if (eq != null) {
       try {
         await eq.setEnabled(eqState.enabled);
-        final params = await eq.parameters;
+        final params = await eq.parameters.timeout(const Duration(seconds: 2));
         final minDb = params.minDecibels;
         final maxDb = params.maxDecibels;
         for (var i = 0; i < params.bands.length && i < eqState.bands.length; i++) {
@@ -569,9 +603,12 @@ class AudioPlayerService {
   }
 
   // Internal helpers
-  Future<void> _loadIndex(int index) async {
+  Future<void> _loadIndex(int index, {bool silentError = false}) async {
     if (index < 0 || index >= _queue.length) return;
     var song = _queue[index];
+    final gen = ++_loadGeneration;
+    _isLoadingSource = true;
+    _playRequestedWhileLoading = false;
 
     // Crossfade fade-out if enabled and currently playing
     if (_crossfadeSeconds > 0 && _stateController.value.isPlaying) {
@@ -580,6 +617,7 @@ class AudioPlayerService {
 
     try {
       Uri audioUri;
+      Map<String, String> streamHeaders = const {};
       String? ytmVideoId;
       if (song.filePath.startsWith('ytm://')) {
         ytmVideoId = YouTubeMusicService.extractVideoId(song.filePath);
@@ -590,13 +628,26 @@ class AudioPlayerService {
           ytmVideoId,
           quality: _streamQuality,
         );
-        audioUri = Uri.parse(resolved.url);
+        if (gen != _loadGeneration) return;
+        if (!resolved.requiresProxy ||
+            Platform.environment.containsKey('FLUTTER_TEST')) {
+          audioUri = Uri.parse(resolved.url);
+          streamHeaders = resolved.headers;
+        } else {
+          audioUri = await YouTubeStreamProxy.instance.registerStream(
+            key: ytmVideoId,
+            stream: resolved,
+          );
+          if (gen != _loadGeneration) return;
+          streamHeaders = const {};
+        }
         song = song.copyWith(
           format: resolved.format,
           bitrate: resolved.bitrateKbps,
         );
         _queue[index] = song;
-      } else if (song.filePath.startsWith('http://') ||
+      } else if (song.filePath.startsWith('content://') ||
+          song.filePath.startsWith('http://') ||
           song.filePath.startsWith('https://')) {
         audioUri = Uri.parse(song.filePath);
       } else {
@@ -606,7 +657,9 @@ class AudioPlayerService {
       Uri? artUri;
       if (song.artworkPath != null && song.artworkPath!.trim().isNotEmpty) {
         final art = song.artworkPath!.trim();
-        artUri = (art.startsWith('http://') || art.startsWith('https://'))
+        artUri = (art.startsWith('content://') ||
+                art.startsWith('http://') ||
+                art.startsWith('https://'))
             ? Uri.parse(art)
             : Uri.file(art);
       }
@@ -621,31 +674,62 @@ class AudioPlayerService {
 
       try {
         await _player.setAudioSource(
-          AudioSource.uri(audioUri, tag: mediaItem),
+          AudioSource.uri(
+            audioUri,
+            headers: streamHeaders.isNotEmpty ? streamHeaders : null,
+            tag: mediaItem,
+          ),
         );
       } catch (e) {
         // Retry once with force-refreshed stream URL for expired YouTube streams
-        if (ytmVideoId != null) {
+        if (ytmVideoId != null && gen == _loadGeneration) {
           final refreshed = await YouTubeBackend.instance.resolveStream(
             ytmVideoId,
             quality: _streamQuality,
             forceRefresh: true,
           );
+          if (gen != _loadGeneration) return;
+          final Uri retryUri;
+          final Map<String, String> retryHeaders;
+          if (!refreshed.requiresProxy ||
+              Platform.environment.containsKey('FLUTTER_TEST')) {
+            retryUri = Uri.parse(refreshed.url);
+            retryHeaders = refreshed.headers;
+          } else {
+            retryUri = await YouTubeStreamProxy.instance.registerStream(
+              key: ytmVideoId,
+              stream: refreshed,
+            );
+            if (gen != _loadGeneration) return;
+            retryHeaders = const {};
+          }
           song = song.copyWith(
             format: refreshed.format,
             bitrate: refreshed.bitrateKbps,
           );
           _queue[index] = song;
           await _player.setAudioSource(
-            AudioSource.uri(Uri.parse(refreshed.url), tag: mediaItem),
+            AudioSource.uri(
+              retryUri,
+              headers: retryHeaders.isNotEmpty ? retryHeaders : null,
+              tag: mediaItem,
+            ),
           );
         } else {
           rethrow;
         }
       }
 
+      if (gen != _loadGeneration) return;
       final s = _stateController.value;
-      _stateController.add(s.copyWith(currentSong: song, currentIndex: index, duration: _player.duration ?? Duration.zero));
+      _stateController.add(
+        s.copyWith(
+          currentSong: song,
+          currentIndex: index,
+          duration: _player.duration ?? Duration.zero,
+          clearError: true,
+        ),
+      );
 
       if (_crossfadeSeconds > 0) {
         unawaited(_fadeVolume(0.0, _baseVolume, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000))));
@@ -659,13 +743,37 @@ class AudioPlayerService {
           ),
         );
       }
+
+      if (_playRequestedWhileLoading) {
+        _playRequestedWhileLoading = false;
+        try {
+          await _player.play();
+        } catch (e) {
+          debugPrint('[AudioPlayerService] Deferred play() failed: $e');
+        }
+      }
     } catch (e) {
-      // Keep song metadata for UI display even on missing/broken file or test environment
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(currentSong: song, currentIndex: index, processingState: ProcessingState.idle));
+      debugPrint('[AudioPlayerService] Failed to load "${song.title}" (${song.filePath}): $e');
+      if (gen == _loadGeneration) {
+        _playRequestedWhileLoading = false;
+        final s = _stateController.value;
+        _stateController.add(
+          s.copyWith(
+            currentSong: song,
+            currentIndex: index,
+            processingState: ProcessingState.idle,
+            lastError: silentError ? null : e.toString(),
+            clearError: silentError,
+          ),
+        );
+      }
       try {
         await _player.setVolume(_baseVolume);
       } catch (_) {}
+    } finally {
+      if (gen == _loadGeneration) {
+        _isLoadingSource = false;
+      }
     }
 
     unawaited(_saveQueueState());
@@ -751,7 +859,7 @@ class AudioPlayerService {
       if (_stateController.value.shuffleMode == ShuffleMode.on) {
         _shuffledOrder.shuffle();
       }
-      await _loadIndex(savedIdx);
+      await _loadIndex(savedIdx, silentError: true);
       _updateState();
     } catch (_) {}
   }

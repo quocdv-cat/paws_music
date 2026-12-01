@@ -20,16 +20,14 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   void _playAll(List<Song> songs) {
     if (songs.isEmpty) return;
     final playerService = ref.read(audioPlayerServiceProvider);
-    playerService.setQueue(songs, startIndex: 0);
-    playerService.play();
+    playerService.playQueue(songs, startIndex: 0);
   }
 
   void _shufflePlay(List<Song> songs) {
     if (songs.isEmpty) return;
     final playerService = ref.read(audioPlayerServiceProvider);
     final shuffled = List<Song>.from(songs)..shuffle();
-    playerService.setQueue(shuffled, startIndex: 0);
-    playerService.play();
+    playerService.playQueue(shuffled, startIndex: 0);
   }
 
   void _showAddSongsSheet(List<Song> currentSongs) {
@@ -258,8 +256,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                             showFavoriteButton: false,
                             onTap: () {
                               final playerService = ref.read(audioPlayerServiceProvider);
-                              playerService.setQueue(playlist.songs, startIndex: index);
-                              playerService.play();
+                              playerService.playQueue(playlist.songs, startIndex: index);
                             },
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,

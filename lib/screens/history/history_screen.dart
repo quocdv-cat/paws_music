@@ -108,8 +108,7 @@ class HistoryScreen extends ConsumerWidget {
                         ),
                         onTap: () {
                           final player = ref.read(audioPlayerServiceProvider);
-                          player.setQueue(songs, startIndex: index);
-                          player.play();
+                          player.playQueue(songs, startIndex: index);
                           context.push(AppRoutes.player);
                         },
                         onFavoriteToggle: () async {

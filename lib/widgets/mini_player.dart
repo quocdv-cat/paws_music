@@ -113,9 +113,10 @@ class MiniPlayer extends ConsumerWidget {
                           ),
                           AnimatedPlayPauseButton(
                             isPlaying: isPlaying,
-                            size: 48,
-                            iconSize: 26,
-                            color: colorScheme.primary,
+                            size: 26,
+                            iconSize: 24,
+                            showBackground: true,
+                            backgroundColor: colorScheme.primary,
                             iconColor: colorScheme.onPrimary,
                             tooltip: isPlaying ? 'Pause' : 'Play',
                             onPressed: () {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
@@ -13,6 +14,7 @@ import 'package:paws_music/core/services/youtube/youtube_auth_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_backend.dart';
 import 'package:paws_music/core/services/youtube/youtube_innertube_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_stream_proxy.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/repositories/album_repository.dart';
 import 'package:paws_music/repositories/artist_repository.dart';
@@ -633,6 +635,173 @@ void main() {
       expect(YouTubeMusicService.extractVideoId('/music/local.mp3'), isNull);
     });
 
+    test('YouTubeStreamProxy translates unbounded and ranged GETs into bounded chunks', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final payload = List<int>.generate(1500, (i) => i % 251);
+        const maxAllowedChunk = 256;
+        var rejectNextUpstream = false;
+
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        upstream.listen((HttpRequest req) async {
+          if (rejectNextUpstream) {
+            rejectNextUpstream = false;
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+
+          final range = req.headers.value(HttpHeaders.rangeHeader);
+          if (range == null || !range.startsWith('bytes=')) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+
+          final parts = range.substring(6).split('-');
+          final start = int.parse(parts[0]);
+          final end = int.parse(parts[1]);
+          if (end - start + 1 > maxAllowedChunk) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+
+          final safeEnd = end >= payload.length ? payload.length - 1 : end;
+          final slice = payload.sublist(start, safeEnd + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$safeEnd/${payload.length}',
+          );
+          req.response.headers.set(HttpHeaders.contentLengthHeader, '${slice.length}');
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final proxy = YouTubeStreamProxy(chunkSizeBytes: maxAllowedChunk);
+        final client = HttpClient();
+        try {
+          final uri = await proxy.registerStream(
+            key: 'vid123',
+            stream: ResolvedAudioStream(
+              url: 'http://127.0.0.1:${upstream.port}/videoplayback',
+              format: 'MP4',
+              bitrateKbps: 128,
+              headers: const {'User-Agent': 'TestPlayer/1.0'},
+              contentLength: payload.length,
+              mimeType: 'audio/mp4',
+            ),
+          );
+
+          // 1. Unbounded GET from ExoPlayer -> 200 OK with full payload via bounded chunks
+          final fullReq = await client.getUrl(uri);
+          final fullRes = await fullReq.close();
+          expect(fullRes.statusCode, HttpStatus.ok);
+          expect(fullRes.headers.value(HttpHeaders.acceptRangesHeader), 'bytes');
+          expect(fullRes.headers.contentType?.mimeType, 'audio/mp4');
+          final fullBytes = await fullRes.expand((chunk) => chunk).toList();
+          expect(fullBytes, payload);
+
+          // 2. Seek Range GET -> 206 Partial Content with exact slice
+          final rangeReq = await client.getUrl(uri);
+          rangeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=500-999');
+          final rangeRes = await rangeReq.close();
+          expect(rangeRes.statusCode, HttpStatus.partialContent);
+          expect(
+            rangeRes.headers.value(HttpHeaders.contentRangeHeader),
+            'bytes 500-999/1500',
+          );
+          final rangeBytes = await rangeRes.expand((chunk) => chunk).toList();
+          expect(rangeBytes, payload.sublist(500, 1000));
+
+          // 3. Upstream 403 surfaces cleanly as 502 Bad Gateway before headers commit
+          rejectNextUpstream = true;
+          final errReq = await client.getUrl(uri);
+          final errRes = await errReq.close();
+          expect(errRes.statusCode, HttpStatus.badGateway);
+          await errRes.drain<void>();
+        } finally {
+          client.close(force: true);
+          await proxy.close();
+          await upstream.close(force: true);
+        }
+      }, _RealHttpOverrides());
+    });
+
+    test('YouTubeMusicService resolves direct VISIONOS stream with visitorData and caches result', () async {
+      var visitorCalls = 0;
+      var playerCalls = 0;
+
+      final service = YouTubeMusicService.forTesting(
+        httpClient: MockClient((request) async {
+          if (request.url.path.contains('/youtubei/v1/visitor_id')) {
+            visitorCalls++;
+            return http.Response(
+              jsonEncode({
+                'responseContext': {'visitorData': 'VISITOR_TOKEN_123'},
+              }),
+              200,
+            );
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            playerCalls++;
+            expect(request.headers['X-Goog-Visitor-Id'], 'VISITOR_TOKEN_123');
+            final payload = jsonDecode(request.body) as Map<String, dynamic>;
+            final clientCtx =
+                (payload['context'] as Map<String, dynamic>)['client']
+                    as Map<String, dynamic>;
+            expect(clientCtx['clientName'], 'VISIONOS');
+            expect(clientCtx['visitorData'], 'VISITOR_TOKEN_123');
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'adaptiveFormats': [
+                    {
+                      'itag': 139,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.5"',
+                      'bitrate': 50307,
+                      'contentLength': '533020',
+                      'url': 'https://rr8.googlevideo.com/videoplayback?itag=139',
+                    },
+                    {
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 140639,
+                      'contentLength': '1494223',
+                      'url': 'https://rr8.googlevideo.com/videoplayback?itag=251',
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('Not found', 404);
+        }),
+      );
+
+      final resolved = await service.resolveAudioStream(
+        'J7TXbQZJcYk',
+        quality: StreamQuality.high,
+      );
+      expect(resolved.url, 'https://rr8.googlevideo.com/videoplayback?itag=251');
+      expect(resolved.format, 'WEBM');
+      expect(resolved.mimeType, 'audio/webm');
+      expect(resolved.bitrateKbps, 141);
+      expect(resolved.contentLength, 1494223);
+      expect(resolved.requiresProxy, isFalse);
+
+      // Cached stream hit avoids duplicate network requests
+      final cached = await service.resolveAudioStream(
+        'J7TXbQZJcYk',
+        quality: StreamQuality.high,
+      );
+      expect(cached.url, resolved.url);
+      expect(visitorCalls, 1);
+      expect(playerCalls, 1);
+    });
+
     test('SongRepository.removeMissingSongs preserves ytm:// and https:// songs', () async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final repo = SongRepository(db);
@@ -710,3 +879,5 @@ class _FakeYouTubeAuthBridge implements YouTubeAuthBridge {
     cookiesCleared = true;
   }
 }
+
+class _RealHttpOverrides extends HttpOverrides {}
