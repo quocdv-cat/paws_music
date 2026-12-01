@@ -1,278 +1,727 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../core/constants/app_constants.dart';
 import '../../core/services/audio/equalizer_service.dart';
 import '../../providers/advanced_features_provider.dart';
 
 class EqualizerScreen extends ConsumerWidget {
   const EqualizerScreen({super.key});
 
+  void _handleBack(BuildContext context) {
+    HapticFeedback.lightImpact();
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
+      return;
+    }
+    GoRouter.maybeOf(context)?.go(AppRoutes.home);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final eqStateAsync = ref.watch(equalizerStateProvider);
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cardColor =
+        isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow;
+    final cardBorder = isDark
+        ? Colors.white.withValues(alpha: 0.06)
+        : theme.colorScheme.outlineVariant.withValues(alpha: 0.45);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Equalizer'),
-        actions: [
-          IconButton(
-            tooltip: 'Reset to default',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () {
-              ref.read(equalizerStateProvider.notifier).reset();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Equalizer reset to default')),
-              );
-            },
-          ),
-        ],
-      ),
-      body: eqStateAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Error: $e')),
-        data: (eqState) {
-          return ListView(
-            padding: const EdgeInsets.symmetric(vertical: 16.0),
-            children: [
-              // 1. Equalizer Enable Switch
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(16),
+      backgroundColor: isDark ? Colors.black : theme.scaffoldBackgroundColor,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: Row(
+                children: [
+                  _EqCircleButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => _handleBack(context),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.graphic_eq_rounded,
-                            color: eqState.enabled ? theme.colorScheme.primary : theme.disabledColor,
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            'Equalizer Effect',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      'Equalizer',
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
                       ),
-                      Switch(
-                        value: eqState.enabled,
-                        onChanged: (_) {
-                          ref.read(equalizerStateProvider.notifier).toggleEnabled();
-                        },
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // 2. Presets Selector
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Text(
-                  'Presets',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Row(
-                  children: [
-                    ...EqualizerState.presets.keys.map((presetName) {
-                      final isSelected = eqState.currentPreset == presetName;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8.0),
-                        child: ChoiceChip(
-                          label: Text(presetName),
-                          selected: isSelected,
-                          onSelected: eqState.enabled
-                              ? (_) {
-                                  ref.read(equalizerStateProvider.notifier).setPreset(presetName);
-                                }
-                              : null,
+                  _EqCircleButton(
+                    icon: Icons.refresh_rounded,
+                    tooltip: 'Reset to default',
+                    onPressed: () {
+                      HapticFeedback.mediumImpact();
+                      ref.read(equalizerStateProvider.notifier).reset();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Equalizer reset to default'),
                         ),
                       );
-                    }),
-                    if (eqState.currentPreset == 'Custom')
-                      const Padding(
-                        padding: EdgeInsets.only(right: 8.0),
-                        child: ChoiceChip(
-                          label: Text('Custom'),
-                          selected: true,
+                    },
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: eqStateAsync.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(child: Text('Error: $e')),
+                data: (eqState) {
+                  final activeColor = eqState.enabled
+                      ? theme.colorScheme.primary
+                      : theme.disabledColor;
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                      // 1. Master Equalizer Switch Card
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: cardBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                color: activeColor.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                              child: Icon(
+                                Icons.graphic_eq_rounded,
+                                color: activeColor,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Equalizer Effect',
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    eqState.enabled
+                                        ? '${eqState.currentPreset} · 5-band active'
+                                        : 'Bypassed',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(
+                              value: eqState.enabled,
+                              onChanged: (_) {
+                                HapticFeedback.selectionClick();
+                                ref
+                                    .read(equalizerStateProvider.notifier)
+                                    .toggleEnabled();
+                              },
+                            ),
+                          ],
                         ),
                       ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
+                      const SizedBox(height: 18),
 
-              // 3. 5-Band Frequency Sliders
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    children: [
+                      // 2. Horizontal Preset Pills
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            '+10 dB',
-                            style: theme.textTheme.bodySmall?.copyWith(color: theme.disabledColor),
+                            'PRESETS',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.1,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
-                          Text(
-                            '0 dB',
-                            style: theme.textTheme.bodySmall?.copyWith(color: theme.disabledColor),
-                          ),
-                          Text(
-                            '-10 dB',
-                            style: theme.textTheme.bodySmall?.copyWith(color: theme.disabledColor),
-                          ),
+                          const Spacer(),
+                          if (eqState.currentPreset == 'Custom')
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: activeColor.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Custom',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: activeColor,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 10),
                       SizedBox(
-                        height: 200,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: List.generate(5, (index) {
-                            final gain = eqState.bands[index];
-                            final label = EqualizerState.bandLabels[index];
-
-                            return Column(
-                              children: [
-                                Text(
-                                  '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(0)}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: eqState.enabled ? theme.colorScheme.primary : theme.disabledColor,
-                                  ),
+                        height: 40,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            ...EqualizerState.presets.keys.map((presetName) {
+                              final isSelected =
+                                  eqState.currentPreset == presetName;
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8.0),
+                                child: _PresetPill(
+                                  label: presetName,
+                                  selected: isSelected,
+                                  enabled: eqState.enabled,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    ref
+                                        .read(equalizerStateProvider.notifier)
+                                        .setPreset(presetName);
+                                  },
                                 ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      // 3. EQ Curve Visualization & 5-Band Sliders Card
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(14, 18, 14, 16),
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: cardBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
                                 Expanded(
-                                  child: RotatedBox(
-                                    quarterTurns: 3,
-                                    child: SliderTheme(
-                                      data: SliderTheme.of(context).copyWith(
-                                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                                        trackHeight: 4,
-                                      ),
-                                      child: Slider(
-                                        min: -10.0,
-                                        max: 10.0,
-                                        value: gain,
-                                        onChanged: eqState.enabled
-                                            ? (val) {
-                                                ref
-                                                    .read(equalizerStateProvider.notifier)
-                                                    .setBandGain(index, val);
-                                              }
-                                            : null,
-                                      ),
+                                  child: Text(
+                                    'Frequency Curve',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Text(
-                                  label,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                                  '+10 dB · 0 · -10 dB',
+                                  maxLines: 1,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
                                 ),
                               ],
-                            );
-                          }),
+                            ),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              height: 92,
+                              width: double.infinity,
+                              child: CustomPaint(
+                                painter: _EqCurvePainter(
+                                  bands: eqState.bands,
+                                  accentColor: activeColor,
+                                  gridColor: theme.colorScheme.onSurface
+                                      .withValues(alpha: isDark ? 0.10 : 0.12),
+                                  enabled: eqState.enabled,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            SizedBox(
+                              height: 196,
+                              child: Row(
+                                children: List.generate(5, (index) {
+                                  final gain = eqState.bands[index];
+                                  final label =
+                                      EqualizerState.bandLabels[index];
+                                  final formatted =
+                                      '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(0)} dB';
+
+                                  return Expanded(
+                                    child: Column(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isDark
+                                                ? const Color(0xFF22222C)
+                                                : theme.colorScheme
+                                                    .surfaceContainerHighest,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              formatted,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                                color: eqState.enabled
+                                                    ? theme.colorScheme.primary
+                                                    : theme.disabledColor,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: RotatedBox(
+                                            quarterTurns: 3,
+                                            child: SliderTheme(
+                                              data: SliderTheme.of(context)
+                                                  .copyWith(
+                                                thumbShape:
+                                                    const RoundSliderThumbShape(
+                                                  enabledThumbRadius: 7,
+                                                ),
+                                                trackHeight: 4,
+                                                activeTrackColor: activeColor,
+                                                inactiveTrackColor: theme
+                                                    .colorScheme.onSurface
+                                                    .withValues(alpha: 0.14),
+                                              ),
+                                              child: Slider(
+                                                min: -10.0,
+                                                max: 10.0,
+                                                value: gain.clamp(-10.0, 10.0),
+                                                onChanged: eqState.enabled
+                                                    ? (val) {
+                                                        ref
+                                                            .read(
+                                                              equalizerStateProvider
+                                                                  .notifier,
+                                                            )
+                                                            .setBandGain(
+                                                              index,
+                                                              val,
+                                                            );
+                                                      }
+                                                    : null,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            label,
+                                            maxLines: 1,
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                              color: theme.colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      // 4. Loudness / Bass Boost & Virtualizer Card
+                      Text(
+                        'LOUDNESS & BASS BOOST',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.1,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: cardBorder),
+                        ),
+                        child: Column(
+                          children: [
+                            _EnhancementSliderRow(
+                              icon: Icons.speaker_rounded,
+                              title: 'Bass Boost',
+                              value: eqState.bassBoost,
+                              enabled: eqState.enabled,
+                              accentColor: activeColor,
+                              onChanged: (val) {
+                                ref
+                                    .read(equalizerStateProvider.notifier)
+                                    .setBassBoost(val);
+                              },
+                            ),
+                            const Divider(height: 20),
+                            _EnhancementSliderRow(
+                              icon: Icons.surround_sound_rounded,
+                              title: 'Virtualizer / 3D Audio',
+                              value: eqState.virtualizer,
+                              enabled: eqState.enabled,
+                              accentColor: activeColor,
+                              onChanged: (val) {
+                                ref
+                                    .read(equalizerStateProvider.notifier)
+                                    .setVirtualizer(val);
+                              },
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                ),
+                );
+              },
               ),
-              const SizedBox(height: 24),
-
-              // 4. Bass Boost & Virtualizer
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Text(
-                  'Audio Enhancements',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    children: [
-                      // Bass Boost
-                      Row(
-                        children: [
-                          const Icon(Icons.speaker_rounded),
-                          const SizedBox(width: 12),
-                          const Expanded(child: Text('Bass Boost')),
-                          Text('${(eqState.bassBoost * 100).toInt()}%'),
-                        ],
-                      ),
-                      Slider(
-                        value: eqState.bassBoost,
-                        onChanged: eqState.enabled
-                            ? (val) {
-                                ref.read(equalizerStateProvider.notifier).setBassBoost(val);
-                              }
-                            : null,
-                      ),
-                      const Divider(),
-
-                      // Virtualizer
-                      Row(
-                        children: [
-                          const Icon(Icons.surround_sound_rounded),
-                          const SizedBox(width: 12),
-                          const Expanded(child: Text('Virtualizer / 3D Audio')),
-                          Text('${(eqState.virtualizer * 100).toInt()}%'),
-                        ],
-                      ),
-                      Slider(
-                        value: eqState.virtualizer,
-                        onChanged: eqState.enabled
-                            ? (val) {
-                                ref.read(equalizerStateProvider.notifier).setVirtualizer(val);
-                              }
-                            : null,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
       ),
     );
+  }
+}
+
+class _EqCircleButton extends StatelessWidget {
+  const _EqCircleButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: isDark
+              ? const Color(0xFF1A1A22)
+              : theme.colorScheme.surfaceContainerHighest,
+          shape: CircleBorder(
+            side: BorderSide(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onPressed,
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(
+                icon,
+                size: 20,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PresetPill extends StatelessWidget {
+  const _PresetPill({
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final bgColor = selected
+        ? (isDark ? Colors.white : theme.colorScheme.primary)
+        : (isDark
+            ? const Color(0xFF1A1A22)
+            : theme.colorScheme.surfaceContainerHighest);
+    final fgColor = selected
+        ? (isDark ? Colors.black : theme.colorScheme.onPrimary)
+        : (enabled ? theme.colorScheme.onSurface : theme.disabledColor);
+
+    return Material(
+      color: bgColor,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? Colors.transparent
+              : (isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.45)),
+        ),
+      ),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              color: fgColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EnhancementSliderRow extends StatelessWidget {
+  const _EnhancementSliderRow({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.enabled,
+    required this.accentColor,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String title;
+  final double value;
+  final bool enabled;
+  final Color accentColor;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: accentColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 18, color: accentColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF22222C)
+                    : theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '${(value * 100).round()}%',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: enabled ? accentColor : theme.disabledColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            activeTrackColor: accentColor,
+            inactiveTrackColor:
+                theme.colorScheme.onSurface.withValues(alpha: 0.14),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            trackHeight: 4,
+          ),
+          child: Slider(
+            value: value.clamp(0.0, 1.0),
+            onChanged: enabled ? onChanged : null,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EqCurvePainter extends CustomPainter {
+  const _EqCurvePainter({
+    required this.bands,
+    required this.accentColor,
+    required this.gridColor,
+    required this.enabled,
+  });
+
+  final List<double> bands;
+  final Color accentColor;
+  final Color gridColor;
+  final bool enabled;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (bands.isEmpty || size.width <= 0 || size.height <= 0) return;
+
+    const padH = 16.0;
+    const padV = 12.0;
+    final usableW = (size.width - padH * 2).clamp(1.0, double.infinity);
+    final usableH = (size.height - padV * 2).clamp(1.0, double.infinity);
+    final midY = padV + usableH / 2;
+
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1.0;
+
+    // Horizontal 0 dB center line + upper/lower bounds
+    canvas.drawLine(
+      Offset(padH, midY),
+      Offset(size.width - padH, midY),
+      gridPaint,
+    );
+    canvas.drawLine(
+      Offset(padH, padV),
+      Offset(size.width - padH, padV),
+      gridPaint..color = gridColor.withValues(alpha: gridColor.a * 0.5),
+    );
+    canvas.drawLine(
+      Offset(padH, size.height - padV),
+      Offset(size.width - padH, size.height - padV),
+      gridPaint,
+    );
+
+    final points = <Offset>[];
+    final count = bands.length;
+    for (var i = 0; i < count; i++) {
+      final x = count == 1
+          ? padH + usableW / 2
+          : padH + (usableW * i / (count - 1));
+      final normalized = ((bands[i].clamp(-10.0, 10.0) + 10.0) / 20.0);
+      final y = padV + usableH * (1.0 - normalized);
+      points.add(Offset(x, y));
+
+      canvas.drawLine(
+        Offset(x, padV),
+        Offset(x, size.height - padV),
+        gridPaint,
+      );
+    }
+
+    final curvePath = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 0; i < points.length - 1; i++) {
+      final p0 = points[i];
+      final p1 = points[i + 1];
+      final midX = (p0.dx + p1.dx) / 2;
+      curvePath.cubicTo(midX, p0.dy, midX, p1.dy, p1.dx, p1.dy);
+    }
+
+    final fillPath = Path.from(curvePath)
+      ..lineTo(points.last.dx, size.height - padV)
+      ..lineTo(points.first.dx, size.height - padV)
+      ..close();
+
+    final fillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          accentColor.withValues(alpha: enabled ? 0.30 : 0.10),
+          accentColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromLTWH(0, padV, size.width, usableH));
+    canvas.drawPath(fillPath, fillPaint);
+
+    final linePaint = Paint()
+      ..color = accentColor
+      ..strokeWidth = 2.6
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    canvas.drawPath(curvePath, linePaint);
+
+    final glowPaint = Paint()
+      ..color = accentColor.withValues(alpha: enabled ? 0.28 : 0.08);
+    final dotPaint = Paint()..color = accentColor;
+    final corePaint = Paint()..color = Colors.white;
+
+    for (final pt in points) {
+      canvas.drawCircle(pt, 7.5, glowPaint);
+      canvas.drawCircle(pt, 4.2, dotPaint);
+      canvas.drawCircle(pt, 1.8, corePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EqCurvePainter oldDelegate) {
+    return oldDelegate.bands != bands ||
+        oldDelegate.accentColor != accentColor ||
+        oldDelegate.enabled != enabled ||
+        oldDelegate.gridColor != gridColor;
   }
 }
