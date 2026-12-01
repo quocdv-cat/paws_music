@@ -9,13 +9,17 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
 import '../../core/services/music/music_library_service.dart';
+import '../../core/services/update/app_update_service.dart';
+import '../../core/services/update/update_models.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/update_dialog.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -32,6 +36,8 @@ class SettingsScreen extends ConsumerWidget {
     final sleepTimerRemaining = ref.watch(sleepTimerRemainingProvider).value;
     final storageStatsAsync = ref.watch(storageStatsProvider);
     final permissionsStatusAsync = ref.watch(permissionsStatusProvider);
+    final updateState = ref.watch(updateStateProvider);
+    final manifestUrlAsync = ref.watch(updateManifestUrlProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -371,11 +377,59 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const Divider(),
 
-          // 7. ABOUT SECTION
+          // 7. APP UPDATE SECTION
+          _buildSectionHeader(context, strings.appUpdateSection, Icons.system_update_rounded),
+          ListTile(
+            leading: Icon(
+              updateState.status == UpdateStatus.updateAvailable
+                  ? Icons.new_releases_rounded
+                  : Icons.update_rounded,
+              color: updateState.status == UpdateStatus.updateAvailable
+                  ? theme.colorScheme.primary
+                  : null,
+            ),
+            title: Text(strings.checkForUpdates),
+            subtitle: Text(_formatUpdateStatusSubtitle(updateState, strings)),
+            trailing: updateState.isBusy
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : FilledButton.tonal(
+                    onPressed: () => _handleManualUpdateCheck(context, ref),
+                    child: Text(
+                      updateState.availableUpdate != null
+                          ? strings.updateNow
+                          : strings.checkForUpdates,
+                    ),
+                  ),
+            onTap: updateState.isBusy
+                ? null
+                : () => _handleManualUpdateCheck(context, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_rounded),
+            title: Text(strings.updateSourceUrl),
+            subtitle: Text(
+              manifestUrlAsync.asData?.value ?? AppUpdateService.defaultManifestUrl,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.edit_outlined, size: 20),
+            onTap: () => _showManifestUrlDialog(
+              context,
+              ref,
+              manifestUrlAsync.asData?.value ?? AppUpdateService.defaultManifestUrl,
+            ),
+          ),
+          const Divider(),
+
+          // 8. ABOUT SECTION
           _buildSectionHeader(context, 'About', Icons.info_outline_rounded),
-          const ListTile(
-            title: Text('App Version'),
-            subtitle: Text('1.0.0 (Build 1)'),
+          ListTile(
+            title: const Text('App Version'),
+            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.1.0 (Build 2)'),
           ),
           const ListTile(
             title: Text('Supported Formats'),
@@ -388,7 +442,7 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => showLicensePage(
               context: context,
               applicationName: 'Paws Music',
-              applicationVersion: '1.0.0+1',
+              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.1.0+2',
             ),
           ),
           const SizedBox(height: 40),
@@ -958,5 +1012,121 @@ class SettingsScreen extends ConsumerWidget {
         );
       }
     }
+  }
+
+  String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
+    final current = state.currentVersion?.displayVersion ?? '1.1.0 (Build 2)';
+    final lastChecked = state.lastCheckedAt;
+    final checkedSuffix = lastChecked == null
+        ? ''
+        : ' • ${lastChecked.hour.toString().padLeft(2, '0')}:${lastChecked.minute.toString().padLeft(2, '0')}';
+
+    return switch (state.status) {
+      UpdateStatus.checking => strings.checkingForUpdates,
+      UpdateStatus.upToDate => '${strings.upToDate} ($current)$checkedSuffix',
+      UpdateStatus.updateAvailable =>
+        '${strings.updateAvailable}: v${state.availableUpdate?.versionName ?? ''}',
+      UpdateStatus.downloading =>
+        '${strings.downloadingUpdate} ${(state.progress * 100).round()}%',
+      UpdateStatus.downloadCompleted ||
+      UpdateStatus.verifying =>
+        strings.verifyingApk,
+      UpdateStatus.readyToInstall ||
+      UpdateStatus.installing =>
+        strings.readyToInstall,
+      UpdateStatus.awaitingPermission => strings.permissionRequiredTitle,
+      UpdateStatus.updateCancelled => 'Update paused/cancelled ($current)',
+      UpdateStatus.error =>
+        state.errorMessage ?? 'Unable to check for updates',
+      UpdateStatus.idle => 'Current: $current$checkedSuffix',
+    };
+  }
+
+  Future<void> _handleManualUpdateCheck(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final currentState = ref.read(updateStateProvider);
+    if (currentState.availableUpdate != null &&
+        (currentState.status == UpdateStatus.updateAvailable ||
+            currentState.status == UpdateStatus.readyToInstall ||
+            currentState.status == UpdateStatus.awaitingPermission ||
+            currentState.status == UpdateStatus.updateCancelled)) {
+      await showAppUpdateDialog(context);
+      return;
+    }
+
+    final shouldShowDialog =
+        await ref.read(updateStateProvider.notifier).checkForUpdates(isManual: true);
+    if (!context.mounted) return;
+
+    final updatedState = ref.read(updateStateProvider);
+    if (shouldShowDialog || updatedState.status == UpdateStatus.error) {
+      await showAppUpdateDialog(context);
+    } else if (updatedState.status == UpdateStatus.upToDate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ref.read(appStringsProvider).upToDate)),
+      );
+    }
+  }
+
+  Future<void> _showManifestUrlDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String currentUrl,
+  ) async {
+    final controller = TextEditingController(text: currentUrl);
+    final formKey = GlobalKey<FormState>();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ref.read(appStringsProvider).updateSourceUrl),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            maxLines: 3,
+            minLines: 1,
+            decoration: const InputDecoration(
+              hintText: 'https://raw.githubusercontent.com/.../manifest.json',
+              border: OutlineInputBorder(),
+            ),
+            validator: (val) {
+              if (val == null || !UpdateManifest.isValidUpdateUrl(val)) {
+                return 'Must be a valid direct HTTPS URL';
+              }
+              return null;
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await ref.read(appUpdateServiceProvider).resetManifestUrl();
+              ref.invalidate(updateManifestUrlProvider);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Reset Default'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(ref.read(appStringsProvider).cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              if (!formKey.currentState!.validate()) return;
+              await ref
+                  .read(appUpdateServiceProvider)
+                  .setManifestUrl(controller.text.trim());
+              ref.invalidate(updateManifestUrlProvider);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
   }
 }

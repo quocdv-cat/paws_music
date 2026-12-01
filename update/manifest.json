@@ -1,0 +1,15 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "minimumSupportedVersionCode": 1,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.1.0/app-release.apk",
+  "sha256": "2A9531D3E0DA4D4176B6EC97060036E739D809CF8520A376871D1EA835D9947D",
+  "fileSize": 69360071,
+  "releaseDate": "2026-12-01",
+  "changelog": [
+    "Tích hợp nguồn nhạc YouTube Music, Internet Radio và Subsonic/Navidrome",
+    "Giao diện Liquid Glass tùy chỉnh và chế độ OLED Pure Black",
+    "Tự tìm lời bài hát qua LrcLib, Enhanced LRC karaoke từng từ và chỉnh độ trễ Bluetooth",
+    "Equalizer AudioPipeline, Sleep Timer fade-out, Quality Badge và Speed/Pitch presets"
+  ]
+}

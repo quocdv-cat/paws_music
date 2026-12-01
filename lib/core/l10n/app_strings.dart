@@ -56,6 +56,26 @@ class AppStrings {
   final String defaultShuffle;
   final String defaultRepeatMode;
   final String equalizerEffects;
+  final String appUpdateSection;
+  final String checkForUpdates;
+  final String checkingForUpdates;
+  final String upToDate;
+  final String updateAvailable;
+  final String updateNow;
+  final String later;
+  final String mandatoryUpdateBadge;
+  final String mandatoryUpdateNote;
+  final String downloadingUpdate;
+  final String verifyingApk;
+  final String readyToInstall;
+  final String installNow;
+  final String permissionRequiredTitle;
+  final String permissionRequiredBody;
+  final String openSettings;
+  final String retry;
+  final String cancel;
+  final String close;
+  final String updateSourceUrl;
 
   factory AppStrings.of(AppLanguage lang) {
     return switch (lang) {
@@ -119,7 +139,29 @@ class AppStrings {
         rememberQueue = 'Remember Queue',
         defaultShuffle = 'Default Shuffle',
         defaultRepeatMode = 'Default Repeat Mode',
-        equalizerEffects = 'Equalizer & Audio Effects';
+        equalizerEffects = 'Equalizer & Audio Effects',
+        appUpdateSection = 'App Update',
+        checkForUpdates = 'Check for Updates',
+        checkingForUpdates = 'Checking for updates...',
+        upToDate = 'You are using the latest version',
+        updateAvailable = 'New version available',
+        updateNow = 'Update Now',
+        later = 'Later',
+        mandatoryUpdateBadge = 'Required Update',
+        mandatoryUpdateNote =
+            'This version is no longer supported. Please update to continue using Paws Music.',
+        downloadingUpdate = 'Downloading update...',
+        verifyingApk = 'Verifying SHA-256 checksum & APK signature...',
+        readyToInstall = 'Update verified and ready to install',
+        installNow = 'Install Now',
+        permissionRequiredTitle = 'Install Permission Required',
+        permissionRequiredBody =
+            'Allow Paws Music to install unknown apps in Android Settings to finish updating without losing your data.',
+        openSettings = 'Open Settings',
+        retry = 'Retry',
+        cancel = 'Cancel',
+        close = 'Close',
+        updateSourceUrl = 'Update Manifest URL';
 
   const AppStrings.vi()
       : language = AppLanguage.vi,
@@ -176,5 +218,27 @@ class AppStrings {
         rememberQueue = 'Nhớ hàng đợi',
         defaultShuffle = 'Mặc định phát ngẫu nhiên',
         defaultRepeatMode = 'Chế độ lặp mặc định',
-        equalizerEffects = 'Equalizer & Hiệu ứng âm thanh';
+        equalizerEffects = 'Equalizer & Hiệu ứng âm thanh',
+        appUpdateSection = 'Cập nhật ứng dụng',
+        checkForUpdates = 'Kiểm tra cập nhật',
+        checkingForUpdates = 'Đang kiểm tra cập nhật...',
+        upToDate = 'Bạn đang sử dụng phiên bản mới nhất',
+        updateAvailable = 'Có phiên bản mới',
+        updateNow = 'Cập nhật ngay',
+        later = 'Để sau',
+        mandatoryUpdateBadge = 'Cập nhật bắt buộc',
+        mandatoryUpdateNote =
+            'Phiên bản hiện tại không còn được hỗ trợ. Vui lòng cập nhật để tiếp tục sử dụng.',
+        downloadingUpdate = 'Đang tải bản cập nhật...',
+        verifyingApk = 'Đang xác minh SHA-256 & chữ ký APK...',
+        readyToInstall = 'Bản cập nhật đã xác minh, sẵn sàng cài đặt',
+        installNow = 'Cài đặt ngay',
+        permissionRequiredTitle = 'Cần cấp quyền cài đặt APK',
+        permissionRequiredBody =
+            'Vui lòng bật "Cho phép cài đặt ứng dụng không rõ nguồn gốc" cho Paws Music để cập nhật đè mà không mất dữ liệu.',
+        openSettings = 'Mở Cài đặt',
+        retry = 'Thử lại',
+        cancel = 'Hủy',
+        close = 'Đóng',
+        updateSourceUrl = 'URL Manifest cập nhật';
 }
