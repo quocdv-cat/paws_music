@@ -25,18 +25,39 @@ class AppNavigationItem {
   const AppNavigationItem({
     required this.label,
     required this.icon,
+    required this.selectedIcon,
     required this.route,
   });
 
   final String label;
   final IconData icon;
+  final IconData selectedIcon;
   final String route;
 }
 
 const List<AppNavigationItem> appNavigationItems = <AppNavigationItem>[
-  AppNavigationItem(label: 'Home', icon: Icons.home_rounded, route: AppRoutes.home),
-  AppNavigationItem(label: 'Explore', icon: Icons.explore_rounded, route: AppRoutes.explore),
-  AppNavigationItem(label: 'Library', icon: Icons.library_music_rounded, route: AppRoutes.library),
-  AppNavigationItem(label: 'Playlists', icon: Icons.playlist_play_rounded, route: AppRoutes.playlists),
-  AppNavigationItem(label: 'Settings', icon: Icons.settings_rounded, route: AppRoutes.settings),
+  AppNavigationItem(
+    label: 'Home',
+    icon: Icons.home_outlined,
+    selectedIcon: Icons.home_rounded,
+    route: AppRoutes.home,
+  ),
+  AppNavigationItem(
+    label: 'Explore',
+    icon: Icons.explore_outlined,
+    selectedIcon: Icons.explore_rounded,
+    route: AppRoutes.explore,
+  ),
+  AppNavigationItem(
+    label: 'Library',
+    icon: Icons.library_music_outlined,
+    selectedIcon: Icons.library_music_rounded,
+    route: AppRoutes.library,
+  ),
+  AppNavigationItem(
+    label: 'Settings',
+    icon: Icons.settings_outlined,
+    selectedIcon: Icons.settings_rounded,
+    route: AppRoutes.settings,
+  ),
 ];

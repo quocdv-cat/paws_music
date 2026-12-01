@@ -2,14 +2,17 @@
 import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/services/audio/audio_player_service.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
+import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../providers/library_provider.dart';
+import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../models/song.dart';
@@ -73,6 +76,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final strings = ref.watch(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final theme = Theme.of(context);
+    final appearance = ref.watch(appearanceSettingsProvider).value;
+    final usePureBlack = (appearance?.usePureBlack ?? false) &&
+        theme.brightness == Brightness.dark;
     final accentColor = _dynamicAccent ?? theme.colorScheme.primary;
 
     return Scaffold(
@@ -88,15 +94,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             onHorizontalDragEnd: (details) {
               if (details.primaryVelocity == null) return;
               if (details.primaryVelocity! < -300) {
+                HapticFeedback.lightImpact();
                 playerSvc.next();
               } else if (details.primaryVelocity! > 300) {
+                HapticFeedback.lightImpact();
                 playerSvc.previous();
               }
             },
             child: Stack(
               children: [
-                // blurred artwork background
-                if (song != null && song.artworkPath != null && song.artworkPath!.isNotEmpty) ...[
+                // Ambient dynamic gradient respecting Pure Black OLED mode
+                Positioned.fill(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 500),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: usePureBlack
+                            ? [
+                                accentColor.withValues(alpha: 0.16),
+                                Colors.black,
+                                Colors.black,
+                              ]
+                            : [
+                                accentColor.withValues(alpha: 0.28),
+                                theme.scaffoldBackgroundColor,
+                                theme.scaffoldBackgroundColor,
+                              ],
+                      ),
+                    ),
+                  ),
+                ),
+                // Blurred artwork background
+                if (song != null &&
+                    song.artworkPath != null &&
+                    song.artworkPath!.isNotEmpty &&
+                    !usePureBlack) ...[
                   Positioned.fill(
                     child: ArtworkImage(
                       artworkPath: song.artworkPath,
@@ -106,8 +140,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                   Positioned.fill(
                     child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 24.0, sigmaY: 24.0),
-                      child: Container(color: Colors.black.withOpacity(0.4)),
+                      filter: ImageFilter.blur(sigmaX: 28.0, sigmaY: 28.0),
+                      child: Container(color: Colors.black.withOpacity(0.48)),
                     ),
                   ),
                 ],
@@ -115,7 +149,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final availableHeight = constraints.maxHeight;
-                      final artworkSize = (availableHeight * 0.28).clamp(120.0, 260.0);
+                      final artworkSize =
+                          (availableHeight * 0.27).clamp(116.0, 250.0);
 
                       return Column(
                         children: [
@@ -159,12 +194,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           ),
                           const Spacer(),
                           if (song != null) ...[
-                            Hero(
-                              tag: 'artwork-${song.id}',
-                              child: ArtworkImage(
-                                artworkPath: song.artworkPath,
-                                size: artworkSize,
-                                borderRadius: BorderRadius.circular(16),
+                            AnimatedScale(
+                              scale: isPlaying ? 1.0 : 0.92,
+                              duration: const Duration(milliseconds: 260),
+                              curve: Curves.easeOutCubic,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(18),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: accentColor.withValues(alpha: 0.28),
+                                      blurRadius: 24,
+                                      offset: const Offset(0, 10),
+                                    ),
+                                  ],
+                                ),
+                                child: Hero(
+                                  tag: 'artwork-${song.id}',
+                                  child: ArtworkImage(
+                                    artworkPath: song.artworkPath,
+                                    size: artworkSize,
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                ),
                               ),
                             ),
                             const SizedBox(height: 10),
@@ -217,7 +269,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           const PlayerProgressBar(),
                           // Controls
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
@@ -226,28 +278,42 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                   color: shuffleMode == ShuffleMode.on ? Theme.of(context).colorScheme.primary : null,
                                   tooltip: 'Shuffle',
                                   constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                  onPressed: () => playerSvc.toggleShuffle(),
+                                  onPressed: () {
+                                    HapticFeedback.selectionClick();
+                                    playerSvc.toggleShuffle();
+                                  },
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.skip_previous_rounded),
                                   iconSize: 32,
                                   tooltip: 'Previous song',
                                   constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                  onPressed: () => playerSvc.previous(),
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    playerSvc.previous();
+                                  },
                                 ),
                                 AnimatedPlayPauseButton(
                                   isPlaying: isPlaying,
-                                  size: 64,
+                                  size: 62,
                                   iconSize: 34,
+                                  color: accentColor,
+                                  iconColor: theme.colorScheme.onPrimary,
                                   tooltip: isPlaying ? 'Pause' : 'Play',
-                                  onPressed: () => isPlaying ? playerSvc.pause() : playerSvc.play(),
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    isPlaying ? playerSvc.pause() : playerSvc.play();
+                                  },
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.skip_next_rounded),
                                   iconSize: 32,
                                   tooltip: 'Next song',
                                   constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                  onPressed: () => playerSvc.next(),
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    playerSvc.next();
+                                  },
                                 ),
                                 IconButton(
                                   icon: Icon(
@@ -257,6 +323,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                   tooltip: 'Repeat',
                                   constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                                   onPressed: () {
+                                    HapticFeedback.selectionClick();
                                     RepeatMode nextMode;
                                     if (repeatMode == RepeatMode.off) {
                                       nextMode = RepeatMode.all;
@@ -274,7 +341,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           // Secondary actions
                           if (song != null)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 16.0),
+                              padding: const EdgeInsets.only(bottom: 10.0),
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                                 children: [
@@ -284,8 +351,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       final isFavorite = isFavoriteAsync.value ?? false;
                                       return AnimatedFavoriteButton(
                                         isFavorite: isFavorite,
-                                        size: 28,
+                                        size: 26,
                                         onToggle: () async {
+                                          HapticFeedback.lightImpact();
                                           await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
                                           ref.invalidate(isSongFavoriteProvider(song.id));
                                           ref.invalidate(favoriteSongsProvider);
@@ -295,25 +363,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                   ),
                                   IconButton(
                                     icon: const Icon(Icons.queue_music_rounded),
-                                    tooltip: 'Queue',
+                                    tooltip: strings.upNext,
                                     constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                                     onPressed: () => context.push(AppRoutes.queue),
                                   ),
+                                  if (YouTubeMusicService.isYouTubeSong(song))
+                                    IconButton(
+                                      icon: const Icon(Icons.auto_awesome_rounded),
+                                      tooltip: strings.relatedTracks,
+                                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                                      onPressed: () => _showRelatedTracksSheet(context, playerSvc, song),
+                                    )
+                                  else
+                                    IconButton(
+                                      icon: const Icon(Icons.equalizer_rounded),
+                                      tooltip: 'Equalizer',
+                                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                                      onPressed: () => context.push(AppRoutes.equalizer),
+                                    ),
                                   IconButton(
                                     icon: const Icon(Icons.playlist_add_rounded),
-                                    tooltip: 'Add to Playlist',
+                                    tooltip: strings.addToPlaylist,
                                     constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                                     onPressed: () => _showAddToPlaylistBottomSheet(context, ref, song),
                                   ),
                                   IconButton(
-                                    icon: const Icon(Icons.equalizer_rounded),
-                                    tooltip: 'Equalizer',
-                                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                    onPressed: () => context.push(AppRoutes.equalizer),
-                                  ),
-                                  IconButton(
                                     icon: const Icon(Icons.timer_outlined),
-                                    tooltip: 'Sleep Timer',
+                                    tooltip: strings.sleepTimer,
                                     constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                                     onPressed: () => _showSleepTimerSheet(context, ref),
                                   ),
@@ -491,7 +567,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       const SnackBar(content: Text('Building radio queue from similar tracks...')),
     );
     try {
-      final related = await YouTubeMusicService.instance.getRelatedSongs(videoId);
+      final related = await YouTubeBackend.instance.getRelatedTracks(videoId);
       for (final track in related) {
         await playerSvc.addToQueue(track);
       }
@@ -507,6 +583,116 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         );
       }
     }
+  }
+
+  void _showRelatedTracksSheet(
+    BuildContext context,
+    AudioPlayerService playerSvc,
+    Song song,
+  ) {
+    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    if (videoId == null) return;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final relatedAsync = ref.watch(ytmRelatedTracksProvider(videoId));
+          final strings = ref.watch(appStringsProvider);
+
+          return DraggableScrollableSheet(
+            initialChildSize: 0.65,
+            minChildSize: 0.4,
+            maxChildSize: 0.9,
+            expand: false,
+            builder: (_, scrollController) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${strings.relatedTracks} · ${song.title}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                        ),
+                      ),
+                      if (relatedAsync.asData?.value.isNotEmpty ?? false)
+                        TextButton.icon(
+                          onPressed: () async {
+                            for (final t in relatedAsync.asData!.value) {
+                              await playerSvc.addToQueue(t);
+                            }
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          },
+                          icon: const Icon(Icons.playlist_add_rounded, size: 18),
+                          label: Text(strings.addToQueue),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: relatedAsync.when(
+                    loading: () => const Center(child: CircularProgressIndicator()),
+                    error: (e, _) => Center(child: Text('Error: $e')),
+                    data: (tracks) {
+                      if (tracks.isEmpty) {
+                        return const Center(child: Text('No related tracks found.'));
+                      }
+                      return ListView.builder(
+                        controller: scrollController,
+                        itemCount: tracks.length,
+                        itemBuilder: (_, idx) {
+                          final track = tracks[idx];
+                          return ListTile(
+                            leading: ArtworkImage(
+                              artworkPath: track.artworkPath,
+                              size: 48,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            title: Text(
+                              track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              track.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.add_to_queue_rounded),
+                              tooltip: strings.addToQueue,
+                              onPressed: () {
+                                playerSvc.addToQueue(track);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Queued "${track.title}"')),
+                                );
+                              },
+                            ),
+                            onTap: () async {
+                              await playerSvc.setQueue(tracks, startIndex: idx);
+                              await playerSvc.play();
+                              if (ctx.mounted) Navigator.pop(ctx);
+                            },
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   void _showQualitySheet(

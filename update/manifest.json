@@ -1,15 +1,15 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3.0",
+  "versionCode": 5,
+  "versionName": "1.4.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.3.0/app-release.apk",
-  "sha256": "C66A250A45E393153A27A5B7E95EDAFB24C44D8FB6C1E673FC6C92E8A11C409F",
-  "fileSize": 69754507,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.0/app-release.apk",
+  "sha256": "0B797F4AA6E36F201DEDF674D45AEE814F7FED89785896A35B3AC64E0BCA24F6",
+  "fileSize": 69935259,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Đăng nhập trực tiếp tài khoản Google / YouTube Music ngay trong ứng dụng qua Android WebView (hỗ trợ SAPISIDHASH + InnerTube WEB_REMIX)",
-    "Đồng bộ hồ sơ tài khoản, Bài hát đã thích (Liked Songs), Playlist cá nhân và gợi ý Dành cho bạn (For You)",
-    "Bổ sung mục quản lý tài khoản YouTube Music trong Cài đặt và tùy chọn nhập Cookie thủ công",
-    "Gỡ bỏ hoàn toàn Internet Radio & Subsonic để tối ưu giao diện Khám phá chuyên biệt cho YouTube Music"
+    "Tái cấu trúc tầng YouTubeBackend thống nhất: TTL cache 15 phút cho stream, tự động retry forceRefresh khi URL hết hạn và pre-fetch bài kế tiếp",
+    "Tinh gọn thanh điều hướng còn 4 tab (Home, Explore, Library, Settings) và nâng cấp MiniPlayer dạng floating glass hỗ trợ vuốt ngang/lên",
+    "Tích hợp YouTube Music Picks / For You và Quick Access Pills ngay trên màn hình Home & Library",
+    "Làm mới Ambient Full Player với Dynamic Gradient, hiệu ứng scale bìa nhạc, Haptic Feedback và sheet bài hát Liên quan"
   ]
 }

@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -24,74 +25,148 @@ class MiniPlayer extends ConsumerWidget {
     return Semantics(
       label: 'Mini player: ${currentSong.title} by ${currentSong.artist}',
       button: true,
-      child: GlassContainer(
-        borderRadius: BorderRadius.zero,
-        showBorder: false,
-        tintColor: colorScheme.surfaceContainerHighest,
-        child: InkWell(
-          onTap: () => context.push(AppRoutes.player),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-            children: [
-              Hero(
-                tag: 'artwork-${currentSong.id}',
-                child: ArtworkImage(
-                  artworkPath: currentSong.artworkPath,
-                  size: 48,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+        child: GestureDetector(
+          onHorizontalDragEnd: (details) {
+            final vx = details.primaryVelocity ?? 0;
+            if (vx < -280) {
+              HapticFeedback.lightImpact();
+              playerSvc.next();
+            } else if (vx > 280) {
+              HapticFeedback.lightImpact();
+              playerSvc.previous();
+            }
+          },
+          onVerticalDragEnd: (details) {
+            final vy = details.primaryVelocity ?? 0;
+            if (vy < -280) {
+              HapticFeedback.lightImpact();
+              context.push(AppRoutes.player);
+            }
+          },
+          child: GlassContainer(
+            borderRadius: BorderRadius.circular(18),
+            tintColor: colorScheme.surfaceContainerHigh,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => context.push(AppRoutes.player),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      currentSong.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+                      child: Row(
+                        children: [
+                          Hero(
+                            tag: 'artwork-${currentSong.id}',
+                            child: ArtworkImage(
+                              artworkPath: currentSong.artworkPath,
+                              size: 46,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  currentSong.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  currentSong.artist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.skip_previous_rounded),
+                            iconSize: 26,
+                            tooltip: 'Previous song',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              playerSvc.previous();
+                            },
+                          ),
+                          AnimatedPlayPauseButton(
+                            isPlaying: isPlaying,
+                            size: 48,
+                            iconSize: 26,
+                            color: colorScheme.primary,
+                            iconColor: colorScheme.onPrimary,
+                            tooltip: isPlaying ? 'Pause' : 'Play',
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              isPlaying ? playerSvc.pause() : playerSvc.play();
+                            },
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.skip_next_rounded),
+                            iconSize: 26,
+                            tooltip: 'Next song',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              playerSvc.next();
+                            },
+                          ),
+                        ],
+                      ),
                     ),
-                    Text(
-                      currentSong.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    const _MiniPlayerProgressLine(),
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.skip_previous_rounded),
-                iconSize: 28,
-                tooltip: 'Previous song',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => playerSvc.previous(),
-              ),
-              AnimatedPlayPauseButton(
-                isPlaying: isPlaying,
-                size: 48,
-                iconSize: 26,
-                color: colorScheme.primary,
-                iconColor: colorScheme.onPrimary,
-                tooltip: isPlaying ? 'Pause' : 'Play',
-                onPressed: () => isPlaying ? playerSvc.pause() : playerSvc.play(),
-              ),
-              IconButton(
-                icon: const Icon(Icons.skip_next_rounded),
-                iconSize: 28,
-                tooltip: 'Next song',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => playerSvc.next(),
-              ),
-            ],
+            ),
           ),
         ),
-        ),
+      ),
+    );
+  }
+}
+
+class _MiniPlayerProgressLine extends ConsumerWidget {
+  const _MiniPlayerProgressLine();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progress = ref.watch(playbackProgressProvider).asData?.value;
+    final posMs = progress?.position.inMilliseconds ?? 0;
+    final durMs = progress?.duration.inMilliseconds ?? 0;
+    final ratio = durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 0.0;
+
+    return LinearProgressIndicator(
+      value: ratio,
+      minHeight: 2.5,
+      backgroundColor: Colors.transparent,
+      valueColor: AlwaysStoppedAnimation<Color>(
+        Theme.of(context).colorScheme.primary,
       ),
     );
   }
