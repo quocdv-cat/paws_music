@@ -1,5 +1,4 @@
 // ignore_for_file: deprecated_member_use
-import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -8,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/animation/smooth_playback_position.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/lyrics/lrc_parser.dart';
@@ -17,6 +17,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/glass_container.dart';
+import 'widgets/lyrics_motion_engine.dart';
 
 class LyricsScreen extends ConsumerStatefulWidget {
   const LyricsScreen({super.key});
@@ -28,19 +29,8 @@ class LyricsScreen extends ConsumerStatefulWidget {
 class _LyricsScreenState extends ConsumerState<LyricsScreen> {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
-  final ScrollController _scrollController = ScrollController();
-  bool _userIsScrolling = false;
   bool _showOffsetBar = true;
   bool _isFetchingOnline = false;
-  Timer? _resumeAutoScrollTimer;
-  int _lastScrolledIndex = -1;
-
-  @override
-  void dispose() {
-    _resumeAutoScrollTimer?.cancel();
-    _scrollController.dispose();
-    super.dispose();
-  }
 
   void _handleBack(BuildContext context) {
     HapticFeedback.lightImpact();
@@ -52,51 +42,18 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
     GoRouter.maybeOf(context)?.go(AppRoutes.home);
   }
 
-  void _scrollToIndex(int index, int totalLines) {
-    if (_userIsScrolling || !_scrollController.hasClients || index < 0) return;
-    if (index == _lastScrolledIndex) return;
-
-    _lastScrolledIndex = index;
-
-    const itemHeight = 68.0;
-    final viewportHeight = _scrollController.position.viewportDimension;
-    final centerBias = viewportHeight > 0 ? viewportHeight * 0.32 : 140.0;
-    final targetOffset = (index * itemHeight) - centerBias;
-    final clampedOffset = targetOffset.clamp(
-      0.0,
-      _scrollController.position.maxScrollExtent,
-    );
-
-    _scrollController.animateTo(
-      clampedOffset,
-      duration: const Duration(milliseconds: 380),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
-  void _onUserScrollStart() {
-    _resumeAutoScrollTimer?.cancel();
-    if (!_userIsScrolling) {
-      setState(() => _userIsScrolling = true);
-    }
-
-    _resumeAutoScrollTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) {
-        setState(() => _userIsScrolling = false);
-      }
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final currentSongAsync = ref.watch(currentSongProvider);
     final lyricsAsync = ref.watch(currentSongLyricsProvider);
-    final activeIndex = ref.watch(activeLyricIndexProvider);
+    final delayMs = ref.watch(lyricsDelayMsProvider);
     final strings = ref.watch(appStringsProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final appearance = ref.watch(appearanceSettingsProvider).value;
     final usePureBlack = (appearance?.usePureBlack ?? false) && isDark;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final isVi = strings.language == AppLanguage.vi;
 
     return Scaffold(
       backgroundColor: isDark ? Colors.black : theme.scaffoldBackgroundColor,
@@ -196,26 +153,55 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                             return _buildEmptyState(context, song, strings);
                           }
 
-                          if (lyrics.isSynced) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted) {
-                                _scrollToIndex(
-                                  activeIndex,
-                                  lyrics.lines.length,
+                          return ShaderMask(
+                            blendMode: BlendMode.dstIn,
+                            shaderCallback: (bounds) {
+                              return const LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: [0.0, 0.06, 0.84, 1.0],
+                                colors: [
+                                  Colors.transparent,
+                                  Colors.white,
+                                  Colors.white,
+                                  Colors.transparent,
+                                ],
+                              ).createShader(bounds);
+                            },
+                            child: SmoothPlaybackPositionScope(
+                              builder: (context, positionController) {
+                                return LyricsMotionEngine(
+                                  lyrics: lyrics,
+                                  positionController: positionController,
+                                  delayMs: delayMs,
+                                  trackDuration: song.duration > 0
+                                      ? Duration(milliseconds: song.duration)
+                                      : null,
+                                  accentColor: theme.colorScheme.primary,
+                                  enableAnimation: true,
+                                  reduceMotion: reduceMotion,
+                                  immersiveLightText: isDark,
+                                  padding: EdgeInsets.fromLTRB(
+                                    22,
+                                    24,
+                                    22,
+                                    _showOffsetBar ? 168 : 112,
+                                  ),
+                                  syncPillLabel:
+                                      isVi ? 'Đồng bộ' : 'Back to line',
+                                  syncPillBottomOffset:
+                                      _showOffsetBar ? 136 : 84,
+                                  syncPillAlignment: Alignment.bottomRight,
+                                  onTapLine: lyrics.isSynced
+                                      ? (line) {
+                                          ref
+                                              .read(audioPlayerServiceProvider)
+                                              .seek(line.timestamp);
+                                        }
+                                      : null,
                                 );
-                              }
-                            });
-                            return _buildSyncedLyricsList(
-                              context,
-                              lyrics,
-                              activeIndex,
-                              isDark,
-                            );
-                          }
-                          return _buildUnsyncedLyricsView(
-                            context,
-                            lyrics,
-                            isDark,
+                              },
+                            ),
                           );
                         },
                       ),
@@ -223,28 +209,6 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                   ],
                 ),
               ),
-
-              // Return to current sync floating pill
-              if (_userIsScrolling &&
-                  lyricsAsync.value?.isSynced == true &&
-                  activeIndex >= 0)
-                Positioned(
-                  bottom: _showOffsetBar ? 136 : 84,
-                  right: 16,
-                  child: SafeArea(
-                    top: false,
-                    child: FilledButton.tonalIcon(
-                      icon: const Icon(Icons.sync_rounded, size: 18),
-                      label: const Text('Back to line'),
-                      onPressed: () {
-                        setState(() => _userIsScrolling = false);
-                        final count = lyricsAsync.value?.lines.length ?? 0;
-                        _lastScrolledIndex = -1;
-                        _scrollToIndex(activeIndex, count);
-                      },
-                    ),
-                  ),
-                ),
 
               // Floating Pill Toolbar: Bluetooth Delay Offset + Tap-to-Sync + LrcLib Refetch
               Positioned(
@@ -503,133 +467,6 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
               ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSyncedLyricsList(
-    BuildContext context,
-    ParsedLyrics lyrics,
-    int activeIndex,
-    bool isDark,
-  ) {
-    final theme = Theme.of(context);
-    final activeColor = theme.colorScheme.onSurface;
-    final inactiveColor = theme.colorScheme.onSurface.withValues(
-      alpha: isDark ? 0.36 : 0.40,
-    );
-
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification is UserScrollNotification) {
-          _onUserScrollStart();
-        }
-        return false;
-      },
-      child: ListView.builder(
-        controller: _scrollController,
-        padding: EdgeInsets.fromLTRB(
-          20,
-          24,
-          20,
-          _showOffsetBar ? 156 : 104,
-        ),
-        itemCount: lyrics.lines.length,
-        itemBuilder: (context, index) {
-          final line = lyrics.lines[index];
-          final isActive = index == activeIndex;
-
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              ref.read(audioPlayerServiceProvider).seek(line.timestamp);
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(
-                vertical: 12.0,
-                horizontal: 14.0,
-              ),
-              margin: const EdgeInsets.symmetric(vertical: 4.0),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                color: isActive
-                    ? (isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : theme.colorScheme.primaryContainer
-                            .withValues(alpha: 0.45))
-                    : Colors.transparent,
-                border: isActive
-                    ? Border.all(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.12)
-                            : theme.colorScheme.primary.withValues(alpha: 0.25),
-                      )
-                    : null,
-              ),
-              child: AnimatedScale(
-                scale: isActive ? 1.03 : 1.0,
-                alignment: Alignment.centerLeft,
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
-                child: (isActive && line.hasWordTimings)
-                    ? _KaraokeWordLine(line: line)
-                    : Text(
-                        line.text,
-                        style: TextStyle(
-                          fontSize: isActive ? 22 : 17.5,
-                          fontWeight:
-                              isActive ? FontWeight.w800 : FontWeight.w600,
-                          letterSpacing: isActive ? -0.3 : -0.1,
-                          color: isActive ? activeColor : inactiveColor,
-                          height: 1.42,
-                        ),
-                      ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildUnsyncedLyricsView(
-    BuildContext context,
-    ParsedLyrics lyrics,
-    bool isDark,
-  ) {
-    final theme = Theme.of(context);
-    return SingleChildScrollView(
-      controller: _scrollController,
-      padding: EdgeInsets.fromLTRB(
-        26,
-        24,
-        26,
-        _showOffsetBar ? 156 : 104,
-      ),
-      child: Center(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: lyrics.lines.map((line) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6.0),
-              child: Text(
-                line.text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.onSurface.withValues(
-                    alpha: isDark ? 0.92 : 0.88,
-                  ),
-                  height: 1.6,
-                ),
-              ),
-            );
-          }).toList(),
         ),
       ),
     );
@@ -992,43 +829,6 @@ class _LyricsCircleButton extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _KaraokeWordLine extends ConsumerWidget {
-  const _KaraokeWordLine({required this.line});
-
-  final LyricLine line;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final pos =
-        ref.watch(playbackProgressProvider).asData?.value.position ??
-            Duration.zero;
-    final delayMs = ref.watch(lyricsDelayMsProvider);
-    final activeWordIdx =
-        line.findActiveWordIndex(pos, extraOffsetMs: delayMs);
-    final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
-    final unsungColor = theme.colorScheme.onSurface.withValues(alpha: 0.45);
-
-    return RichText(
-      text: TextSpan(
-        children: List.generate(line.words.length, (i) {
-          final isSung = i <= activeWordIdx;
-          return TextSpan(
-            text: line.words[i].text,
-            style: TextStyle(
-              fontFamily: theme.textTheme.bodyLarge?.fontFamily,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              height: 1.42,
-              color: isSung ? accent : unsungColor,
-            ),
-          );
-        }),
       ),
     );
   }
