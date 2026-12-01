@@ -1,9 +1,14 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/services/update/update_models.dart';
+import '../../providers/update_provider.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/mini_player.dart';
+import '../../widgets/update_dialog.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 
@@ -163,16 +168,73 @@ class AppRouter {
   );
 }
 
-class AppShell extends ConsumerWidget {
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell>
+    with WidgetsBindingObserver {
+  bool _updateDialogOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    // Run non-blocking startup update check outside of Flutter test harness
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _checkStartupUpdate();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(updateStateProvider.notifier).onAppResumed();
+    }
+  }
+
+  Future<void> _checkStartupUpdate() async {
+    final shouldShow =
+        await ref.read(updateStateProvider.notifier).checkForUpdates(isManual: false);
+    if (!mounted || !shouldShow || _updateDialogOpen) return;
+
+    _updateDialogOpen = true;
+    await showAppUpdateDialog(context);
+    _updateDialogOpen = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     final hasCurrentSong = ref.watch(hasCurrentSongProvider).asData?.value ?? false;
     final strings = ref.watch(appStringsProvider);
+
+    ref.listen<UpdateState>(updateStateProvider, (previous, next) {
+      if (next.isMandatory &&
+          next.status == UpdateStatus.updateAvailable &&
+          previous?.status != UpdateStatus.updateAvailable &&
+          !_updateDialogOpen &&
+          mounted) {
+        _updateDialogOpen = true;
+        showAppUpdateDialog(context).whenComplete(() {
+          _updateDialogOpen = false;
+        });
+      }
+    });
 
     final selectedIndex = switch (location) {
       AppRoutes.home => 0,
@@ -193,7 +255,7 @@ class AppShell extends ConsumerWidget {
     ];
 
     return Scaffold(
-      body: child,
+      body: widget.child,
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
