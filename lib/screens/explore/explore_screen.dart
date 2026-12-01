@@ -5,7 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
-import '../../core/services/online/online_sources_service.dart';
+import '../../core/services/youtube/youtube_auth_service.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/utils/app_utils.dart';
 import '../../models/song.dart';
@@ -21,82 +22,168 @@ import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 
-class ExploreScreen extends ConsumerWidget {
+class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final strings = ref.watch(appStringsProvider);
+  ConsumerState<ExploreScreen> createState() => _ExploreScreenState();
+}
 
-    return DefaultTabController(
-      length: 3,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(strings.exploreTitle),
-          bottom: TabBar(
-            tabs: [
-              Tab(
-                icon: const Icon(Icons.play_circle_outline_rounded),
-                text: strings.tabYouTubeMusic,
+class _ExploreScreenState extends ConsumerState<ExploreScreen> {
+  final Set<String> _downloadingIds = {};
+  bool _signingIn = false;
+
+  Future<void> _signInWithWebView() async {
+    if (_signingIn) return;
+    setState(() => _signingIn = true);
+    try {
+      final session =
+          await ref.read(ytmAccountProvider.notifier).signInWithWebView();
+      if (!mounted) return;
+      if (session != null) {
+        final name = session.accountName ?? 'YouTube Music';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Signed in as $name')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _signingIn = false);
+      }
+    }
+  }
+
+  Future<void> _showImportCookieDialog() async {
+    final controller = TextEditingController();
+    final strings = ref.read(appStringsProvider);
+
+    final imported = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.ytmSignInWithCookie),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Paste the Cookie header from music.youtube.com (must contain SAPISID).',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 4,
+              minLines: 2,
+              decoration: const InputDecoration(
+                hintText: 'SAPISID=...; __Secure-3PAPISID=...;',
+                border: OutlineInputBorder(),
               ),
-              Tab(
-                icon: const Icon(Icons.radio_rounded),
-                text: strings.tabInternetRadio,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              try {
+                await ref
+                    .read(ytmAccountProvider.notifier)
+                    .signInWithCookie(controller.text);
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              } catch (e) {
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(content: Text('$e')),
+                  );
+                }
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (imported == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('YouTube Music cookie imported')),
+      );
+    }
+  }
+
+  Future<void> _showAccountSheet(YouTubeAccountSession session) async {
+    final strings = ref.read(appStringsProvider);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: _AccountAvatar(session: session, radius: 22),
+                title: Text(
+                  session.accountName ?? 'YouTube Music',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  session.accountHandle ?? strings.ytmSignedInAs,
+                ),
               ),
-              Tab(
-                icon: const Icon(Icons.dns_rounded),
-                text: strings.tabSubsonic,
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.refresh_rounded),
+                title: const Text('Refresh YouTube Music Library'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  ref.read(ytmAccountProvider.notifier).refreshProfile();
+                  ref.invalidate(ytmLikedSongsProvider);
+                  ref.invalidate(ytmUserPlaylistsProvider);
+                  ref.invalidate(ytmPersonalizedHomeProvider);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.cookie_outlined),
+                title: Text(strings.ytmSignInWithCookie),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showImportCookieDialog();
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.logout_rounded,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                title: Text(
+                  strings.ytmSignOut,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await ref.read(ytmAccountProvider.notifier).signOut();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Signed out of YouTube Music')),
+                    );
+                  }
+                },
               ),
             ],
           ),
         ),
-        body: const TabBarView(
-          children: [
-            _YouTubeMusicTab(),
-            _InternetRadioTab(),
-            _SubsonicTab(),
-          ],
-        ),
       ),
     );
-  }
-}
-
-class _YouTubeMusicTab extends ConsumerStatefulWidget {
-  const _YouTubeMusicTab();
-
-  @override
-  ConsumerState<_YouTubeMusicTab> createState() => _YouTubeMusicTabState();
-}
-
-class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
-    with AutomaticKeepAliveClientMixin {
-  final TextEditingController _searchController = TextEditingController();
-  Timer? _debounce;
-  final Set<String> _downloadingIds = {};
-
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  void _onSearchSubmitted(String value) {
-    _debounce?.cancel();
-    ref.read(ytmSearchQueryProvider.notifier).setQuery(value.trim());
-  }
-
-  void _onSearchChanged(String value) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 550), () {
-      if (mounted) {
-        ref.read(ytmSearchQueryProvider.notifier).setQuery(value.trim());
-      }
-    });
   }
 
   Future<void> _downloadSong(Song song) async {
@@ -110,7 +197,8 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
     }
 
     try {
-      final localSong = await YouTubeMusicService.instance.downloadTrackToLocal(song);
+      final localSong =
+          await YouTubeMusicService.instance.downloadTrackToLocal(song);
       await ref.read(songRepositoryProvider).upsertSongs([localSong]);
       ref.invalidate(librarySongsProvider);
       ref.invalidate(albumsListProvider);
@@ -150,18 +238,19 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Radio started with ${related.length + 1} tracks')),
+          SnackBar(
+            content: Text('Radio started with ${related.length + 1} tracks'),
+          ),
         );
       }
     } catch (_) {}
   }
 
   Future<void> _addToPlaylist(Song song) async {
-    // Ensure song exists in DB before linking to a playlist
     await ref.read(songRepositoryProvider).upsertSongs([song]);
     if (!mounted) return;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => Consumer(
         builder: (ctx, ref, _) {
@@ -192,7 +281,9 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
                       if (playlists.isEmpty) {
                         return const Padding(
                           padding: EdgeInsets.all(24),
-                          child: Text('No playlists yet. Create one in Playlists tab.'),
+                          child: Text(
+                            'No local playlists yet. Create one in Playlists tab.',
+                          ),
                         );
                       }
                       return ListView.builder(
@@ -211,7 +302,9 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
                               if (ctx.mounted) Navigator.pop(ctx);
                               if (mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Added to "${pl.name}"')),
+                                  SnackBar(
+                                    content: Text('Added to "${pl.name}"'),
+                                  ),
                                 );
                               }
                             },
@@ -229,6 +322,160 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
     );
   }
 
+  Future<void> _playQueue(
+    List<Song> songs,
+    int index, {
+    bool shuffle = false,
+  }) async {
+    if (songs.isEmpty) return;
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    final queue = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
+    await playerSvc.setQueue(queue, startIndex: shuffle ? 0 : index);
+    await playerSvc.play();
+    if (mounted) {
+      context.push(AppRoutes.player);
+    }
+  }
+
+  Future<void> _handleTrackAction(
+    String action,
+    List<Song> queue,
+    int index,
+  ) async {
+    final song = queue[index];
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    switch (action) {
+      case 'play':
+        await _playQueue(queue, index);
+      case 'next':
+        await playerSvc.addNext(song);
+      case 'queue':
+        await playerSvc.addToQueue(song);
+      case 'radio':
+        await _startRadio(song);
+      case 'download':
+        await _downloadSong(song);
+      case 'playlist':
+        await _addToPlaylist(song);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = ref.watch(appStringsProvider);
+    final account = ref.watch(ytmAccountProvider).asData?.value;
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(strings.tabYouTubeMusic),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: account != null
+                  ? ActionChip(
+                      avatar: _AccountAvatar(session: account, radius: 12),
+                      label: Text(
+                        account.accountName ?? 'Account',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onPressed: () => _showAccountSheet(account),
+                    )
+                  : TextButton.icon(
+                      onPressed: _signingIn ? null : _signInWithWebView,
+                      icon: _signingIn
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.login_rounded, size: 18),
+                      label: Text(strings.ytmSignIn.split(' ').first),
+                    ),
+            ),
+          ],
+          bottom: TabBar(
+            tabs: [
+              Tab(
+                icon: const Icon(Icons.explore_outlined),
+                text: strings.tabDiscover,
+              ),
+              Tab(
+                icon: const Icon(Icons.library_music_outlined),
+                text: strings.tabYtmLibrary,
+              ),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            _YtmDiscoverTab(
+              downloadingIds: _downloadingIds,
+              onPlayTrack: (songs, index) => _playQueue(songs, index),
+              onTrackAction: _handleTrackAction,
+            ),
+            _YtmLibraryTab(
+              signingIn: _signingIn,
+              downloadingIds: _downloadingIds,
+              onSignIn: _signInWithWebView,
+              onImportCookie: _showImportCookieDialog,
+              onShowAccountSheet: _showAccountSheet,
+              onPlayQueue: _playQueue,
+              onTrackAction: _handleTrackAction,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _YtmDiscoverTab extends ConsumerStatefulWidget {
+  const _YtmDiscoverTab({
+    required this.downloadingIds,
+    required this.onPlayTrack,
+    required this.onTrackAction,
+  });
+
+  final Set<String> downloadingIds;
+  final Future<void> Function(List<Song> songs, int index) onPlayTrack;
+  final Future<void> Function(String action, List<Song> queue, int index)
+      onTrackAction;
+
+  @override
+  ConsumerState<_YtmDiscoverTab> createState() => _YtmDiscoverTabState();
+}
+
+class _YtmDiscoverTabState extends ConsumerState<_YtmDiscoverTab>
+    with AutomaticKeepAliveClientMixin {
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _debounce;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onSearchSubmitted(String value) {
+    _debounce?.cancel();
+    ref.read(ytmSearchQueryProvider.notifier).setQuery(value.trim());
+  }
+
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 550), () {
+      if (mounted) {
+        ref.read(ytmSearchQueryProvider.notifier).setQuery(value.trim());
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -236,7 +483,12 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
     final selectedCategory = ref.watch(ytmCategoryProvider);
     final query = ref.watch(ytmSearchQueryProvider);
     final tracksAsync = ref.watch(ytmTracksProvider);
-    final playerSvc = ref.read(audioPlayerServiceProvider);
+    final account = ref.watch(ytmAccountProvider).asData?.value;
+
+    final categories = <String>[
+      if (account != null && account.isValid) 'For You',
+      ...YouTubeMusicService.quickPickQueries.keys,
+    ];
 
     return Column(
       children: [
@@ -273,12 +525,13 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              children: YouTubeMusicService.quickPickQueries.keys.map((cat) {
+              children: categories.map((cat) {
                 final selected = selectedCategory == cat;
+                final label = cat == 'For You' ? strings.ytmForYou : cat;
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: ChoiceChip(
-                    label: Text(cat),
+                    label: Text(label),
                     selected: selected,
                     onSelected: (_) {
                       ref.read(ytmCategoryProvider.notifier).setCategory(cat);
@@ -307,67 +560,16 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
               return RefreshIndicator(
                 onRefresh: () async => ref.invalidate(ytmTracksProvider),
                 child: ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 80),
                   itemCount: songs.length,
                   itemBuilder: (context, index) {
                     final song = songs[index];
-                    final isDownloading = _downloadingIds.contains(song.id);
-
-                    return ListTile(
-                      leading: ArtworkImage(
-                        artworkPath: song.artworkPath,
-                        size: 52,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      title: Text(
-                        song.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: isDownloading
-                          ? const SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : PopupMenuButton<String>(
-                              onSelected: (value) async {
-                                switch (value) {
-                                  case 'play':
-                                    await playerSvc.setQueue(songs, startIndex: index);
-                                    await playerSvc.play();
-                                  case 'next':
-                                    await playerSvc.addNext(song);
-                                  case 'queue':
-                                    await playerSvc.addToQueue(song);
-                                  case 'radio':
-                                    await _startRadio(song);
-                                  case 'download':
-                                    await _downloadSong(song);
-                                  case 'playlist':
-                                    await _addToPlaylist(song);
-                                }
-                              },
-                              itemBuilder: (ctx) => [
-                                PopupMenuItem(value: 'play', child: Text(strings.playNow)),
-                                PopupMenuItem(value: 'next', child: Text(strings.playNext)),
-                                PopupMenuItem(value: 'queue', child: Text(strings.addToQueue)),
-                                PopupMenuItem(value: 'radio', child: Text(strings.startRadio)),
-                                PopupMenuItem(value: 'download', child: Text(strings.downloadLocal)),
-                                PopupMenuItem(value: 'playlist', child: Text(strings.addToPlaylist)),
-                              ],
-                            ),
-                      onTap: () async {
-                        await playerSvc.setQueue(songs, startIndex: index);
-                        await playerSvc.play();
-                        if (context.mounted) {
-                          context.push(AppRoutes.player);
-                        }
-                      },
+                    return _YtmTrackTile(
+                      song: song,
+                      isDownloading: widget.downloadingIds.contains(song.id),
+                      onTap: () => widget.onPlayTrack(songs, index),
+                      onAction: (action) =>
+                          widget.onTrackAction(action, songs, index),
                     );
                   },
                 ),
@@ -380,348 +582,469 @@ class _YouTubeMusicTabState extends ConsumerState<_YouTubeMusicTab>
   }
 }
 
-class _InternetRadioTab extends ConsumerWidget {
-  const _InternetRadioTab();
+class _YtmLibraryTab extends ConsumerWidget {
+  const _YtmLibraryTab({
+    required this.signingIn,
+    required this.downloadingIds,
+    required this.onSignIn,
+    required this.onImportCookie,
+    required this.onShowAccountSheet,
+    required this.onPlayQueue,
+    required this.onTrackAction,
+  });
 
-  Future<void> _showAddStationDialog(BuildContext context, WidgetRef ref) async {
-    final nameCtrl = TextEditingController();
-    final genreCtrl = TextEditingController();
-    final urlCtrl = TextEditingController();
-    final formKey = GlobalKey<FormState>();
+  final bool signingIn;
+  final Set<String> downloadingIds;
+  final VoidCallback onSignIn;
+  final VoidCallback onImportCookie;
+  final Future<void> Function(YouTubeAccountSession session) onShowAccountSheet;
+  final Future<void> Function(
+    List<Song> songs,
+    int index, {
+    bool shuffle,
+  }) onPlayQueue;
+  final Future<void> Function(String action, List<Song> queue, int index)
+      onTrackAction;
 
-    final added = await showDialog<bool>(
+  void _openAllLikedSongs(
+    BuildContext context,
+    List<Song> songs,
+    String title,
+  ) {
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Radio Station'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Station Name'),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Required' : null,
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: genreCtrl,
-                decoration: const InputDecoration(labelText: 'Genre'),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Stream URL',
-                  hintText: 'https://...',
-                ),
-                validator: (v) {
-                  if (v == null || !v.trim().startsWith('http')) {
-                    return 'Enter valid http(s) stream URL';
-                  }
-                  return null;
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              final station = RadioStation(
-                id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-                name: nameCtrl.text.trim(),
-                genre: genreCtrl.text.trim().isEmpty
-                    ? 'Live Radio'
-                    : genreCtrl.text.trim(),
-                streamUrl: urlCtrl.text.trim(),
-                isCustom: true,
-              );
-              await ref.read(onlineSourcesServiceProvider).addCustomStation(station);
-              ref.invalidate(radioStationsProvider);
-              if (ctx.mounted) Navigator.pop(ctx, true);
-            },
-            child: const Text('Add'),
-          ),
-        ],
-      ),
-    );
-
-    nameCtrl.dispose();
-    genreCtrl.dispose();
-    urlCtrl.dispose();
-
-    if (added == true && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Radio station added')),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final stationsAsync = ref.watch(radioStationsProvider);
-    final playerSvc = ref.read(audioPlayerServiceProvider);
-
-    return Scaffold(
-      floatingActionButton: FloatingActionButton(
-        tooltip: 'Add Custom Radio',
-        onPressed: () => _showAddStationDialog(context, ref),
-        child: const Icon(Icons.add_rounded),
-      ),
-      body: stationsAsync.when(
-        loading: () => const SongListSkeleton(itemCount: 5),
-        error: (e, _) => Center(child: Text('Error: $e')),
-        data: (stations) {
-          return ListView.builder(
-            padding: const EdgeInsets.only(bottom: 80),
-            itemCount: stations.length,
-            itemBuilder: (context, index) {
-              final station = stations[index];
-              return ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                  child: Icon(
-                    Icons.radio_rounded,
-                    color: Theme.of(context).colorScheme.onPrimaryContainer,
-                  ),
-                ),
-                title: Text(station.name),
-                subtitle: Text(station.genre),
-                trailing: station.isCustom
-                    ? IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () async {
-                          await ref
-                              .read(onlineSourcesServiceProvider)
-                              .removeCustomStation(station.id);
-                          ref.invalidate(radioStationsProvider);
-                        },
-                      )
-                    : const Icon(Icons.play_arrow_rounded),
-                onTap: () async {
-                  await playerSvc.setQueue([station.toSong()], startIndex: 0);
-                  await playerSvc.play();
-                  if (context.mounted) {
-                    context.push(AppRoutes.player);
-                  }
-                },
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _SubsonicTab extends ConsumerStatefulWidget {
-  const _SubsonicTab();
-
-  @override
-  ConsumerState<_SubsonicTab> createState() => _SubsonicTabState();
-}
-
-class _SubsonicTabState extends ConsumerState<_SubsonicTab> {
-  final _urlCtrl = TextEditingController();
-  final _userCtrl = TextEditingController();
-  final _passCtrl = TextEditingController();
-  final _searchCtrl = TextEditingController();
-  bool _testing = false;
-
-  @override
-  void dispose() {
-    _urlCtrl.dispose();
-    _userCtrl.dispose();
-    _passCtrl.dispose();
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _connect() async {
-    final config = SubsonicConfig(
-      serverUrl: _urlCtrl.text.trim(),
-      username: _userCtrl.text.trim(),
-      password: _passCtrl.text,
-    );
-    if (!config.isConfigured) return;
-
-    setState(() => _testing = true);
-    final svc = ref.read(onlineSourcesServiceProvider);
-    final ok = await svc.testConnection(config);
-    if (ok) {
-      await svc.saveSubsonicConfig(config);
-      ref.invalidate(subsonicConfigProvider);
-      ref.invalidate(subsonicTracksProvider);
-    }
-    if (mounted) {
-      setState(() => _testing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(ok
-              ? 'Connected to Subsonic / Navidrome server!'
-              : 'Connection failed. Check URL and credentials.'),
-        ),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final configAsync = ref.watch(subsonicConfigProvider);
-    final playerSvc = ref.read(audioPlayerServiceProvider);
-
-    return configAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(child: Text('Error: $e')),
-      data: (config) {
-        if (config == null || !config.isConfigured) {
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Connect Navidrome / Subsonic',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Stream your self-hosted lossless library securely via Subsonic API.',
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: _urlCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Server URL',
-                        hintText: 'https://music.example.com',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _userCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Username',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _passCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Password',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _testing ? null : _connect,
-                      icon: _testing
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.link_rounded),
-                      label: const Text('Test & Connect'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-
-        final tracksAsync = ref.watch(subsonicTracksProvider);
-
-        return Column(
+      isScrollControlled: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.78,
+        minChildSize: 0.45,
+        maxChildSize: 0.95,
+        expand: false,
+        builder: (_, scrollController) => Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
               child: Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: (v) =>
-                          ref.read(subsonicQueryProvider.notifier).setQuery(v),
-                      decoration: InputDecoration(
-                        hintText: 'Search Subsonic library...',
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        isDense: true,
-                      ),
+                    child: Text(
+                      '$title (${songs.length})',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
                     ),
                   ),
-                  const SizedBox(width: 8),
                   IconButton(
-                    tooltip: 'Disconnect server',
-                    icon: const Icon(Icons.logout_rounded),
-                    onPressed: () async {
-                      await ref.read(onlineSourcesServiceProvider).clearSubsonicConfig();
-                      ref.invalidate(subsonicConfigProvider);
+                    tooltip: 'Shuffle',
+                    icon: const Icon(Icons.shuffle_rounded),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      onPlayQueue(songs, 0, shuffle: true);
                     },
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      onPlayQueue(songs, 0);
+                    },
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('Play All'),
                   ),
                 ],
               ),
             ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.builder(
+                controller: scrollController,
+                itemCount: songs.length,
+                itemBuilder: (_, idx) => _YtmTrackTile(
+                  song: songs[idx],
+                  isDownloading: downloadingIds.contains(songs[idx].id),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onPlayQueue(songs, idx);
+                  },
+                  onAction: (action) => onTrackAction(action, songs, idx),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openPlaylistSheet(BuildContext context, YtmPlaylistInfo playlist) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _YtmPlaylistSheet(
+        playlist: playlist,
+        downloadingIds: downloadingIds,
+        onPlayQueue: (songs, index, {shuffle = false}) {
+          Navigator.pop(ctx);
+          return onPlayQueue(songs, index, shuffle: shuffle);
+        },
+        onTrackAction: onTrackAction,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = ref.watch(appStringsProvider);
+    final accountAsync = ref.watch(ytmAccountProvider);
+    final session = accountAsync.asData?.value;
+
+    if (accountAsync.isLoading) {
+      return const SongListSkeleton(itemCount: 5);
+    }
+
+    if (session == null || !session.isValid) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 32,
+                    backgroundColor:
+                        Theme.of(context).colorScheme.primaryContainer,
+                    child: Icon(
+                      Icons.play_circle_fill_rounded,
+                      size: 36,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    strings.ytmSignIn,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    strings.ytmSignInSubtitle,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    onPressed: signingIn ? null : onSignIn,
+                    icon: signingIn
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.login_rounded),
+                    label: Text(strings.ytmSignIn),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: onImportCookie,
+                    icon: const Icon(Icons.cookie_outlined, size: 18),
+                    label: Text(strings.ytmSignInWithCookie),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final likedAsync = ref.watch(ytmLikedSongsProvider);
+    final playlistsAsync = ref.watch(ytmUserPlaylistsProvider);
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        await ref.read(ytmAccountProvider.notifier).refreshProfile();
+        ref.invalidate(ytmLikedSongsProvider);
+        ref.invalidate(ytmUserPlaylistsProvider);
+      },
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(0, 12, 0, 88),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Card(
+              child: ListTile(
+                leading: _AccountAvatar(session: session, radius: 22),
+                title: Text(
+                  session.accountName ?? 'YouTube Music',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  session.accountHandle ?? strings.ytmSignedInAs,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: IconButton(
+                  tooltip: strings.ytmSignOut,
+                  icon: const Icon(Icons.manage_accounts_outlined),
+                  onPressed: () => onShowAccountSheet(session),
+                ),
+                onTap: () => onShowAccountSheet(session),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Liked Songs Section
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    strings.ytmLikedSongs,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                  ),
+                ),
+                if (likedAsync.asData?.value.isNotEmpty ?? false) ...[
+                  IconButton(
+                    tooltip: 'Shuffle',
+                    icon: const Icon(Icons.shuffle_rounded, size: 20),
+                    onPressed: () => onPlayQueue(
+                      likedAsync.asData!.value,
+                      0,
+                      shuffle: true,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => onPlayQueue(likedAsync.asData!.value, 0),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('Play'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          likedAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: LinearProgressIndicator(),
+            ),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: ErrorStateView(
+                title: 'Unable to load Liked Songs',
+                message: e.toString(),
+                onRetry: () => ref.invalidate(ytmLikedSongsProvider),
+              ),
+            ),
+            data: (songs) {
+              if (songs.isEmpty) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Text('No liked songs found on this YouTube Music account.'),
+                );
+              }
+              final previewCount = songs.length > 6 ? 6 : songs.length;
+              return Column(
+                children: [
+                  for (var i = 0; i < previewCount; i++)
+                    _YtmTrackTile(
+                      song: songs[i],
+                      isDownloading: downloadingIds.contains(songs[i].id),
+                      onTap: () => onPlayQueue(songs, i),
+                      onAction: (action) => onTrackAction(action, songs, i),
+                    ),
+                  if (songs.length > previewCount)
+                    TextButton(
+                      onPressed: () =>
+                          _openAllLikedSongs(context, songs, strings.ytmLikedSongs),
+                      child: Text('See all (${songs.length})'),
+                    ),
+                ],
+              );
+            },
+          ),
+          const Divider(height: 28),
+
+          // Personal Playlists Section
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(
+              strings.ytmYourPlaylists,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+          ),
+          playlistsAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: LinearProgressIndicator(),
+            ),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: ErrorStateView(
+                title: 'Unable to load Playlists',
+                message: e.toString(),
+                onRetry: () => ref.invalidate(ytmUserPlaylistsProvider),
+              ),
+            ),
+            data: (playlists) {
+              if (playlists.isEmpty) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Text('No personal YouTube Music playlists found.'),
+                );
+              }
+              return Column(
+                children: playlists.map((pl) {
+                  return ListTile(
+                    leading: ArtworkImage(
+                      artworkPath: pl.thumbnailUrl,
+                      size: 52,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    title: Text(
+                      pl.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      pl.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _openPlaylistSheet(context, pl),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _YtmPlaylistSheet extends ConsumerWidget {
+  const _YtmPlaylistSheet({
+    required this.playlist,
+    required this.downloadingIds,
+    required this.onPlayQueue,
+    required this.onTrackAction,
+  });
+
+  final YtmPlaylistInfo playlist;
+  final Set<String> downloadingIds;
+  final Future<void> Function(
+    List<Song> songs,
+    int index, {
+    bool shuffle,
+  }) onPlayQueue;
+  final Future<void> Function(String action, List<Song> queue, int index)
+      onTrackAction;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tracksAsync = ref.watch(ytmPlaylistTracksProvider(playlist.browseId));
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.78,
+      minChildSize: 0.45,
+      maxChildSize: 0.95,
+      expand: false,
+      builder: (_, scrollController) {
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              child: Row(
+                children: [
+                  ArtworkImage(
+                    artworkPath: playlist.thumbnailUrl,
+                    size: 48,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          playlist.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                        ),
+                        Text(
+                          playlist.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (tracksAsync.asData?.value.isNotEmpty ?? false) ...[
+                    IconButton(
+                      tooltip: 'Shuffle',
+                      icon: const Icon(Icons.shuffle_rounded),
+                      onPressed: () => onPlayQueue(
+                        tracksAsync.asData!.value,
+                        0,
+                        shuffle: true,
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () =>
+                          onPlayQueue(tracksAsync.asData!.value, 0),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: const Text('Play'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const Divider(height: 1),
             Expanded(
               child: tracksAsync.when(
                 loading: () => const SongListSkeleton(itemCount: 6),
                 error: (e, _) => ErrorStateView(
-                  title: 'Subsonic Error',
+                  title: 'Unable to load tracks',
                   message: e.toString(),
-                  onRetry: () => ref.invalidate(subsonicTracksProvider),
+                  onRetry: () => ref.invalidate(
+                    ytmPlaylistTracksProvider(playlist.browseId),
+                  ),
                 ),
                 data: (songs) {
                   if (songs.isEmpty) {
                     return const EmptyStateView(
-                      icon: Icons.dns_rounded,
-                      title: 'No Tracks Found',
-                      message: 'Try searching or pull to refresh.',
+                      icon: Icons.queue_music_rounded,
+                      title: 'Empty Playlist',
+                      message: 'No playable tracks were returned for this playlist.',
                     );
                   }
-                  return RefreshIndicator(
-                    onRefresh: () async => ref.invalidate(subsonicTracksProvider),
-                    child: ListView.builder(
-                      itemCount: songs.length,
-                      itemBuilder: (context, index) {
-                        final song = songs[index];
-                        return ListTile(
-                          leading: ArtworkImage(
-                            artworkPath: song.artworkPath,
-                            size: 48,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                            '${song.artist} • ${song.format}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: () async {
-                            await playerSvc.setQueue(songs, startIndex: index);
-                            await playerSvc.play();
-                            if (context.mounted) {
-                              context.push(AppRoutes.player);
-                            }
-                          },
-                        );
-                      },
+                  return ListView.builder(
+                    controller: scrollController,
+                    itemCount: songs.length,
+                    itemBuilder: (_, idx) => _YtmTrackTile(
+                      song: songs[idx],
+                      isDownloading: downloadingIds.contains(songs[idx].id),
+                      onTap: () => onPlayQueue(songs, idx),
+                      onAction: (action) => onTrackAction(action, songs, idx),
                     ),
                   );
                 },
@@ -730,6 +1053,96 @@ class _SubsonicTabState extends ConsumerState<_SubsonicTab> {
           ],
         );
       },
+    );
+  }
+}
+
+class _YtmTrackTile extends ConsumerWidget {
+  const _YtmTrackTile({
+    required this.song,
+    required this.isDownloading,
+    required this.onTap,
+    required this.onAction,
+  });
+
+  final Song song;
+  final bool isDownloading;
+  final VoidCallback onTap;
+  final Future<void> Function(String action) onAction;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = ref.watch(appStringsProvider);
+    final durationLabel = song.duration > 0
+        ? ' • ${AppUtils.formatDuration(song.duration)}'
+        : '';
+
+    return ListTile(
+      leading: ArtworkImage(
+        artworkPath: song.artworkPath,
+        size: 52,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      title: Text(
+        song.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        '${song.artist}$durationLabel',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: isDownloading
+          ? const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : PopupMenuButton<String>(
+              onSelected: onAction,
+              itemBuilder: (ctx) => [
+                PopupMenuItem(value: 'play', child: Text(strings.playNow)),
+                PopupMenuItem(value: 'next', child: Text(strings.playNext)),
+                PopupMenuItem(value: 'queue', child: Text(strings.addToQueue)),
+                PopupMenuItem(value: 'radio', child: Text(strings.startRadio)),
+                PopupMenuItem(
+                  value: 'download',
+                  child: Text(strings.downloadLocal),
+                ),
+                PopupMenuItem(
+                  value: 'playlist',
+                  child: Text(strings.addToPlaylist),
+                ),
+              ],
+            ),
+      onTap: onTap,
+    );
+  }
+}
+
+class _AccountAvatar extends StatelessWidget {
+  const _AccountAvatar({
+    required this.session,
+    required this.radius,
+  });
+
+  final YouTubeAccountSession session;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = session.avatarUrl;
+    if (url != null && url.isNotEmpty) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundImage: NetworkImage(url),
+        onBackgroundImageError: (_, _) {},
+      );
+    }
+    return CircleAvatar(
+      radius: radius,
+      child: Icon(Icons.person_rounded, size: radius),
     );
   }
 }

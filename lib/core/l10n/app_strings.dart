@@ -20,10 +20,19 @@ class AppStrings {
   final String mostPlayed;
   final String exploreTitle;
   final String tabYouTubeMusic;
-  final String tabInternetRadio;
-  final String tabSubsonic;
+  final String tabDiscover;
+  final String tabYtmLibrary;
   final String ytmSearchHint;
   final String quickPicks;
+  final String ytmAccountSection;
+  final String ytmSignIn;
+  final String ytmSignInSubtitle;
+  final String ytmSignOut;
+  final String ytmSignedInAs;
+  final String ytmLikedSongs;
+  final String ytmYourPlaylists;
+  final String ytmForYou;
+  final String ytmSignInWithCookie;
   final String playNow;
   final String playNext;
   final String addToQueue;
@@ -104,10 +113,20 @@ class AppStrings {
         mostPlayed = 'Most Played',
         exploreTitle = 'Explore',
         tabYouTubeMusic = 'YouTube Music',
-        tabInternetRadio = 'Radio',
-        tabSubsonic = 'Subsonic',
+        tabDiscover = 'Discover',
+        tabYtmLibrary = 'YTM Library',
         ytmSearchHint = 'Search songs, artists on YouTube Music...',
         quickPicks = 'Quick Picks',
+        ytmAccountSection = 'YouTube Music Account',
+        ytmSignIn = 'Sign in to YouTube Music',
+        ytmSignInSubtitle =
+            'Sign in directly with Google to access your Liked Songs, playlists & personalized picks',
+        ytmSignOut = 'Sign Out',
+        ytmSignedInAs = 'Signed in as',
+        ytmLikedSongs = 'Liked Songs',
+        ytmYourPlaylists = 'Your Playlists',
+        ytmForYou = 'For You',
+        ytmSignInWithCookie = 'Import Cookie Manually',
         playNow = 'Play Now',
         playNext = 'Play Next',
         addToQueue = 'Add to Queue',
@@ -183,10 +202,20 @@ class AppStrings {
         mostPlayed = 'Nghe nhiều nhất',
         exploreTitle = 'Khám phá',
         tabYouTubeMusic = 'YouTube Music',
-        tabInternetRadio = 'Radio',
-        tabSubsonic = 'Subsonic',
+        tabDiscover = 'Khám phá',
+        tabYtmLibrary = 'Thư viện YTM',
         ytmSearchHint = 'Tìm bài hát, nghệ sĩ trên YouTube Music...',
         quickPicks = 'Gợi ý nhanh',
+        ytmAccountSection = 'Tài khoản YouTube Music',
+        ytmSignIn = 'Đăng nhập YouTube Music',
+        ytmSignInSubtitle =
+            'Đăng nhập trực tiếp bằng Google để nghe Nhạc đã thích, playlist & gợi ý cá nhân',
+        ytmSignOut = 'Đăng xuất',
+        ytmSignedInAs = 'Đang đăng nhập',
+        ytmLikedSongs = 'Bài hát đã thích',
+        ytmYourPlaylists = 'Playlist của bạn',
+        ytmForYou = 'Dành cho bạn',
+        ytmSignInWithCookie = 'Nhập Cookie thủ công',
         playNow = 'Phát ngay',
         playNext = 'Phát tiếp theo',
         addToQueue = 'Thêm vào hàng đợi',

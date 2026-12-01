@@ -1,16 +1,15 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
+  "versionCode": 4,
+  "versionName": "1.3.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.2.0/app-release.apk",
-  "sha256": "9D13987355AE2C3206E86A5749BA52D1DBF15B711E48C3CB8F7E712B8CE8FE7B",
-  "fileSize": 69721343,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.3.0/app-release.apk",
+  "sha256": "C66A250A45E393153A27A5B7E95EDAFB24C44D8FB6C1E673FC6C92E8A11C409F",
+  "fileSize": 69754507,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Hệ thống In-App APK Update: tự kiểm tra phiên bản qua GitHub Releases + manifest JSON",
-    "Tải APK trực tiếp trong ứng dụng với thanh tiến trình, dung lượng và tốc độ tải",
-    "Xác minh 2 lớp: kiểm tra SHA-256 trong Isolate + kiểm tra package name & chữ ký APK",
-    "Tích hợp Android Package Installer qua FileProvider giúp cập nhật đè giữ nguyên dữ liệu",
-    "Hỗ trợ cập nhật bắt buộc (minimumSupportedVersionCode) và mục Cập nhật trong Cài đặt"
+    "Đăng nhập trực tiếp tài khoản Google / YouTube Music ngay trong ứng dụng qua Android WebView (hỗ trợ SAPISIDHASH + InnerTube WEB_REMIX)",
+    "Đồng bộ hồ sơ tài khoản, Bài hát đã thích (Liked Songs), Playlist cá nhân và gợi ý Dành cho bạn (For You)",
+    "Bổ sung mục quản lý tài khoản YouTube Music trong Cài đặt và tùy chọn nhập Cookie thủ công",
+    "Gỡ bỏ hoàn toàn Internet Radio & Subsonic để tối ưu giao diện Khám phá chuyên biệt cho YouTube Music"
   ]
 }
