@@ -177,7 +177,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _openPlaylistSheet(YtmPlaylistInfo playlist) {
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
       ),
