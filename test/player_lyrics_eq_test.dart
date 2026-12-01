@@ -230,34 +230,15 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('Midnight Horizon'), findsOneWidget);
-          expect(find.textContaining('Pawse Ensemble'), findsOneWidget);
+          expect(find.text('Pawse Ensemble'), findsOneWidget);
+          expect(find.text('OLED Sessions'), findsOneWidget);
           expect(find.byType(AnimatedPlayPauseButton), findsOneWidget);
           expect(find.byType(PlayerProgressBar), findsOneWidget);
-          expect(find.text('Lyrics'), findsOneWidget);
-          expect(find.text('Up Next'), findsOneWidget);
-          expect(find.text('Equalizer'), findsOneWidget);
-          final horizontalScrollable = find.byWidgetPredicate(
-            (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
-          );
-          await tester.scrollUntilVisible(
-            find.text('Speed & Pitch'),
-            100,
-            scrollable: horizontalScrollable,
-          );
-          expect(find.text('Speed & Pitch'), findsOneWidget);
-          await tester.scrollUntilVisible(
-            find.text('Sleep Timer'),
-            100,
-            scrollable: horizontalScrollable,
-          );
-          expect(find.text('Sleep Timer'), findsOneWidget);
-          await tester.scrollUntilVisible(
-            find.text('Favorites'),
-            120,
-            scrollable: horizontalScrollable,
-          );
-          expect(find.text('Driving Mode'), findsOneWidget);
-          expect(find.text('Favorites'), findsOneWidget);
+          expect(find.text('Aa'), findsOneWidget);
+          expect(find.byTooltip('Lyrics'), findsOneWidget);
+          expect(find.byTooltip('Up Next'), findsOneWidget);
+          expect(find.byTooltip('Audio Controls'), findsOneWidget);
+          expect(find.byTooltip('Info & More'), findsOneWidget);
         }
       },
     );
@@ -290,29 +271,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final horizontalScrollable = find.byWidgetPredicate(
-          (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
-        );
-
-        // Toggle Favorite via quick action pill
-        await tester.scrollUntilVisible(
-          find.text('Favorites'),
-          120,
-          scrollable: horizontalScrollable,
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Favorites'));
+        // Toggle Favorite via Track Info pill (+) -> (check)
+        expect(find.byIcon(Icons.add_rounded), findsOneWidget);
+        await tester.tap(find.byTooltip('Favorites'));
         await tester.pumpAndSettle();
         final updatedSong = await songRepo.getSongById('p2');
         expect(updatedSong?.isFavorite, isTrue);
+        expect(find.byIcon(Icons.check_rounded), findsOneWidget);
 
-        // Open Speed & Pitch sheet
-        await tester.scrollUntilVisible(
-          find.text('Speed & Pitch'),
-          -120,
-          scrollable: horizontalScrollable,
-        );
+        // Open Audio Controls sheet and open Speed & Pitch
+        await tester.tap(find.byTooltip('Audio Controls'));
         await tester.pumpAndSettle();
+        expect(find.text('Equalizer'), findsOneWidget);
         await tester.tap(find.text('Speed & Pitch'));
         await tester.pumpAndSettle();
         expect(find.text('Slowed'), findsOneWidget);
@@ -320,12 +290,8 @@ void main() {
         Navigator.of(tester.element(find.text('Slowed'))).pop();
         await tester.pumpAndSettle();
 
-        // Open Sleep Timer sheet
-        await tester.scrollUntilVisible(
-          find.text('Sleep Timer'),
-          120,
-          scrollable: horizontalScrollable,
-        );
+        // Open Audio Controls sheet and open Sleep Timer
+        await tester.tap(find.byTooltip('Audio Controls'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Sleep Timer'));
         await tester.pumpAndSettle();
@@ -334,12 +300,8 @@ void main() {
         Navigator.of(tester.element(find.text('15 min'))).pop();
         await tester.pumpAndSettle();
 
-        // Enter & exit Driving Mode
-        await tester.scrollUntilVisible(
-          find.text('Driving Mode'),
-          120,
-          scrollable: horizontalScrollable,
-        );
+        // Open Audio Controls sheet and enter/exit Driving Mode
+        await tester.tap(find.byTooltip('Audio Controls'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Driving Mode'));
         await tester.pumpAndSettle();
