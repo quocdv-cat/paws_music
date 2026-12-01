@@ -29,6 +29,13 @@ class LyricsDelayNotifier extends Notifier<int> {
     } catch (_) {}
   }
 
+  Future<void> setDelay(int ms) async {
+    _hasLocalOverride = true;
+    final next = ms.clamp(-3000, 3000);
+    state = next;
+    await ref.read(lyricsRepositoryProvider).setLyricsDelayMs(next);
+  }
+
   Future<void> adjust(int deltaMs) async {
     _hasLocalOverride = true;
     final next = (state + deltaMs).clamp(-3000, 3000);
