@@ -65,18 +65,22 @@ class AppRouter {
             builder: (context, state) => const FavoritesScreen(),
           ),
           GoRoute(
-            path: AppRoutes.settings,
-            builder: (context, state) => const SettingsScreen(),
+            path: AppRoutes.search,
+            builder: (context, state) => const SearchScreen(),
           ),
         ],
       ),
       GoRoute(
-        path: AppRoutes.search,
+        path: AppRoutes.settings,
         pageBuilder: (context, state) => CustomTransitionPage(
           key: state.pageKey,
-          child: const SearchScreen(),
+          child: const SettingsScreen(),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            return FadeTransition(opacity: animation, child: child);
+            final tween = Tween<Offset>(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).chain(CurveTween(curve: Curves.easeOutCubic));
+            return SlideTransition(position: animation.drive(tween), child: child);
           },
         ),
       ),
@@ -243,58 +247,166 @@ class _AppShellState extends ConsumerState<AppShell>
       AppRoutes.library => 2,
       AppRoutes.favorites => 2,
       AppRoutes.playlists => 2,
-      AppRoutes.settings => 3,
+      AppRoutes.search => 3,
       _ => 0,
     };
 
     final labels = [
       strings.navHome,
-      strings.navExplore,
+      strings.navNew,
       strings.navLibrary,
-      strings.navSettings,
+      strings.navSearch,
     ];
 
     return Scaffold(
-      body: widget.child,
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
+      body: Stack(
         children: [
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            transitionBuilder: (child, animation) => SizeTransition(
-              sizeFactor: animation,
-              axisAlignment: -1.0,
-              child: child,
+          widget.child,
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) => SizeTransition(
+                      sizeFactor: animation,
+                      axisAlignment: -1.0,
+                      child: child,
+                    ),
+                    child: hasCurrentSong
+                        ? const MiniPlayer(key: ValueKey('mini_player'))
+                        : const SizedBox.shrink(key: ValueKey('mini_player_empty')),
+                  ),
+                  _FloatingPillNavBar(
+                    selectedIndex: selectedIndex,
+                    labels: labels,
+                    onDestinationSelected: (index) {
+                      HapticFeedback.selectionClick();
+                      final destination = appNavigationItems[index];
+                      context.go(destination.route);
+                    },
+                  ),
+                ],
+              ),
             ),
-            child: hasCurrentSong
-                ? const MiniPlayer(key: ValueKey('mini_player'))
-                : const SizedBox.shrink(key: ValueKey('mini_player_empty')),
           ),
-          GlassContainer(
-            borderRadius: BorderRadius.zero,
-            showBorder: false,
-            child: NavigationBar(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              selectedIndex: selectedIndex,
-              onDestinationSelected: (index) {
-                HapticFeedback.selectionClick();
-                final destination = appNavigationItems[index];
-                context.go(destination.route);
-              },
-              destinations: [
+        ],
+      ),
+    );
+  }
+}
+
+class _FloatingPillNavBar extends StatelessWidget {
+  const _FloatingPillNavBar({
+    required this.selectedIndex,
+    required this.labels,
+    required this.onDestinationSelected,
+  });
+
+  final int selectedIndex;
+  final List<String> labels;
+  final ValueChanged<int> onDestinationSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: GlassContainer(
+        key: const Key('floating_pill_nav_bar'),
+        borderRadius: BorderRadius.circular(34),
+        tintColor: isDark
+            ? const Color(0xFF1A1A20)
+            : colorScheme.surfaceContainerHigh,
+        child: SizedBox(
+          height: 64,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              children: [
                 for (var i = 0; i < appNavigationItems.length; i++)
-                  NavigationDestination(
-                    label: labels[i],
-                    icon: Icon(appNavigationItems[i].icon),
-                    selectedIcon: Icon(appNavigationItems[i].selectedIcon),
+                  Expanded(
+                    child: _FloatingNavItem(
+                      label: labels[i],
+                      icon: appNavigationItems[i].icon,
+                      selectedIcon: appNavigationItems[i].selectedIcon,
+                      selected: i == selectedIndex,
+                      onTap: () => onDestinationSelected(i),
+                    ),
                   ),
               ],
             ),
           ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingNavItem extends StatelessWidget {
+  const _FloatingNavItem({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final activeColor = colorScheme.onSurface;
+    final inactiveColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Center(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? colorScheme.onSurface.withValues(alpha: 0.11)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                selected ? selectedIcon : icon,
+                size: 22,
+                color: selected ? activeColor : inactiveColor,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? activeColor : inactiveColor,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -178,3 +178,53 @@ final ytmTracksProvider = FutureProvider<List<Song>>((ref) async {
   final session = ref.watch(ytmAccountProvider).asData?.value;
   return backend.getHomeFeed(session: session, category: category);
 });
+
+List<Song> _filterIndividualTracks(List<Song> songs) {
+  final filtered =
+      songs.where((s) => s.duration == 0 || s.duration <= 600000).toList();
+  return filtered.isNotEmpty ? filtered : songs;
+}
+
+final ytmNewReleasesProvider = FutureProvider<List<Song>>((ref) async {
+  final backend = ref.watch(youtubeBackendProvider);
+  final session = ref.watch(ytmAccountProvider).asData?.value;
+
+  if (session != null && session.isValid) {
+    try {
+      final explore = await backend.getExploreFeed(session);
+      if (explore.isNotEmpty) return explore;
+    } catch (_) {}
+  }
+
+  try {
+    final results = await backend.searchTracks('V-Pop official audio single');
+    final filtered = _filterIndividualTracks(results);
+    if (filtered.isNotEmpty) return filtered;
+  } catch (_) {}
+
+  return backend.getHomeFeed(session: session, category: 'V-Pop');
+});
+
+final ytmMusicVideosProvider = FutureProvider<List<Song>>((ref) async {
+  final backend = ref.watch(youtubeBackendProvider);
+  final session = ref.watch(ytmAccountProvider).asData?.value;
+
+  if (session != null && session.isValid) {
+    try {
+      final explore = await backend.getExploreFeed(session);
+      if (explore.length > 8) {
+        return explore.skip(6).toList();
+      }
+    } catch (_) {}
+  }
+
+  try {
+    final results = await backend.searchTracks(
+      'Official MV V-Pop Hoàng Dũng Low G Wren Evans',
+    );
+    final filtered = _filterIndividualTracks(results);
+    if (filtered.isNotEmpty) return filtered;
+  } catch (_) {}
+
+  return backend.getHomeFeed(session: session, category: 'Top Hits');
+});

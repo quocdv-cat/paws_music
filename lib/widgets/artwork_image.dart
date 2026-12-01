@@ -37,8 +37,12 @@ class ArtworkImage extends StatelessWidget {
     final theme = Theme.of(context);
     final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
 
-    final targetCacheWidth = (effectiveWidth * pixelRatio).round().clamp(64, 1024);
-    final targetCacheHeight = (effectiveHeight * pixelRatio).round().clamp(64, 1024);
+    final targetCacheWidth = effectiveWidth.isFinite
+        ? (effectiveWidth * pixelRatio).round().clamp(64, 1024)
+        : (320 * pixelRatio).round().clamp(64, 1024);
+    final targetCacheHeight = effectiveHeight.isFinite
+        ? (effectiveHeight * pixelRatio).round().clamp(64, 1024)
+        : (320 * pixelRatio).round().clamp(64, 1024);
 
     Widget imageWidget;
 
@@ -101,7 +105,10 @@ class ArtworkImage extends StatelessWidget {
   Widget _buildPlaceholder(ThemeData theme) {
     if (placeholder != null) return placeholder!;
 
-    final effectiveIconSize = iconSize ?? (effectiveWidth * 0.5).clamp(16.0, 48.0);
+    final effectiveIconSize = iconSize ??
+        (effectiveWidth.isFinite
+            ? (effectiveWidth * 0.5).clamp(16.0, 48.0)
+            : 44.0);
 
     return Container(
       width: effectiveWidth,

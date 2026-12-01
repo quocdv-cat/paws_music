@@ -1,14 +1,16 @@
 {
-  "versionCode": 7,
-  "versionName": "1.4.2",
+  "versionCode": 8,
+  "versionName": "1.5.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.4.2/app-release.apk",
-  "sha256": "B879761BF0B81EBB261906AB3763CCCDEB9F470D916FA6E2FD64ADB3053AD210",
-  "fileSize": 74270936,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.5.0/app-release.apk",
+  "sha256": "A297A7502F341BB44535B5160F924EDFCCFBBBA5D3999ED9AE3452FCE5410F30",
+  "fileSize": 74335900,
   "releaseDate": "2026-12-01",
   "changelog": [
-    "Đổi tên hiển thị ứng dụng thành Pawse trên toàn hệ thống và giao diện",
-    "Chuyển toàn bộ phông chữ ứng dụng sang bộ phông Google Sans (hỗ trợ đầy đủ tiếng Việt offline)",
-    "Cập nhật logo ứng dụng mới (Android Adaptive Icon đa mật độ, màn hình Home, Splash và Giấy phép)"
+    "Đưa YouTube Music trực tiếp ra màn hình Trang chủ kèm nút hồ sơ góc trên bên phải mở Cài đặt",
+    "Thiết kế lại giao diện Cài đặt dạng Bento Grid 2 cột và thanh điều hướng / MiniPlayer dạng pill kính mờ nổi",
+    "Thiết kế lại màn hình Mới (Explore) với Đĩa nhạc & đĩa đơn, Video nhạc 4 hàng cuộn ngang và feed FEmusic_explore",
+    "Thiết kế lại Thư viện (THƯ VIỆN) và Danh sách phát với nghệ sĩ theo dõi, bộ lọc nhanh, tìm kiếm tại chỗ và lưới thẻ vuông lớn 2 cột",
+    "Sửa lỗi ArtworkImage khi hiển thị thẻ lưới kích thước linh hoạt và tối ưu bố cục nút yêu thích"
   ]
 }

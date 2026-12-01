@@ -1,25 +1,35 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/services/music/music_library_service.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/utils/app_utils.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
+import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/settings_provider.dart';
 import '../../repositories/album_repository.dart';
 import '../../repositories/artist_repository.dart';
+import '../../repositories/playlist_repository.dart' show PlaylistData;
 import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/song_list_tile.dart';
+
+enum _LibraryFilter { all, playlists, artists, albums, songs }
+
+enum _LibrarySort { recentlyAdded, titleAZ, mostPlayed }
 
 class LibraryScreen extends ConsumerStatefulWidget {
   const LibraryScreen({super.key});
@@ -29,528 +39,20 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
-  bool _isGridView = false;
-  String _selectedFilter = 'All Songs';
-  String? _selectedGenreFilter;
+  static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  final TextEditingController _searchController = TextEditingController();
+  bool _isGridView = true;
+  _LibraryFilter _selectedFilter = _LibraryFilter.all;
+  _LibrarySort _sortMode = _LibrarySort.recentlyAdded;
+  String _searchQuery = '';
   bool _isScanning = false;
   String? _errorMessage;
 
-  static const List<String> _filters = ['All Songs', 'Albums', 'Artists', 'Genres'];
-
   @override
-  Widget build(BuildContext context) {
-    final songsAsync = ref.watch(librarySongsProvider);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_selectedGenreFilter != null ? 'Genre: $_selectedGenreFilter' : 'Library'),
-        leading: _selectedGenreFilter != null
-            ? IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () {
-                  setState(() {
-                    _selectedGenreFilter = null;
-                  });
-                },
-              )
-            : null,
-        actions: [
-          IconButton(
-            tooltip: 'Favorites',
-            onPressed: () => context.push(AppRoutes.favorites),
-            icon: const Icon(Icons.favorite_outline_rounded),
-          ),
-          IconButton(
-            tooltip: 'Add Music',
-            onPressed: () async {
-              await _importMusic();
-            },
-            icon: const Icon(Icons.library_add_rounded),
-          ),
-          IconButton(
-            tooltip: 'Scan Device',
-            onPressed: () async {
-              await _scanDevice();
-            },
-            icon: const Icon(Icons.sync_rounded),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_selectedGenreFilter == null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _filters.map((filter) {
-                  final isSelected = _selectedFilter == filter;
-                  return ChoiceChip(
-                    label: Text(filter),
-                    selected: isSelected,
-                    onSelected: (_) {
-                      setState(() {
-                        _selectedFilter = filter;
-                      });
-                    },
-                  );
-                }).toList(),
-              ),
-            ),
-            SizedBox(
-              height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.playlist_play_rounded, size: 17),
-                    label: const Text('Playlists'),
-                    onPressed: () => context.push(AppRoutes.playlists),
-                  ),
-                  const SizedBox(width: 8),
-                  ActionChip(
-                    avatar: const Icon(Icons.favorite_outline_rounded, size: 17),
-                    label: const Text('Favorites'),
-                    onPressed: () => context.push(AppRoutes.favorites),
-                  ),
-                  const SizedBox(width: 8),
-                  ActionChip(
-                    avatar: const Icon(Icons.play_circle_outline_rounded, size: 17),
-                    label: const Text('YouTube Music'),
-                    onPressed: () => context.go(AppRoutes.explore),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _isScanning ? 'Scanning Music...' : _getHeaderSubtitle(songsAsync),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  if (_selectedFilter != 'Genres')
-                    SegmentedButton<bool>(
-                      selected: {_isGridView},
-                      onSelectionChanged: (selection) {
-                        setState(() {
-                          _isGridView = selection.first;
-                        });
-                      },
-                      segments: const <ButtonSegment<bool>>[
-                        ButtonSegment<bool>(value: false, icon: Icon(Icons.view_list_rounded), label: Text('List')),
-                        ButtonSegment<bool>(value: true, icon: Icon(Icons.grid_view_rounded), label: Text('Grid')),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ],
-          if (_errorMessage != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Card(
-                color: Theme.of(context).colorScheme.errorContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(
-                    _errorMessage!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onErrorContainer,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          Expanded(
-            child: _buildBodyContent(context),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _getHeaderSubtitle(AsyncValue<List<Song>> songsAsync) {
-    return songsAsync.maybeWhen(
-      data: (songs) => 'Songs found: ${songs.length}',
-      orElse: () => '',
-    );
-  }
-
-  Widget _buildBodyContent(BuildContext context) {
-    if (_selectedGenreFilter != null) {
-      final genreSongsAsync = ref.watch(genreSongsProvider(_selectedGenreFilter!));
-      return genreSongsAsync.when(
-        loading: () => const SongListSkeleton(itemCount: 8),
-        error: (e, _) => ErrorStateView(
-          title: 'Genre Error',
-          message: e.toString(),
-          onRetry: () => ref.invalidate(genreSongsProvider(_selectedGenreFilter!)),
-        ),
-        data: (songs) => _buildSongsView(context, songs, _isGridView),
-      );
-    }
-
-    switch (_selectedFilter) {
-      case 'Albums':
-        return _buildAlbumsView(context);
-      case 'Artists':
-        return _buildArtistsView(context);
-      case 'Genres':
-        return _buildGenresView(context);
-      case 'All Songs':
-      default:
-        final songsAsync = ref.watch(librarySongsProvider);
-        return songsAsync.when(
-          loading: () => _isGridView ? const CardGridSkeleton(itemCount: 8) : const SongListSkeleton(itemCount: 8),
-          error: (error, _) => ErrorStateView(
-            title: 'Library Error',
-            message: error.toString(),
-            onRetry: () => ref.invalidate(librarySongsProvider),
-          ),
-          data: (songs) => _buildSongsView(context, songs, _isGridView),
-        );
-    }
-  }
-
-  Widget _buildAlbumsView(BuildContext context) {
-    final albumsAsync = ref.watch(albumsListProvider);
-
-    return albumsAsync.when(
-      loading: () => _isGridView ? const CardGridSkeleton(itemCount: 8) : const SongListSkeleton(itemCount: 8),
-      error: (e, _) => ErrorStateView(
-        title: 'Albums Error',
-        message: e.toString(),
-        onRetry: () => ref.invalidate(albumsListProvider),
-      ),
-      data: (albums) {
-        if (albums.isEmpty) {
-          return const EmptyStateView(
-            icon: Icons.album_rounded,
-            title: 'No Albums Found',
-            message: 'Your music albums will appear here once audio files are added to your library.',
-          );
-        }
-
-        if (_isGridView) {
-          return GridView.builder(
-            padding: const EdgeInsets.all(16),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisExtent: 220,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-            ),
-            itemCount: albums.length,
-            itemBuilder: (context, index) {
-              final album = albums[index];
-              return _buildAlbumCard(context, album);
-            },
-          );
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: albums.length,
-          itemBuilder: (context, index) {
-            final album = albums[index];
-            return ListTile(
-              leading: ArtworkImage(
-                artworkPath: album.artworkPath,
-                size: 50,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              title: Text(album.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${album.artist}${album.year > 0 ? ' • ${album.year}' : ''} • ${album.songCount} songs'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                context.push('${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}');
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildAlbumCard(BuildContext context, AlbumInfo album) {
-    final theme = Theme.of(context);
-    return InkWell(
-      onTap: () {
-        context.push('${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}');
-      },
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ArtworkImage(
-                artworkPath: album.artworkPath,
-                width: double.infinity,
-                height: double.infinity,
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              album.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              '${album.artist} • ${album.songCount} songs',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildArtistsView(BuildContext context) {
-    final artistsAsync = ref.watch(artistsListProvider);
-
-    return artistsAsync.when(
-      loading: () => _isGridView ? const CardGridSkeleton(itemCount: 8) : const SongListSkeleton(itemCount: 8),
-      error: (e, _) => ErrorStateView(
-        title: 'Artists Error',
-        message: e.toString(),
-        onRetry: () => ref.invalidate(artistsListProvider),
-      ),
-      data: (artists) {
-        if (artists.isEmpty) {
-          return const EmptyStateView(
-            icon: Icons.person_rounded,
-            title: 'No Artists Found',
-            message: 'Artists with tagged audio tracks will be listed here.',
-          );
-        }
-
-        if (_isGridView) {
-          return GridView.builder(
-            padding: const EdgeInsets.all(16),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisExtent: 190,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-            ),
-            itemCount: artists.length,
-            itemBuilder: (context, index) {
-              final artist = artists[index];
-              return _buildArtistCard(context, artist);
-            },
-          );
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: artists.length,
-          itemBuilder: (context, index) {
-            final artist = artists[index];
-            return ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                backgroundImage: artist.artworkPath != null && artist.artworkPath!.isNotEmpty
-                    ? FileImage(File(artist.artworkPath!))
-                    : null,
-                child: artist.artworkPath == null || artist.artworkPath!.isEmpty
-                    ? const Icon(Icons.person_rounded)
-                    : null,
-              ),
-              title: Text(artist.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${artist.songCount} songs • ${artist.albumCount} albums'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                context.push('${AppRoutes.artist}?artistName=${Uri.encodeComponent(artist.name)}');
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildArtistCard(BuildContext context, ArtistInfo artist) {
-    final theme = Theme.of(context);
-    return InkWell(
-      onTap: () {
-        context.push('${AppRoutes.artist}?artistName=${Uri.encodeComponent(artist.name)}');
-      },
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircleAvatar(
-              radius: 42,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              backgroundImage: artist.artworkPath != null && artist.artworkPath!.isNotEmpty
-                  ? FileImage(File(artist.artworkPath!))
-                  : null,
-              child: artist.artworkPath == null || artist.artworkPath!.isEmpty
-                  ? Icon(Icons.person_rounded, size: 42, color: theme.colorScheme.onPrimaryContainer)
-                  : null,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              artist.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              '${artist.songCount} songs',
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildGenresView(BuildContext context) {
-    final genresAsync = ref.watch(genresListProvider);
-
-    return genresAsync.when(
-      loading: () => const SongListSkeleton(itemCount: 8),
-      error: (e, _) => ErrorStateView(
-        title: 'Genres Error',
-        message: e.toString(),
-        onRetry: () => ref.invalidate(genresListProvider),
-      ),
-      data: (genresMap) {
-        if (genresMap.isEmpty) {
-          return const EmptyStateView(
-            icon: Icons.category_rounded,
-            title: 'No Genres Found',
-            message: 'Music genres will appear here once audio tracks are loaded.',
-          );
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: genresMap.length,
-          itemBuilder: (context, index) {
-            final genre = genresMap.keys.elementAt(index);
-            final count = genresMap[genre]!;
-
-            return ListTile(
-              leading: const CircleAvatar(
-                child: Icon(Icons.category_rounded),
-              ),
-              title: Text(genre, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('$count songs'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                setState(() {
-                  _selectedGenreFilter = genre;
-                });
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildSongsView(BuildContext context, List<Song> songs, bool isGridView) {
-    if (songs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: EmptyStateView.library(
-            onAction: () => _importMusic(),
-          ),
-        ),
-      );
-    }
-
-    if (isGridView) {
-      return GridView.builder(
-        padding: const EdgeInsets.all(16),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisExtent: 220,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-        ),
-        itemCount: songs.length,
-        itemBuilder: (context, index) {
-          final song = songs[index];
-          return _SongGridTile(
-            song: song,
-            onTap: () => _playSong(songs, index),
-            onFavorite: () => _toggleFavorite(song),
-            onAddToQueue: () => _addToQueue(song),
-            onDetails: () => _openSongDetails(context, song),
-            onDelete: () => _deleteSong(song),
-          );
-        },
-      );
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemExtent: 72.0,
-      itemCount: songs.length,
-      itemBuilder: (context, index) {
-        final song = songs[index];
-        return SongListTile(
-          song: song,
-          onTap: () => _playSong(songs, index),
-          showFavoriteButton: true,
-          onFavoriteToggle: () => _toggleFavorite(song),
-          trailing: PopupMenuButton<String>(
-            onSelected: (value) {
-              switch (value) {
-                case 'play':
-                  _playSong(songs, index);
-                case 'addToQueue':
-                  _addToQueue(song);
-                case 'addNext':
-                  _addNext(song);
-                case 'details':
-                  _openSongDetails(context, song);
-                case 'delete':
-                  _deleteSong(song);
-              }
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'play', child: Text('Play')),
-              PopupMenuItem(value: 'addToQueue', child: Text('Add to Queue')),
-              PopupMenuItem(value: 'addNext', child: Text('Play Next')),
-              PopupMenuItem(value: 'details', child: Text('Song Details')),
-              PopupMenuDivider(),
-              PopupMenuItem(value: 'delete', child: Text('Delete')),
-            ],
-          ),
-        );
-      },
-    );
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _scanDevice() async {
@@ -567,18 +69,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
+      ref.invalidate(storageStatsProvider);
     } on MusicLibraryException catch (error) {
-      setState(() {
-        _errorMessage = error.message;
-      });
+      setState(() => _errorMessage = error.message);
     } catch (error) {
-      setState(() {
-        _errorMessage = 'Unable to scan device music: $error';
-      });
+      setState(() => _errorMessage = 'Unable to scan device music: $error');
     } finally {
-      setState(() {
-        _isScanning = false;
-      });
+      if (mounted) {
+        setState(() => _isScanning = false);
+      }
     }
   }
 
@@ -591,138 +90,1350 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
-      setState(() {
-        _errorMessage = null;
-      });
+      ref.invalidate(storageStatsProvider);
+      setState(() => _errorMessage = null);
     } on MusicLibraryException catch (error) {
-      setState(() {
-        _errorMessage = error.message;
-      });
+      setState(() => _errorMessage = error.message);
     } catch (error) {
-      setState(() {
-        _errorMessage = 'Import failed: $error';
-      });
+      setState(() => _errorMessage = 'Import failed: $error');
     }
   }
 
   void _playSong(List<Song> songs, int index) {
-    final playerSvc = ref.read(audioPlayerServiceProvider);
-    playerSvc.playQueue(songs, startIndex: index);
+    HapticFeedback.lightImpact();
+    ref.read(audioPlayerServiceProvider).playQueue(songs, startIndex: index);
     context.push(AppRoutes.player);
   }
 
-  void _addToQueue(Song song) {
-    ref.read(audioPlayerServiceProvider).addToQueue(song);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Added "${song.title}" to queue')),
-    );
-  }
-
-  void _addNext(Song song) {
-    ref.read(audioPlayerServiceProvider).addNext(song);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('"${song.title}" will play next')),
-    );
-  }
-
-  Future<void> _toggleFavorite(Song song) async {
-    await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
-    ref.invalidate(librarySongsProvider);
-    ref.invalidate(favoriteSongsProvider);
-  }
-
-  Future<void> _deleteSong(Song song) async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _showAddActionSheet(AppStrings strings) async {
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete Song'),
-        content: Text('Remove "${song.title}" from your library?'),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.playlist_add_rounded),
+                title: const Text('New Playlist'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showCreatePlaylistDialog();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.sync_rounded),
+                title: Text(strings.scanLocalMusic),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _scanDevice();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.library_add_rounded),
+                title: const Text('Import Audio Files'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _importMusic();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showCreatePlaylistDialog() {
+    final nameCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Playlist'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: nameCtrl,
+            decoration: const InputDecoration(labelText: 'Name'),
+            validator: (v) =>
+                (v == null || v.trim().isEmpty) ? 'Please enter a name' : null,
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
+            onPressed: () async {
+              if (!formKey.currentState!.validate()) return;
+              await ref
+                  .read(playlistRepositoryProvider)
+                  .createPlaylist(name: nameCtrl.text.trim(), description: '');
+              ref.invalidate(playlistsProvider);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Create'),
           ),
         ],
       ),
     );
+  }
 
-    if (confirmed == true) {
-      await ref.read(songRepositoryProvider).deleteSong(song.id);
-      ref.invalidate(librarySongsProvider);
-      ref.invalidate(albumsListProvider);
-      ref.invalidate(artistsListProvider);
-      ref.invalidate(genresListProvider);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Deleted "${song.title}"')),
+  void _showSortSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                'Sort Library',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.schedule_rounded),
+              title: const Text('Recently Added'),
+              trailing: _sortMode == _LibrarySort.recentlyAdded
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () {
+                setState(() => _sortMode = _LibrarySort.recentlyAdded);
+                Navigator.pop(ctx);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.sort_by_alpha_rounded),
+              title: const Text('Title (A → Z)'),
+              trailing: _sortMode == _LibrarySort.titleAZ
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () {
+                setState(() => _sortMode = _LibrarySort.titleAZ);
+                Navigator.pop(ctx);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.trending_up_rounded),
+              title: const Text('Most Played'),
+              trailing: _sortMode == _LibrarySort.mostPlayed
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () {
+                setState(() => _sortMode = _LibrarySort.mostPlayed);
+                Navigator.pop(ctx);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openYtmPlaylistSheet(YtmPlaylistInfo playlist) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _LibraryYtmPlaylistSheet(
+        playlist: playlist,
+        onPlayQueue: (songs, index, {shuffle = false}) {
+          Navigator.pop(ctx);
+          final q = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
+          ref.read(audioPlayerServiceProvider).playQueue(
+                q,
+                startIndex: shuffle ? 0 : index,
+              );
+          context.push(AppRoutes.player);
+        },
+      ),
+    );
+  }
+
+  void _openYtmArtistSheet(String artistName, List<Song> tracks) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.65,
+        maxChildSize: 0.9,
+        builder: (ctx, scrollCtrl) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      artistName,
+                      style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _playSong(tracks, 0);
+                    },
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(ref.read(appStringsProvider).playAll),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.builder(
+                controller: scrollCtrl,
+                itemCount: tracks.length,
+                itemBuilder: (_, i) {
+                  final s = tracks[i];
+                  return ListTile(
+                    leading: ArtworkImage(
+                      artworkPath: s.artworkPath,
+                      size: 46,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _playSong(tracks, i);
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openLocalFilesPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _SubSongListPage(
+          title: ref.read(appStringsProvider).localFiles,
+          downloadedOnly: false,
+          onScan: _scanDevice,
+          onImport: _importMusic,
+        ),
+      ),
+    );
+  }
+
+  void _openDownloadedSongsPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _SubSongListPage(
+          title: ref.read(appStringsProvider).downloadedSongs,
+          downloadedOnly: true,
+          onScan: _scanDevice,
+          onImport: _importMusic,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = ref.watch(appStringsProvider);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final songsAsync = ref.watch(librarySongsProvider);
+    final playlistsAsync = ref.watch(playlistsProvider);
+    final albumsAsync = ref.watch(albumsListProvider);
+    final artistsAsync = ref.watch(artistsListProvider);
+    final favoritesAsync = ref.watch(favoriteSongsProvider);
+
+    final ytmPlaylists = _isTestEnv
+        ? const <YtmPlaylistInfo>[]
+        : (ref.watch(ytmUserPlaylistsProvider).asData?.value ??
+            const <YtmPlaylistInfo>[]);
+    final ytmLikedSongs = _isTestEnv
+        ? const <Song>[]
+        : (ref.watch(ytmLikedSongsProvider).asData?.value ?? const <Song>[]);
+    final ytmHomeSongs = _isTestEnv
+        ? const <Song>[]
+        : (ref.watch(ytmPersonalizedHomeProvider).asData?.value ??
+            const <Song>[]);
+
+    final localSongs = songsAsync.asData?.value ?? const <Song>[];
+    final localPlaylists =
+        playlistsAsync.asData?.value ?? const <PlaylistData>[];
+    final localArtists = artistsAsync.asData?.value ?? const <ArtistInfo>[];
+    final localAlbums = albumsAsync.asData?.value ?? const <AlbumInfo>[];
+    final favSongs = favoritesAsync.asData?.value ?? const <Song>[];
+
+    final downloadedSongs = localSongs.where(_isDownloadedSong).toList();
+    final totalCollectionCount =
+        2 + ytmPlaylists.length + localPlaylists.length;
+
+    final queryLower = _searchQuery.trim().toLowerCase();
+
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 185),
+          children: [
+            // Top count eyebrow + LIBRARY title + 3 circular action buttons
+            Text(
+              '$totalCollectionCount ${strings.itemsCountWord}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    strings.libraryHeaderUpper,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+                _CircleIconButton(
+                  icon: Icons.bar_chart_rounded,
+                  tooltip: 'Listening Statistics',
+                  onTap: () => context.push(AppRoutes.statistics),
+                ),
+                const SizedBox(width: 8),
+                _CircleIconButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Add or Scan Music',
+                  onTap: () => _showAddActionSheet(strings),
+                ),
+                const SizedBox(width: 8),
+                _CircleIconButton(
+                  icon: _isGridView
+                      ? Icons.format_list_bulleted_rounded
+                      : Icons.grid_view_rounded,
+                  tooltip: _isGridView ? 'List View' : 'Grid View',
+                  onTap: () => setState(() => _isGridView = !_isGridView),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            // Filter pills row + circular Sort button
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 38,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final entry in <( _LibraryFilter, String)>[
+                          (_LibraryFilter.all, strings.filterAll),
+                          (_LibraryFilter.playlists, strings.filterPlaylists),
+                          (_LibraryFilter.artists, strings.filterArtists),
+                          (_LibraryFilter.albums, strings.filterAlbums),
+                          (_LibraryFilter.songs, strings.filterSongs),
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(entry.$2),
+                              selected: _selectedFilter == entry.$1,
+                              showCheckmark: false,
+                              backgroundColor: isDark
+                                  ? const Color(0xFF1A1A22)
+                                  : theme.colorScheme.surfaceContainerHigh,
+                              selectedColor: theme.colorScheme.onSurface,
+                              labelStyle: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: _selectedFilter == entry.$1
+                                    ? theme.colorScheme.surface
+                                    : theme.colorScheme.onSurface,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              side: BorderSide.none,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _selectedFilter = entry.$1);
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _CircleIconButton(
+                  icon: Icons.swap_vert_rounded,
+                  tooltip: 'Sort',
+                  onTap: _showSortSheet,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Inline Pill Search Bar
+            Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF1A1A22)
+                    : theme.colorScheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (v) => setState(() => _searchQuery = v),
+                decoration: InputDecoration(
+                  hintText: strings.searchInLibrary,
+                  hintStyle: TextStyle(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 14,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                ),
+              ),
+            ),
+
+            if (_isScanning) ...[
+              const SizedBox(height: 10),
+              const LinearProgressIndicator(),
+            ],
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 10),
+              Card(
+                color: theme.colorScheme.errorContainer,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: TextStyle(
+                            color: theme.colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            // Content per filter
+            if (_selectedFilter == _LibraryFilter.all ||
+                _selectedFilter == _LibraryFilter.playlists) ...[
+              if (_selectedFilter == _LibraryFilter.all) ...[
+                _buildFollowedArtistsSection(
+                  strings: strings,
+                  localArtists: localArtists,
+                  ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
+                  queryLower: queryLower,
+                ),
+              ],
+              const SizedBox(height: 18),
+              _buildCollectionsSection(
+                strings: strings,
+                localSongsCount: localSongs.length,
+                downloadedCount: downloadedSongs.length,
+                ytmPlaylists: ytmPlaylists,
+                localPlaylists: localPlaylists,
+                favoritesCount: favSongs.length,
+                queryLower: queryLower,
+                includeDeviceCards: _selectedFilter == _LibraryFilter.all,
+              ),
+            ] else if (_selectedFilter == _LibraryFilter.artists) ...[
+              const SizedBox(height: 16),
+              _buildArtistsFilterView(
+                localArtists: localArtists,
+                ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
+                queryLower: queryLower,
+              ),
+            ] else if (_selectedFilter == _LibraryFilter.albums) ...[
+              const SizedBox(height: 16),
+              _buildAlbumsFilterView(localAlbums, queryLower),
+            ] else if (_selectedFilter == _LibraryFilter.songs) ...[
+              const SizedBox(height: 12),
+              _buildSongsFilterView(localSongs, queryLower, songsAsync.isLoading),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool _isDownloadedSong(Song song) {
+    return song.id.startsWith('local_ytm_') ||
+        song.filePath.contains('/downloads/') ||
+        song.filePath.contains(r'\downloads\');
+  }
+
+  Widget _buildFollowedArtistsSection({
+    required AppStrings strings,
+    required List<ArtistInfo> localArtists,
+    required List<Song> ytmSongs,
+    required String queryLower,
+  }) {
+    final artistItems = <_ArtistCircleItem>[];
+    final seenNames = <String>{};
+
+    for (final a in localArtists) {
+      if (queryLower.isNotEmpty && !a.name.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      if (seenNames.add(a.name.toLowerCase())) {
+        artistItems.add(
+          _ArtistCircleItem(
+            name: a.name,
+            artworkPath: a.artworkPath,
+            onTap: () => context.push(
+              '${AppRoutes.artist}?artistName=${Uri.encodeComponent(a.name)}',
+            ),
+          ),
         );
       }
     }
+
+    // Group YTM songs by primary artist name for circle row
+    final ytmByArtist = <String, List<Song>>{};
+    for (final s in ytmSongs) {
+      final rawArtist = s.artist.split(',').first.trim();
+      if (rawArtist.isEmpty || rawArtist.toLowerCase() == 'unknown artist') {
+        continue;
+      }
+      ytmByArtist.putIfAbsent(rawArtist, () => []).add(s);
+    }
+
+    for (final entry in ytmByArtist.entries) {
+      if (queryLower.isNotEmpty &&
+          !entry.key.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      if (seenNames.add(entry.key.toLowerCase())) {
+        artistItems.add(
+          _ArtistCircleItem(
+            name: entry.key,
+            artworkPath: entry.value.first.artworkPath,
+            onTap: () => _openYtmArtistSheet(entry.key, entry.value),
+          ),
+        );
+      }
+    }
+
+    if (artistItems.isEmpty) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 18),
+        Text(
+          strings.artistsYouFollow,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 106,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: artistItems.length.clamp(0, 15),
+            separatorBuilder: (_, _) => const SizedBox(width: 14),
+            itemBuilder: (context, idx) {
+              final item = artistItems[idx];
+              return SizedBox(
+                width: 78,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(42),
+                  onTap: item.onTap,
+                  child: Column(
+                    children: [
+                      ClipOval(
+                        child: ArtworkImage(
+                          artworkPath: item.artworkPath,
+                          size: 74,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
   }
 
-  void _openSongDetails(BuildContext context, Song song) {
-    context.push('${AppRoutes.songDetails}?songId=${song.id}');
+  Widget _buildCollectionsSection({
+    required AppStrings strings,
+    required int localSongsCount,
+    required int downloadedCount,
+    required List<YtmPlaylistInfo> ytmPlaylists,
+    required List<PlaylistData> localPlaylists,
+    required int favoritesCount,
+    required String queryLower,
+    required bool includeDeviceCards,
+  }) {
+    final cards = <_LibrarySquareCardData>[];
+
+    if (includeDeviceCards) {
+      if (queryLower.isEmpty ||
+          strings.localFiles.toLowerCase().contains(queryLower)) {
+        cards.add(
+          _LibrarySquareCardData(
+            title: strings.localFiles,
+            subtitle: '$localSongsCount ${strings.filterSongs.toLowerCase()}',
+            cardColor: const Color(0xFF1F306E),
+            icon: Icons.folder_outlined,
+            iconColor: const Color(0xFF2CE06D),
+            onTap: _openLocalFilesPage,
+          ),
+        );
+      }
+
+      if (queryLower.isEmpty ||
+          strings.downloadedSongs.toLowerCase().contains(queryLower)) {
+        cards.add(
+          _LibrarySquareCardData(
+            title: strings.downloadedSongs,
+            subtitle: '$downloadedCount ${strings.filterSongs.toLowerCase()}',
+            cardColor: const Color(0xFF1F306E),
+            icon: Icons.arrow_circle_down_outlined,
+            iconColor: const Color(0xFF3DA5F4),
+            onTap: _openDownloadedSongsPage,
+          ),
+        );
+      }
+    }
+
+    for (final pl in ytmPlaylists) {
+      if (queryLower.isNotEmpty &&
+          !pl.title.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      cards.add(
+        _LibrarySquareCardData(
+          title: pl.title,
+          subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : 'YouTube Music',
+          artworkPath: pl.thumbnailUrl,
+          onTap: () => _openYtmPlaylistSheet(pl),
+        ),
+      );
+    }
+
+    for (final pl in localPlaylists) {
+      if (queryLower.isNotEmpty &&
+          !pl.name.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      cards.add(
+        _LibrarySquareCardData(
+          title: pl.name,
+          subtitle: pl.description.isNotEmpty ? pl.description : 'Playlist',
+          cardColor: const Color(0xFF232533),
+          icon: Icons.queue_music_rounded,
+          iconColor: Theme.of(context).colorScheme.primary,
+          onTap: () =>
+              context.push('${AppRoutes.playlistDetail}?playlistId=${pl.id}'),
+        ),
+      );
+    }
+
+    if (favoritesCount > 0 &&
+        (queryLower.isEmpty ||
+            strings.favorites.toLowerCase().contains(queryLower))) {
+      cards.add(
+        _LibrarySquareCardData(
+          title: strings.favorites,
+          subtitle: '$favoritesCount ${strings.filterSongs.toLowerCase()}',
+          cardColor: const Color(0xFF3A1D2E),
+          icon: Icons.favorite_rounded,
+          iconColor: const Color(0xFFFF6B8B),
+          onTap: () => context.push(AppRoutes.favorites),
+        ),
+      );
+    }
+
+    if (cards.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 32),
+        child: EmptyStateView.playlists(onAction: _showCreatePlaylistDialog),
+      );
+    }
+
+    if (!_isGridView) {
+      return Column(
+        children: cards.map((c) {
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(vertical: 4),
+            leading: c.artworkPath != null
+                ? ArtworkImage(
+                    artworkPath: c.artworkPath,
+                    size: 54,
+                    borderRadius: BorderRadius.circular(14),
+                  )
+                : Container(
+                    width: 54,
+                    height: 54,
+                    decoration: BoxDecoration(
+                      color: c.cardColor,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(c.icon, color: c.iconColor, size: 28),
+                  ),
+            title: Text(
+              c.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: c.subtitle != null ? Text(c.subtitle!) : null,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: c.onTap,
+          );
+        }).toList(),
+      );
+    }
+
+    return Column(
+      children: [
+        for (var i = 0; i < cards.length; i += 2) ...[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _LibraryBigSquareCard(data: cards[i])),
+              const SizedBox(width: 14),
+              Expanded(
+                child: i + 1 < cards.length
+                    ? _LibraryBigSquareCard(data: cards[i + 1])
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+          if (i + 2 < cards.length) const SizedBox(height: 18),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildArtistsFilterView({
+    required List<ArtistInfo> localArtists,
+    required List<Song> ytmSongs,
+    required String queryLower,
+  }) {
+    final items = <_ArtistCircleItem>[];
+    final seen = <String>{};
+
+    for (final a in localArtists) {
+      if (queryLower.isNotEmpty && !a.name.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      if (seen.add(a.name.toLowerCase())) {
+        items.add(
+          _ArtistCircleItem(
+            name: a.name,
+            artworkPath: a.artworkPath,
+            subtitle: '${a.songCount} songs',
+            onTap: () => context.push(
+              '${AppRoutes.artist}?artistName=${Uri.encodeComponent(a.name)}',
+            ),
+          ),
+        );
+      }
+    }
+
+    final ytmByArtist = <String, List<Song>>{};
+    for (final s in ytmSongs) {
+      final raw = s.artist.split(',').first.trim();
+      if (raw.isEmpty || raw.toLowerCase() == 'unknown artist') continue;
+      ytmByArtist.putIfAbsent(raw, () => []).add(s);
+    }
+    for (final e in ytmByArtist.entries) {
+      if (queryLower.isNotEmpty &&
+          !e.key.toLowerCase().contains(queryLower)) {
+        continue;
+      }
+      if (seen.add(e.key.toLowerCase())) {
+        items.add(
+          _ArtistCircleItem(
+            name: e.key,
+            artworkPath: e.value.first.artworkPath,
+            subtitle: 'YouTube Music • ${e.value.length} tracks',
+            onTap: () => _openYtmArtistSheet(e.key, e.value),
+          ),
+        );
+      }
+    }
+
+    if (items.isEmpty) {
+      return EmptyStateView(
+        icon: Icons.person_outline_rounded,
+        title: 'No Artists Found',
+        message: 'Scan your device or sign in to YouTube Music to see artists.',
+        actionLabel: 'Scan Device',
+        onAction: _scanDevice,
+      );
+    }
+
+    return Column(
+      children: items.map((a) {
+        return ListTile(
+          contentPadding: const EdgeInsets.symmetric(vertical: 4),
+          leading: ClipOval(
+            child: ArtworkImage(artworkPath: a.artworkPath, size: 52),
+          ),
+          title: Text(a.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: a.subtitle != null ? Text(a.subtitle!) : null,
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: a.onTap,
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildAlbumsFilterView(List<AlbumInfo> albums, String queryLower) {
+    final filtered = queryLower.isEmpty
+        ? albums
+        : albums
+            .where((a) =>
+                a.name.toLowerCase().contains(queryLower) ||
+                a.artist.toLowerCase().contains(queryLower))
+            .toList();
+
+    if (filtered.isEmpty) {
+      return EmptyStateView(
+        icon: Icons.album_outlined,
+        title: 'No Albums Found',
+        message: 'Scan your device storage to group local tracks into albums.',
+        actionLabel: 'Scan Device',
+        onAction: _scanDevice,
+      );
+    }
+
+    if (!_isGridView) {
+      return Column(
+        children: filtered.map((album) {
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(vertical: 4),
+            leading: ArtworkImage(
+              artworkPath: album.artworkPath,
+              size: 52,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            title: Text(album.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text('${album.artist} • ${album.songCount} songs'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push(
+              '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    return Column(
+      children: [
+        for (var i = 0; i < filtered.length; i += 2) ...[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _LibraryBigSquareCard(
+                  data: _LibrarySquareCardData(
+                    title: filtered[i].name,
+                    subtitle: filtered[i].artist,
+                    artworkPath: filtered[i].artworkPath,
+                    onTap: () => context.push(
+                      '${AppRoutes.album}?albumName=${Uri.encodeComponent(filtered[i].name)}',
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: i + 1 < filtered.length
+                    ? _LibraryBigSquareCard(
+                        data: _LibrarySquareCardData(
+                          title: filtered[i + 1].name,
+                          subtitle: filtered[i + 1].artist,
+                          artworkPath: filtered[i + 1].artworkPath,
+                          onTap: () => context.push(
+                            '${AppRoutes.album}?albumName=${Uri.encodeComponent(filtered[i + 1].name)}',
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+          if (i + 2 < filtered.length) const SizedBox(height: 18),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSongsFilterView(
+    List<Song> songs,
+    String queryLower,
+    bool isLoading,
+  ) {
+    if (isLoading) return const SongListSkeleton(itemCount: 6);
+
+    var list = queryLower.isEmpty
+        ? List<Song>.from(songs)
+        : songs
+            .where((s) =>
+                s.title.toLowerCase().contains(queryLower) ||
+                s.artist.toLowerCase().contains(queryLower))
+            .toList();
+
+    switch (_sortMode) {
+      case _LibrarySort.titleAZ:
+        list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      case _LibrarySort.mostPlayed:
+        list.sort((a, b) => b.playCount.compareTo(a.playCount));
+      case _LibrarySort.recentlyAdded:
+        list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
+    }
+
+    if (list.isEmpty) {
+      return EmptyStateView.library(onAction: _scanDevice);
+    }
+
+    return Column(
+      children: [
+        for (var i = 0; i < list.length; i++)
+          SongListTile(
+            song: list[i],
+            showFavoriteButton: true,
+            onTap: () => _playSong(list, i),
+            onFavoriteToggle: () async {
+              await ref.read(favoritesRepositoryProvider).toggleFavorite(list[i].id);
+              ref.invalidate(librarySongsProvider);
+              ref.invalidate(favoriteSongsProvider);
+            },
+          ),
+      ],
+    );
   }
 }
 
-class _SongGridTile extends StatelessWidget {
-  const _SongGridTile({
-    required this.song,
+class _CircleIconButton extends StatelessWidget {
+  const _CircleIconButton({
+    required this.icon,
+    required this.tooltip,
     required this.onTap,
-    required this.onFavorite,
-    required this.onAddToQueue,
-    required this.onDetails,
-    required this.onDelete,
   });
 
-  final Song song;
+  final IconData icon;
+  final String tooltip;
   final VoidCallback onTap;
-  final VoidCallback onFavorite;
-  final VoidCallback onAddToQueue;
-  final VoidCallback onDetails;
-  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: isDark
+                ? const Color(0xFF1A1A22)
+                : theme.colorScheme.surfaceContainerHigh,
+          ),
+          alignment: Alignment.center,
+          child: Icon(icon, size: 19, color: theme.colorScheme.onSurface),
+        ),
+      ),
+    );
+  }
+}
+
+class _ArtistCircleItem {
+  const _ArtistCircleItem({
+    required this.name,
+    required this.artworkPath,
+    required this.onTap,
+    this.subtitle,
+  });
+
+  final String name;
+  final String? artworkPath;
+  final String? subtitle;
+  final VoidCallback onTap;
+}
+
+class _LibrarySquareCardData {
+  const _LibrarySquareCardData({
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+    this.artworkPath,
+    this.cardColor = const Color(0xFF1F306E),
+    this.icon = Icons.music_note_rounded,
+    this.iconColor = Colors.white,
+  });
+
+  final String title;
+  final String? subtitle;
+  final String? artworkPath;
+  final Color cardColor;
+  final IconData icon;
+  final Color iconColor;
+  final VoidCallback onTap;
+}
+
+class _LibraryBigSquareCard extends StatelessWidget {
+  const _LibraryBigSquareCard({required this.data});
+
+  final _LibrarySquareCardData data;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ArtworkImage(
-                artworkPath: song.artworkPath,
-                width: double.infinity,
-                height: double.infinity,
-                borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(24),
+      onTap: () {
+        HapticFeedback.lightImpact();
+        data.onTap();
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 1.0,
+            child: data.artworkPath != null
+                ? ArtworkImage(
+                    artworkPath: data.artworkPath,
+                    width: double.infinity,
+                    height: double.infinity,
+                    borderRadius: BorderRadius.circular(24),
+                  )
+                : Container(
+                    decoration: BoxDecoration(
+                      color: data.cardColor,
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      data.icon,
+                      size: 56,
+                      color: data.iconColor,
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            data.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontSize: 15,
+            ),
+          ),
+          if (data.subtitle != null) ...[
+            const SizedBox(height: 1),
+            Text(
+              data.subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              song.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LibraryYtmPlaylistSheet extends ConsumerWidget {
+  const _LibraryYtmPlaylistSheet({
+    required this.playlist,
+    required this.onPlayQueue,
+  });
+
+  final YtmPlaylistInfo playlist;
+  final void Function(List<Song> songs, int index, {bool shuffle}) onPlayQueue;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tracksAsync = ref.watch(ytmPlaylistTracksProvider(playlist.browseId));
+    final strings = ref.watch(appStringsProvider);
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      maxChildSize: 0.94,
+      builder: (ctx, scrollCtrl) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Row(
+              children: [
+                ArtworkImage(
+                  artworkPath: playlist.thumbnailUrl,
+                  size: 54,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        playlist.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                      ),
+                      Text(
+                        playlist.subtitle.isNotEmpty
+                            ? playlist.subtitle
+                            : 'YouTube Music',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (tracksAsync.asData?.value.isNotEmpty == true) ...[
+                  IconButton(
+                    icon: const Icon(Icons.shuffle_rounded),
+                    tooltip: strings.shuffleAll,
+                    onPressed: () =>
+                        onPlayQueue(tracksAsync.asData!.value, 0, shuffle: true),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => onPlayQueue(tracksAsync.asData!.value, 0),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(strings.playAll),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 2),
-            Text(
-              '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall,
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: tracksAsync.when(
+              loading: () => const SongListSkeleton(itemCount: 6),
+              error: (e, _) => ErrorStateView(
+                title: 'Playlist Error',
+                message: e.toString(),
+                onRetry: () => ref
+                    .invalidate(ytmPlaylistTracksProvider(playlist.browseId)),
+              ),
+              data: (songs) => ListView.builder(
+                controller: scrollCtrl,
+                itemCount: songs.length,
+                itemBuilder: (_, idx) {
+                  final s = songs[idx];
+                  return ListTile(
+                    leading: ArtworkImage(
+                      artworkPath: s.artworkPath,
+                      size: 46,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                      '${s.artist} • ${AppUtils.formatDuration(s.duration)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => onPlayQueue(songs, idx),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubSongListPage extends ConsumerWidget {
+  const _SubSongListPage({
+    required this.title,
+    required this.downloadedOnly,
+    required this.onScan,
+    required this.onImport,
+  });
+
+  final String title;
+  final bool downloadedOnly;
+  final Future<void> Function() onScan;
+  final Future<void> Function() onImport;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final songsAsync = ref.watch(librarySongsProvider);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: Row(
+                children: [
+                  InkWell(
+                    onTap: () => Navigator.of(context).pop(),
+                    borderRadius: BorderRadius.circular(24),
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isDark
+                            ? const Color(0xFF1A1A22)
+                            : theme.colorScheme.surfaceContainerHighest,
+                      ),
+                      child: const Icon(Icons.arrow_back_rounded, size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (!downloadedOnly) ...[
+                    _CircleIconButton(
+                      icon: Icons.library_add_rounded,
+                      tooltip: 'Import Files',
+                      onTap: onImport,
+                    ),
+                    const SizedBox(width: 8),
+                    _CircleIconButton(
+                      icon: Icons.sync_rounded,
+                      tooltip: 'Scan Device',
+                      onTap: onScan,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Expanded(
+              child: songsAsync.when(
+                loading: () => const SongListSkeleton(itemCount: 6),
+                error: (e, _) => ErrorStateView(
+                  title: 'Unable to Load Songs',
+                  message: e.toString(),
+                  onRetry: () => ref.invalidate(librarySongsProvider),
+                ),
+                data: (songs) {
+                  final list = downloadedOnly
+                      ? songs
+                          .where((s) =>
+                              s.id.startsWith('local_ytm_') ||
+                              s.filePath.contains('/downloads/') ||
+                              s.filePath.contains(r'\downloads\'))
+                          .toList()
+                      : songs
+                          .where((s) =>
+                              !s.id.startsWith('local_ytm_') &&
+                              !s.filePath.startsWith('ytm://'))
+                          .toList();
+
+                  if (list.isEmpty) {
+                    return EmptyStateView.library(
+                      onAction: downloadedOnly ? null : onScan,
+                    );
+                  }
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 32),
+                    itemCount: list.length,
+                    itemBuilder: (_, index) {
+                      final song = list[index];
+                      return SongListTile(
+                        song: song,
+                        showFavoriteButton: true,
+                        onTap: () {
+                          ref
+                              .read(audioPlayerServiceProvider)
+                              .playQueue(list, startIndex: index);
+                          context.push(AppRoutes.player);
+                        },
+                        onFavoriteToggle: () async {
+                          await ref
+                              .read(favoritesRepositoryProvider)
+                              .toggleFavorite(song.id);
+                          ref.invalidate(librarySongsProvider);
+                          ref.invalidate(favoriteSongsProvider);
+                        },
+                      );
+                    },
+                  );
+                },
+              ),
             ),
           ],
         ),

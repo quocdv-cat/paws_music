@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_utils.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/player_provider.dart';
@@ -46,7 +49,9 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: descriptionController,
-                  decoration: const InputDecoration(labelText: 'Description (Optional)'),
+                  decoration: const InputDecoration(
+                    labelText: 'Description (Optional)',
+                  ),
                 ),
               ],
             ),
@@ -160,92 +165,225 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   @override
   Widget build(BuildContext context) {
     final playlistsAsync = ref.watch(playlistsProvider);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Playlists'),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _showCreatePlaylistDialog,
-        child: const Icon(Icons.add),
-      ),
-      body: Column(
-        children: [
-          _SmartPlaylistsSection(),
-          Expanded(
-            child: playlistsAsync.when(
-              data: (playlists) {
-                if (playlists.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24.0),
-                      child: EmptyStateView.playlists(
-                        onAction: _showCreatePlaylistDialog,
+      body: SafeArea(
+        bottom: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 185),
+          children: [
+            Row(
+              children: [
+                if (Navigator.of(context).canPop()) ...[
+                  InkWell(
+                    onTap: () => Navigator.of(context).pop(),
+                    borderRadius: BorderRadius.circular(24),
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isDark
+                            ? const Color(0xFF1A1A22)
+                            : theme.colorScheme.surfaceContainerHighest,
                       ),
+                      child: const Icon(Icons.arrow_back_rounded, size: 20),
                     ),
-                  );
-                }
-                return ListView.builder(
-                  itemCount: playlists.length,
-                  itemBuilder: (context, index) {
-                    final playlist = playlists[index];
-                    return Consumer(
-                      builder: (context, ref, child) {
-                        final songCountAsync = ref.watch(playlistSongCountProvider(playlist.id));
-                        final countText = songCountAsync.when(
-                          data: (count) => '$count songs',
-                          loading: () => 'Loading...',
-                          error: (_, _) => '...',
-                        );
-
-                        return ListTile(
-                          leading: const CircleAvatar(
-                            child: Icon(Icons.queue_music),
-                          ),
-                          title: Text(playlist.name),
-                          subtitle: Text(playlist.description.isNotEmpty
-                              ? '${playlist.description}\n$countText'
-                              : countText),
-                          isThreeLine: playlist.description.isNotEmpty,
-                          onTap: () {
-                            context.push('/playlist-detail?playlistId=${playlist.id}');
-                          },
-                          onLongPress: () {
-                            _showRenameDialog(playlist);
-                          },
-                          trailing: PopupMenuButton<String>(
-                            onSelected: (value) {
-                              if (value == 'rename') {
-                                _showRenameDialog(playlist);
-                              } else if (value == 'delete') {
-                                _showDeleteDialog(playlist);
-                              }
-                            },
-                            itemBuilder: (context) => [
-                              const PopupMenuItem(
-                                value: 'rename',
-                                child: Text('Rename'),
-                              ),
-                              const PopupMenuItem(
-                                value: 'delete',
-                                child: Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    );
+                  ),
+                  const SizedBox(width: 14),
+                ],
+                Expanded(
+                  child: Text(
+                    'Playlists',
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    _showCreatePlaylistDialog();
                   },
-                );
-              },
-              loading: () => const SongListSkeleton(itemCount: 6),
-              error: (error, stack) => ErrorStateView(
+                  borderRadius: BorderRadius.circular(22),
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isDark
+                          ? const Color(0xFF1A1A22)
+                          : theme.colorScheme.surfaceContainerHighest,
+                    ),
+                    child: const Icon(Icons.add_rounded, size: 22),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _SmartPlaylistsSection(),
+            playlistsAsync.when(
+              loading: () => const SongListSkeleton(itemCount: 4),
+              error: (error, _) => ErrorStateView(
                 title: 'Playlists Error',
                 message: error.toString(),
                 onRetry: () => ref.invalidate(playlistsProvider),
               ),
+              data: (playlists) {
+                if (playlists.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: EmptyStateView.playlists(
+                      onAction: _showCreatePlaylistDialog,
+                    ),
+                  );
+                }
+                return Column(
+                  children: [
+                    for (var i = 0; i < playlists.length; i += 2) ...[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _PlaylistSquareCard(
+                              playlist: playlists[i],
+                              onTap: () => context.push(
+                                '${AppRoutes.playlistDetail}?playlistId=${playlists[i].id}',
+                              ),
+                              onRename: () => _showRenameDialog(playlists[i]),
+                              onDelete: () => _showDeleteDialog(playlists[i]),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: i + 1 < playlists.length
+                                ? _PlaylistSquareCard(
+                                    playlist: playlists[i + 1],
+                                    onTap: () => context.push(
+                                      '${AppRoutes.playlistDetail}?playlistId=${playlists[i + 1].id}',
+                                    ),
+                                    onRename: () =>
+                                        _showRenameDialog(playlists[i + 1]),
+                                    onDelete: () =>
+                                        _showDeleteDialog(playlists[i + 1]),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ),
+                      if (i + 2 < playlists.length) const SizedBox(height: 18),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaylistSquareCard extends ConsumerWidget {
+  const _PlaylistSquareCard({
+    required this.playlist,
+    required this.onTap,
+    required this.onRename,
+    required this.onDelete,
+  });
+
+  final dynamic playlist;
+  final VoidCallback onTap;
+  final VoidCallback onRename;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final songCountAsync = ref.watch(playlistSongCountProvider(playlist.id));
+    final countText = songCountAsync.when(
+      data: (c) => '$c tracks',
+      loading: () => '...',
+      error: (_, _) => '',
+    );
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(24),
+      onTap: onTap,
+      onLongPress: () {
+        showModalBottomSheet<void>(
+          context: context,
+          builder: (ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.edit_rounded),
+                  title: const Text('Rename'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onRename();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.delete_outline, color: theme.colorScheme.error),
+                  title: Text(
+                    'Delete',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onDelete();
+                  },
+                ),
+              ],
             ),
           ),
+        );
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 1.0,
+            child: Container(
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF1F306E)
+                    : theme.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(24),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.queue_music_rounded,
+                size: 56,
+                color: theme.colorScheme.primary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            playlist.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontSize: 15,
+            ),
+          ),
+          if (countText.isNotEmpty)
+            Text(
+              countText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
         ],
       ),
     );
@@ -267,29 +405,26 @@ class _SmartPlaylistsSection extends ConsumerWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Text(
-                'Smart Playlists',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
+            Text(
+              'Smart Playlists',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
               ),
             ),
+            const SizedBox(height: 10),
             SizedBox(
               height: 112,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
                 itemCount: smartPlaylists.length,
                 itemBuilder: (context, index) {
                   final sp = smartPlaylists[index];
                   return Container(
                     width: 170,
-                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    margin: const EdgeInsets.only(right: 10),
                     child: Card(
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(16),
                         onTap: () => _showSmartPlaylistSheet(context, ref, sp),
                         child: Padding(
                           padding: const EdgeInsets.all(12),
@@ -305,7 +440,9 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                                     sp.title,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                   Text(
                                     sp.subtitle,
@@ -322,7 +459,7 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                 },
               ),
             ),
-            const Divider(height: 16),
+            const SizedBox(height: 18),
           ],
         );
       },
@@ -385,7 +522,11 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                       size: 44,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    title: Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     subtitle: Text(
                       '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
                       maxLines: 1,

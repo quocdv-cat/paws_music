@@ -214,6 +214,21 @@ class YouTubeBackend {
     return songs;
   }
 
+  Future<List<Song>> getExploreFeed(
+    YouTubeAccountSession session, {
+    bool forceRefresh = false,
+  }) async {
+    final key = 'explore_feed_${session.visitorData}';
+    if (!forceRefresh) {
+      final cached = _songListCache[key];
+      if (cached != null && cached.isValid) return cached.value;
+    }
+
+    final songs = await _innerTubeService.getExploreSongs(session);
+    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    return songs;
+  }
+
   Future<List<Song>> getLikedSongs(
     YouTubeAccountSession session, {
     bool forceRefresh = false,
@@ -312,6 +327,7 @@ class YouTubeBackend {
       (key, _) =>
           key.startsWith('home_for_you_') ||
           key.startsWith('personalized_home_') ||
+          key.startsWith('explore_feed_') ||
           key == 'user_liked_songs' ||
           key.startsWith('playlist_tracks_'),
     );

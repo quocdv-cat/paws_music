@@ -94,13 +94,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 0,
-        title: Padding(
-          padding: const EdgeInsets.only(right: 16.0),
-          child: TextField(
-            controller: _searchController,
-            focusNode: _focusNode,
-            autofocus: query.isEmpty,
+        automaticallyImplyLeading: false,
+        titleSpacing: 16,
+        title: TextField(
+          controller: _searchController,
+          focusNode: _focusNode,
+          autofocus: false,
             decoration: InputDecoration(
               hintText: 'Search songs, artists, albums...',
               prefixIcon: const Icon(Icons.search_rounded),
@@ -120,7 +119,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
             onChanged: _onSearchChanged,
           ),
-        ),
       ),
       body: query.trim().isEmpty
           ? _buildDefaultView(context, recentSearchesAsync)
@@ -136,7 +134,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final theme = Theme.of(context);
 
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 16.0),
+      padding: const EdgeInsets.fromLTRB(0, 16, 0, 175),
       children: [
         // Recent Searches
         recentSearchesAsync.when(
@@ -382,7 +380,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               child: _selectedCategory == 'YouTube'
                   ? _buildYouTubeSearchResults(query)
                   : ListView(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      padding: const EdgeInsets.fromLTRB(0, 8, 0, 175),
                       children: _buildCategorySections(context, result),
                     ),
             ),
@@ -537,6 +535,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           );
         }
         return ListView.builder(
+          padding: const EdgeInsets.only(bottom: 175),
           itemCount: songs.length,
           itemBuilder: (context, index) {
             final song = songs[index];
@@ -553,8 +552,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
               onTap: () async {
-                await playerSvc.setQueue(songs, startIndex: index);
-                await playerSvc.play();
+                await playerSvc.playQueue(songs, startIndex: index);
                 if (context.mounted) {
                   context.push(AppRoutes.player);
                 }

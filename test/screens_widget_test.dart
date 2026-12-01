@@ -23,6 +23,7 @@ import 'package:paws_music/screens/playlists/playlists_screen.dart';
 import 'package:paws_music/screens/search/search_screen.dart';
 import 'package:paws_music/screens/settings/settings_screen.dart';
 import 'package:paws_music/widgets/animated_play_pause_button.dart';
+import 'package:paws_music/widgets/artwork_image.dart';
 import 'package:paws_music/widgets/mini_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -124,14 +125,18 @@ void main() {
   });
 
   group('Widget Tests - Library Screen', () {
-    testWidgets('Renders LibraryScreen with filter chips', (tester) async {
+    testWidgets('Renders LibraryScreen with filter chips and collection cards', (tester) async {
       await tester.pumpWidget(createTestWidget(const LibraryScreen()));
       await tester.pumpAndSettle();
 
-      expect(find.text('All Songs'), findsOneWidget);
-      expect(find.text('Albums'), findsOneWidget);
+      expect(find.text('LIBRARY'), findsOneWidget);
+      expect(find.text('All'), findsOneWidget);
+      expect(find.text('Playlists'), findsOneWidget);
       expect(find.text('Artists'), findsOneWidget);
-      expect(find.text('Genres'), findsOneWidget);
+      expect(find.text('Albums'), findsOneWidget);
+      expect(find.text('Songs'), findsOneWidget);
+      expect(find.text('Local files'), findsOneWidget);
+      expect(find.text('Downloaded songs'), findsOneWidget);
 
       // Tap Albums filter
       await tester.tap(find.text('Albums'));
@@ -206,14 +211,49 @@ void main() {
   });
 
   group('Widget Tests - Settings Screen', () {
-    testWidgets('Renders SettingsScreen with key configuration sections', (tester) async {
+    testWidgets('Renders SettingsScreen with Bento Grid configuration cards', (tester) async {
       await tester.pumpWidget(createTestWidget(const SettingsScreen()));
       await tester.pumpAndSettle();
 
       expect(find.text('Settings'), findsOneWidget);
-      expect(find.text('Theme Mode'), findsOneWidget);
       expect(find.text('Playback'), findsOneWidget);
+      expect(find.text('Equalizer'), findsOneWidget);
+      expect(find.text('Glass'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('App Update'), 200);
+      expect(find.text('App Update'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('Playback'), -200);
+      await tester.tap(find.text('Playback'));
+      await tester.pumpAndSettle();
       expect(find.text('Resume Playback'), findsOneWidget);
+    });
+  });
+
+  group('Widget Tests - ArtworkImage', () {
+    testWidgets('Handles infinite width and height without crashing', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 180,
+                height: 180,
+                child: ArtworkImage(
+                  artworkPath: 'https://example.com/cover.jpg',
+                  width: double.infinity,
+                  height: double.infinity,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
     });
   });
 }

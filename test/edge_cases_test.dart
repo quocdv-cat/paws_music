@@ -125,6 +125,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
+      await tester.tap(find.text('Songs'));
+      await tester.pumpAndSettle();
       expect(find.byType(EmptyStateView), findsOneWidget);
 
       // Player actions with empty queue

@@ -1,5 +1,8 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -25,56 +28,440 @@ import '../../widgets/update_dialog.dart';
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
+  static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
-    final language = ref.watch(appLanguageProvider).value ?? AppLanguage.en;
     final strings = ref.watch(appStringsProvider);
-    final appearance = ref.watch(appearanceSettingsProvider).value ?? const AppearanceSettings();
-    final playbackSettings = ref.watch(playbackSettingsProvider).value ?? const PlaybackSettings();
-    final advancedPlayback = ref.watch(advancedPlaybackSettingsProvider);
-    final sleepTimerRemaining = ref.watch(sleepTimerRemainingProvider).value;
-    final storageStatsAsync = ref.watch(storageStatsProvider);
-    final permissionsStatusAsync = ref.watch(permissionsStatusProvider);
     final updateState = ref.watch(updateStateProvider);
-    final manifestUrlAsync = ref.watch(updateManifestUrlProvider);
     final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+    final playlistsCount = _isTestEnv
+        ? 0
+        : (ref.watch(ytmUserPlaylistsProvider).asData?.value.length ?? 0);
+
+    final isSignedIn = ytmAccount != null && ytmAccount.isValid;
+    final initials = _initialsFromName(ytmAccount?.accountName);
+    final versionLabel = updateState.currentVersion?.versionName ?? '1.5.0';
+
+    final updateCardSubtitle = switch (updateState.status) {
+      UpdateStatus.idle => strings.checkForUpdates,
+      _ => _formatUpdateStatusSubtitle(updateState, strings),
+    };
+
+    final bentoItems = <_BentoItem>[
+      _BentoItem(
+        icon: Icons.graphic_eq_rounded,
+        title: strings.playbackSection,
+        subtitle: strings.settingsPlaybackSub,
+        onTap: () => _openPlaybackPage(context),
+      ),
+      _BentoItem(
+        icon: Icons.equalizer_rounded,
+        title: strings.settingsEqualizerTitle,
+        subtitle: strings.settingsEqualizerSub,
+        onTap: () => context.push(AppRoutes.equalizer),
+      ),
+      _BentoItem(
+        icon: Icons.water_drop_outlined,
+        title: strings.settingsGlassTitle,
+        subtitle: strings.settingsGlassSub,
+        onTap: () => _openGlassPage(context),
+      ),
+      _BentoItem(
+        icon: Icons.download_rounded,
+        title: strings.settingsStorageTitle,
+        subtitle: strings.settingsStorageSub,
+        onTap: () => _openStoragePage(context),
+      ),
+      _BentoItem(
+        icon: Icons.tune_rounded,
+        title: strings.settingsAppTitle,
+        subtitle: strings.settingsAppSub,
+        onTap: () => _openAppPage(context),
+      ),
+      _BentoItem(
+        icon: Icons.info_outline_rounded,
+        title: strings.settingsAboutTitle,
+        subtitle: strings.settingsAboutSub,
+        onTap: () => _openAboutPage(context),
+      ),
+      _BentoItem(
+        icon: updateState.status == UpdateStatus.updateAvailable
+            ? Icons.new_releases_rounded
+            : Icons.system_update_rounded,
+        title: strings.appUpdateSection,
+        subtitle: updateCardSubtitle,
+        highlightBadge: updateState.status == UpdateStatus.updateAvailable,
+        onTap: () => _handleManualUpdateCheck(context, ref),
+        onLongPress: () => _showManifestUrlDialog(
+          context,
+          ref,
+          ref.read(updateManifestUrlProvider).asData?.value ??
+              AppUpdateService.defaultManifestUrl,
+        ),
+      ),
+    ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(strings.settingsTitle),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+          children: [
+            _SettingsHeader(
+              title: strings.settingsTitle,
+              onBack: () {
+                if (Navigator.of(context).canPop()) {
+                  context.pop();
+                } else {
+                  context.go(AppRoutes.home);
+                }
+              },
+            ),
+            const SizedBox(height: 18),
+            _AccountBentoCard(
+              title: isSignedIn
+                  ? (ytmAccount.accountName ?? 'YouTube Music')
+                  : strings.ytmSignIn,
+              subtitle: isSignedIn
+                  ? (playlistsCount > 0
+                      ? '$playlistsCount ${strings.playlistsCountWord}'
+                      : (ytmAccount.accountHandle ?? strings.ytmSignedInAs))
+                  : strings.ytmSignInSubtitle,
+              avatarUrl: isSignedIn ? ytmAccount.avatarUrl : null,
+              initials: initials,
+              onTap: () => _openAccountPage(context),
+            ),
+            const SizedBox(height: 14),
+            for (var i = 0; i < bentoItems.length; i += 2) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 148,
+                      child: _BentoCard(item: bentoItems[i]),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: i + 1 < bentoItems.length
+                        ? SizedBox(
+                            height: 148,
+                            child: _BentoCard(item: bentoItems[i + 1]),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+              if (i + 2 < bentoItems.length) const SizedBox(height: 12),
+            ],
+            const SizedBox(height: 28),
+            Text(
+              '${strings.appTitle} $versionLabel',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          // 1. APPEARANCE SECTION
-          _buildSectionHeader(context, strings.appearanceSection, Icons.palette_outlined),
+    );
+  }
+
+  static String _initialsFromName(String? name) {
+    if (name == null || name.trim().isEmpty) return '';
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.length == 1) {
+      return parts.first.substring(0, 1).toUpperCase();
+    }
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  void _pushSubPage(
+    BuildContext context, {
+    required String title,
+    required List<Widget> Function(BuildContext, WidgetRef, AppStrings) builder,
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _SettingsSubPage(title: title, builder: builder),
+      ),
+    );
+  }
+
+  void _openAccountPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'YouTube Music',
+      builder: (ctx, ref, strings) {
+        final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+        final theme = Theme.of(ctx);
+        if (ytmAccount != null && ytmAccount.isValid) {
+          return [
+            Card(
+              child: ListTile(
+                contentPadding: const EdgeInsets.all(14),
+                leading: _AccountCircleAvatar(
+                  avatarUrl: ytmAccount.avatarUrl,
+                  initials: _initialsFromName(ytmAccount.accountName),
+                  size: 52,
+                ),
+                title: Text(
+                  ytmAccount.accountName ?? 'YouTube Music',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(ytmAccount.accountHandle ?? strings.ytmSignedInAs),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              leading: const Icon(Icons.library_music_outlined),
+              title: Text(strings.tabYtmLibrary),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.pop(ctx);
+                context.go(AppRoutes.explore);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text('Refresh Profile'),
+              onTap: () => ref.read(ytmAccountProvider.notifier).refreshProfile(),
+            ),
+            ListTile(
+              leading: Icon(Icons.logout_rounded, color: theme.colorScheme.error),
+              title: Text(
+                strings.ytmSignOut,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+              onTap: () async {
+                await ref.read(ytmAccountProvider.notifier).signOut();
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Signed out of YouTube Music')),
+                  );
+                }
+              },
+            ),
+          ];
+        }
+
+        return [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.ytmSignIn,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    strings.ytmSignInSubtitle,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        try {
+                          final session = await ref
+                              .read(ytmAccountProvider.notifier)
+                              .signInWithWebView();
+                          if (session != null && ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Signed in as ${session.accountName ?? "YouTube Music"}',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('$e')),
+                            );
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.login_rounded),
+                      label: Text(strings.ytmSignIn),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+
+  void _openPlaybackPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'Playback',
+      builder: (ctx, ref, strings) {
+        final playbackSettings =
+            ref.watch(playbackSettingsProvider).value ?? const PlaybackSettings();
+        final advancedPlayback = ref.watch(advancedPlaybackSettingsProvider);
+        final sleepTimerRemaining = ref.watch(sleepTimerRemainingProvider).value;
+
+        return [
+          SwitchListTile(
+            title: Text(strings.resumePlayback),
+            subtitle: const Text('Remember and continue from last played position'),
+            value: playbackSettings.resumePlayback,
+            onChanged: (_) =>
+                ref.read(playbackSettingsProvider.notifier).toggleResumePlayback(),
+          ),
+          SwitchListTile(
+            title: const Text('Auto Play'),
+            subtitle: const Text('Start playback automatically when tracks are selected'),
+            value: playbackSettings.autoPlay,
+            onChanged: (_) =>
+                ref.read(playbackSettingsProvider.notifier).toggleAutoPlay(),
+          ),
+          SwitchListTile(
+            title: const Text('Remember Queue'),
+            subtitle: const Text('Keep playback queue saved across app restarts'),
+            value: playbackSettings.rememberQueue,
+            onChanged: (_) =>
+                ref.read(playbackSettingsProvider.notifier).toggleRememberQueue(),
+          ),
+          SwitchListTile(
+            title: const Text('Default Shuffle'),
+            subtitle: const Text('Start queues in shuffle mode by default'),
+            value: playbackSettings.defaultShuffle,
+            onChanged: (_) =>
+                ref.read(playbackSettingsProvider.notifier).toggleDefaultShuffle(),
+          ),
+          ListTile(
+            title: const Text('Default Repeat Mode'),
+            subtitle: Text(_getRepeatModeName(playbackSettings.defaultRepeat)),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () =>
+                _showRepeatModeDialog(ctx, ref, playbackSettings.defaultRepeat),
+          ),
+          const Divider(),
+          SwitchListTile(
+            title: const Text('Gapless Playback'),
+            subtitle: const Text('Eliminate silent gaps between songs'),
+            value: advancedPlayback.gaplessPlayback,
+            onChanged: (_) => ref
+                .read(advancedPlaybackSettingsProvider.notifier)
+                .toggleGaplessPlayback(),
+          ),
+          SwitchListTile(
+            title: const Text('Volume Normalization (ReplayGain)'),
+            subtitle: const Text('Balance audio levels across different tracks'),
+            value: advancedPlayback.volumeNormalization,
+            onChanged: (_) => ref
+                .read(advancedPlaybackSettingsProvider.notifier)
+                .toggleVolumeNormalization(),
+          ),
+          ListTile(
+            title: const Text('Crossfade Duration'),
+            subtitle: Text(
+              advancedPlayback.crossfadeSeconds == 0
+                  ? 'Disabled'
+                  : '${advancedPlayback.crossfadeSeconds} seconds',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showCrossfadeDialog(
+              ctx,
+              ref,
+              advancedPlayback.crossfadeSeconds,
+            ),
+          ),
+          ListTile(
+            title: const Text('Default Playback Speed'),
+            subtitle: Text('${advancedPlayback.playbackSpeed}x'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showPlaybackSpeedDialog(
+              ctx,
+              ref,
+              advancedPlayback.playbackSpeed,
+            ),
+          ),
+          const Divider(),
+          ListTile(
+            title: Text(strings.sleepTimer),
+            subtitle: Text(
+              SleepTimerService.instance.isStopAfterCurrentSong
+                  ? 'Stop after current song'
+                  : sleepTimerRemaining != null
+                      ? 'Stopping in ${_formatDuration(sleepTimerRemaining)}'
+                      : 'Off',
+            ),
+            trailing: SleepTimerService.instance.isActive
+                ? TextButton(
+                    onPressed: () {
+                      SleepTimerService.instance.cancel();
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        const SnackBar(content: Text('Sleep timer canceled')),
+                      );
+                    },
+                    child: const Text('Cancel'),
+                  )
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showSleepTimerSheet(ctx, ref),
+          ),
+          SwitchListTile(
+            title: const Text('Media Notification'),
+            subtitle: const Text('Show playback controls in system notification area'),
+            value: playbackSettings.enableNotification,
+            onChanged: (_) => ref
+                .read(playbackSettingsProvider.notifier)
+                .toggleEnableNotification(),
+          ),
+        ];
+      },
+    );
+  }
+
+  void _openGlassPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'Glass & Appearance',
+      builder: (ctx, ref, strings) {
+        final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
+        final appearance = ref.watch(appearanceSettingsProvider).value ??
+            const AppearanceSettings();
+
+        return [
           ListTile(
             title: Text(strings.themeMode),
             subtitle: Text(_getThemeModeName(themeMode)),
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showThemeModeDialog(context, ref, themeMode),
-          ),
-          ListTile(
-            title: Text(strings.languageLabel),
-            subtitle: Text(language == AppLanguage.vi ? 'Tiếng Việt' : 'English'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showLanguageDialog(context, ref, language),
+            onTap: () => _showThemeModeDialog(ctx, ref, themeMode),
           ),
           SwitchListTile(
             title: Text(strings.pureBlackOled),
             subtitle: Text(strings.pureBlackOledDesc),
             value: appearance.usePureBlack,
-            onChanged: (_) => ref.read(appearanceSettingsProvider.notifier).togglePureBlack(),
+            onChanged: (_) =>
+                ref.read(appearanceSettingsProvider.notifier).togglePureBlack(),
           ),
           SwitchListTile(
             title: Text(strings.liquidGlassUi),
             subtitle: Text(strings.liquidGlassUiDesc),
             value: appearance.useGlassEffect,
-            onChanged: (_) => ref.read(appearanceSettingsProvider.notifier).toggleGlassEffect(),
+            onChanged: (_) =>
+                ref.read(appearanceSettingsProvider.notifier).toggleGlassEffect(),
           ),
           if (appearance.useGlassEffect) ...[
+            const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
@@ -90,7 +477,8 @@ class SettingsScreen extends ConsumerWidget {
               min: 0,
               max: 30,
               divisions: 15,
-              onChanged: (v) => ref.read(appearanceSettingsProvider.notifier).setGlassBlur(v),
+              onChanged: (v) =>
+                  ref.read(appearanceSettingsProvider.notifier).setGlassBlur(v),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -107,232 +495,26 @@ class SettingsScreen extends ConsumerWidget {
               min: 0.05,
               max: 0.50,
               divisions: 9,
-              onChanged: (v) => ref.read(appearanceSettingsProvider.notifier).setGlassOpacity(v),
+              onChanged: (v) =>
+                  ref.read(appearanceSettingsProvider.notifier).setGlassOpacity(v),
             ),
           ],
-          const Divider(),
+        ];
+      },
+    );
+  }
 
-          // 2. PLAYBACK SECTION
-          _buildSectionHeader(context, strings.playbackSection, Icons.play_circle_outline_rounded),
-          SwitchListTile(
-            title: Text(strings.resumePlayback),
-            subtitle: const Text('Remember and continue from last played position'),
-            value: playbackSettings.resumePlayback,
-            onChanged: (_) => ref.read(playbackSettingsProvider.notifier).toggleResumePlayback(),
-          ),
-          SwitchListTile(
-            title: const Text('Auto Play'),
-            subtitle: const Text('Start playback automatically when tracks are selected'),
-            value: playbackSettings.autoPlay,
-            onChanged: (_) => ref.read(playbackSettingsProvider.notifier).toggleAutoPlay(),
-          ),
-          SwitchListTile(
-            title: const Text('Remember Queue'),
-            subtitle: const Text('Keep playback queue saved across app restarts'),
-            value: playbackSettings.rememberQueue,
-            onChanged: (_) => ref.read(playbackSettingsProvider.notifier).toggleRememberQueue(),
-          ),
-          SwitchListTile(
-            title: const Text('Default Shuffle'),
-            subtitle: const Text('Start queues in shuffle mode by default'),
-            value: playbackSettings.defaultShuffle,
-            onChanged: (_) => ref.read(playbackSettingsProvider.notifier).toggleDefaultShuffle(),
-          ),
-          ListTile(
-            title: const Text('Default Repeat Mode'),
-            subtitle: Text(_getRepeatModeName(playbackSettings.defaultRepeat)),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showRepeatModeDialog(context, ref, playbackSettings.defaultRepeat),
-          ),
-          ListTile(
-            title: const Text('Equalizer & Audio Effects'),
-            subtitle: const Text('Presets, 5-band EQ, Bass Boost, Virtualizer'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => context.push(AppRoutes.equalizer),
-          ),
-          const Divider(),
+  void _openStoragePage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'Downloads & Storage',
+      builder: (ctx, ref, strings) {
+        final theme = Theme.of(ctx);
+        final storageStatsAsync = ref.watch(storageStatsProvider);
 
-          // YOUTUBE MUSIC ACCOUNT SECTION
-          _buildSectionHeader(context, strings.ytmAccountSection, Icons.play_circle_outline_rounded),
-          if (ytmAccount != null && ytmAccount.isValid)
-            ListTile(
-              leading: ytmAccount.avatarUrl != null && ytmAccount.avatarUrl!.isNotEmpty
-                  ? CircleAvatar(
-                      backgroundImage: NetworkImage(ytmAccount.avatarUrl!),
-                      onBackgroundImageError: (_, _) {},
-                    )
-                  : const CircleAvatar(child: Icon(Icons.person_rounded)),
-              title: Text(ytmAccount.accountName ?? 'YouTube Music'),
-              subtitle: Text(ytmAccount.accountHandle ?? strings.ytmSignedInAs),
-              trailing: TextButton(
-                onPressed: () async {
-                  await ref.read(ytmAccountProvider.notifier).signOut();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Signed out of YouTube Music')),
-                    );
-                  }
-                },
-                child: Text(strings.ytmSignOut),
-              ),
-              onTap: () => context.go(AppRoutes.explore),
-            )
-          else
-            ListTile(
-              leading: Icon(
-                Icons.play_circle_fill_rounded,
-                color: theme.colorScheme.primary,
-              ),
-              title: Text(strings.ytmSignIn),
-              subtitle: Text(strings.ytmSignInSubtitle),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () async {
-                try {
-                  final session = await ref
-                      .read(ytmAccountProvider.notifier)
-                      .signInWithWebView();
-                  if (session != null && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Signed in as ${session.accountName ?? "YouTube Music"}',
-                        ),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('$e')),
-                    );
-                  }
-                }
-              },
-            ),
-          const Divider(),
-
-          // 3. ADVANCED PLAYBACK (OPTIONAL)
-          _buildSectionHeader(context, 'Advanced Playback (Optional)', Icons.tune_rounded),
-          SwitchListTile(
-            title: const Text('Gapless Playback'),
-            subtitle: const Text('Eliminate silent gaps between songs'),
-            value: advancedPlayback.gaplessPlayback,
-            onChanged: (_) => ref.read(advancedPlaybackSettingsProvider.notifier).toggleGaplessPlayback(),
-          ),
-          SwitchListTile(
-            title: const Text('Volume Normalization (ReplayGain)'),
-            subtitle: const Text('Balance audio levels across different tracks'),
-            value: advancedPlayback.volumeNormalization,
-            onChanged: (_) => ref.read(advancedPlaybackSettingsProvider.notifier).toggleVolumeNormalization(),
-          ),
-          ListTile(
-            title: const Text('Crossfade Duration'),
-            subtitle: Text(advancedPlayback.crossfadeSeconds == 0 ? 'Disabled' : '${advancedPlayback.crossfadeSeconds} seconds'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showCrossfadeDialog(context, ref, advancedPlayback.crossfadeSeconds),
-          ),
-          ListTile(
-            title: const Text('Default Playback Speed'),
-            subtitle: Text('${advancedPlayback.playbackSpeed}x'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showPlaybackSpeedDialog(context, ref, advancedPlayback.playbackSpeed),
-          ),
-          const Divider(),
-
-          // 4. STATISTICS & HISTORY SECTION
-          _buildSectionHeader(context, 'Statistics & History', Icons.insights_rounded),
-          ListTile(
-            leading: const Icon(Icons.analytics_outlined),
-            title: const Text('Listening Statistics'),
-            subtitle: const Text('Total listening time, most played songs, artists & albums'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => context.push(AppRoutes.statistics),
-          ),
-          ListTile(
-            leading: const Icon(Icons.history_rounded),
-            title: const Text('Listening History'),
-            subtitle: const Text('View timeline by Today, This Week, Month or All Time'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => context.push(AppRoutes.history),
-          ),
-          const Divider(),
-
-          // 3. SLEEP TIMER SECTION
-          _buildSectionHeader(context, 'Sleep Timer', Icons.bedtime_outlined),
-          ListTile(
-            title: const Text('Sleep Timer'),
-            subtitle: Text(
-              SleepTimerService.instance.isStopAfterCurrentSong
-                  ? 'Stop after current song'
-                  : sleepTimerRemaining != null
-                      ? 'Stopping in ${_formatDuration(sleepTimerRemaining)}'
-                      : 'Off',
-            ),
-            trailing: SleepTimerService.instance.isActive
-                ? TextButton(
-                    onPressed: () {
-                      SleepTimerService.instance.cancel();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Sleep timer canceled')),
-                      );
-                    },
-                    child: const Text('Cancel'),
-                  )
-                : const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showSleepTimerSheet(context, ref),
-          ),
-          const Divider(),
-
-          // 4. LIBRARY MANAGEMENT SECTION
-          _buildSectionHeader(context, 'Library', Icons.library_music_outlined),
-          ListTile(
-            leading: const Icon(Icons.sync_rounded),
-            title: const Text('Scan / Rescan Music'),
-            subtitle: const Text('Discover new or modified audio files on device'),
-            onTap: () => _rescanMusic(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.folder_open_rounded),
-            title: const Text('Music Folders'),
-            subtitle: const Text('View device directories containing your audio tracks'),
-            onTap: () => _showMusicFoldersSheet(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.cleaning_services_rounded),
-            title: const Text('Remove Missing Songs'),
-            subtitle: const Text('Prune library tracks that no longer exist on disk'),
-            onTap: () => _removeMissingSongs(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.copy_all_rounded),
-            title: const Text('Deduplicate Songs'),
-            subtitle: const Text('Find and remove duplicate track entries'),
-            onTap: () => _deduplicateSongs(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.image_not_supported_outlined),
-            title: const Text('Clear Artwork Cache'),
-            subtitle: const Text('Delete temporary cached artwork files'),
-            onTap: () => _clearArtworkCache(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.backup_rounded),
-            title: const Text('Export Library Backup'),
-            subtitle: const Text('Save playlists, favorites & EQ presets to JSON'),
-            onTap: () => _exportBackup(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.restore_rounded),
-            title: const Text('Restore from Backup'),
-            subtitle: const Text('Import playlists & favorites from a JSON backup'),
-            onTap: () => _importBackup(context, ref),
-          ),
-          const Divider(),
-
-          // 5. STORAGE INSIGHTS SECTION
-          _buildSectionHeader(context, 'Storage', Icons.storage_rounded),
+        return [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: storageStatsAsync.when(
               loading: () => const Center(child: LinearProgressIndicator()),
               error: (e, _) => Text('Error loading storage info: $e'),
@@ -340,17 +522,17 @@ class SettingsScreen extends ConsumerWidget {
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(18),
                 ),
                 child: Column(
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        _buildStatItem(context, 'Songs', '${stats.songCount}'),
-                        _buildStatItem(context, 'Albums', '${stats.albumCount}'),
-                        _buildStatItem(context, 'Artists', '${stats.artistCount}'),
-                        _buildStatItem(context, 'Playlists', '${stats.playlistCount}'),
+                        _buildStatItem(ctx, 'Songs', '${stats.songCount}'),
+                        _buildStatItem(ctx, 'Albums', '${stats.albumCount}'),
+                        _buildStatItem(ctx, 'Artists', '${stats.artistCount}'),
+                        _buildStatItem(ctx, 'Playlists', '${stats.playlistCount}'),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -374,100 +556,84 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
           ),
-          const Divider(),
-
-          // 6. NOTIFICATION & PERMISSIONS SECTION
-          _buildSectionHeader(context, 'Permissions & Notifications', Icons.notifications_outlined),
-          SwitchListTile(
-            title: const Text('Media Notification'),
-            subtitle: const Text('Show playback controls in system notification area'),
-            value: playbackSettings.enableNotification,
-            onChanged: (_) => ref.read(playbackSettingsProvider.notifier).toggleEnableNotification(),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
-            child: permissionsStatusAsync.when(
-              loading: () => const SizedBox.shrink(),
-              error: (_, _) => const SizedBox.shrink(),
-              data: (perms) {
-                final audioGranted = perms['audio'] ?? false;
-                final notificationGranted = perms['notification'] ?? false;
-
-                return Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              audioGranted ? Icons.check_circle_rounded : Icons.warning_rounded,
-                              color: audioGranted ? Colors.green : Colors.orange,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text('Storage / Audio: ${audioGranted ? "Granted" : "Denied"}'),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Icon(
-                              notificationGranted ? Icons.check_circle_rounded : Icons.info_outline_rounded,
-                              color: notificationGranted ? Colors.green : Colors.grey,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text('Notifications: ${notificationGranted ? "Granted" : "Optional"}'),
-                          ],
-                        ),
-                        if (!audioGranted) ...[
-                          const SizedBox(height: 10),
-                          FilledButton.tonal(
-                            onPressed: () => openAppSettings(),
-                            child: const Text('Open Android Settings'),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const Divider(),
-
-          // 7. APP UPDATE SECTION
-          _buildSectionHeader(context, strings.appUpdateSection, Icons.system_update_rounded),
           ListTile(
-            leading: Icon(
-              updateState.status == UpdateStatus.updateAvailable
-                  ? Icons.new_releases_rounded
-                  : Icons.update_rounded,
-              color: updateState.status == UpdateStatus.updateAvailable
-                  ? theme.colorScheme.primary
-                  : null,
-            ),
-            title: Text(strings.checkForUpdates),
-            subtitle: Text(_formatUpdateStatusSubtitle(updateState, strings)),
-            trailing: updateState.isBusy
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : FilledButton.tonal(
-                    onPressed: () => _handleManualUpdateCheck(context, ref),
-                    child: Text(
-                      updateState.availableUpdate != null
-                          ? strings.updateNow
-                          : strings.checkForUpdates,
-                    ),
-                  ),
-            onTap: updateState.isBusy
-                ? null
-                : () => _handleManualUpdateCheck(context, ref),
+            leading: const Icon(Icons.sync_rounded),
+            title: const Text('Scan / Rescan Music'),
+            subtitle: const Text('Discover new or modified audio files on device'),
+            onTap: () => _rescanMusic(ctx, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.folder_open_rounded),
+            title: const Text('Music Folders'),
+            subtitle: const Text('View device directories containing your audio tracks'),
+            onTap: () => _showMusicFoldersSheet(ctx, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_rounded),
+            title: const Text('Remove Missing Songs'),
+            subtitle: const Text('Prune library tracks that no longer exist on disk'),
+            onTap: () => _removeMissingSongs(ctx, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy_all_rounded),
+            title: const Text('Deduplicate Songs'),
+            subtitle: const Text('Find and remove duplicate track entries'),
+            onTap: () => _deduplicateSongs(ctx, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.image_not_supported_outlined),
+            title: const Text('Clear Artwork Cache'),
+            subtitle: const Text('Delete temporary cached artwork files'),
+            onTap: () => _clearArtworkCache(ctx, ref),
+          ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.backup_rounded),
+            title: const Text('Export Library Backup'),
+            subtitle: const Text('Save playlists, favorites & EQ presets to JSON'),
+            onTap: () => _exportBackup(ctx, ref),
+          ),
+          ListTile(
+            leading: const Icon(Icons.restore_rounded),
+            title: const Text('Restore from Backup'),
+            subtitle: const Text('Import playlists & favorites from a JSON backup'),
+            onTap: () => _importBackup(ctx, ref),
+          ),
+        ];
+      },
+    );
+  }
+
+  void _openAppPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'App',
+      builder: (ctx, ref, strings) {
+        final language = ref.watch(appLanguageProvider).value ?? AppLanguage.en;
+        final permissionsStatusAsync = ref.watch(permissionsStatusProvider);
+        final manifestUrlAsync = ref.watch(updateManifestUrlProvider);
+
+        return [
+          ListTile(
+            leading: const Icon(Icons.translate_rounded),
+            title: Text(strings.languageLabel),
+            subtitle: Text(language == AppLanguage.vi ? 'Tiếng Việt' : 'English'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showLanguageDialog(ctx, ref, language),
+          ),
+          ListTile(
+            leading: const Icon(Icons.analytics_outlined),
+            title: const Text('Listening Statistics'),
+            subtitle: const Text('Total listening time, most played songs & artists'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push(AppRoutes.statistics),
+          ),
+          ListTile(
+            leading: const Icon(Icons.history_rounded),
+            title: const Text('Listening History'),
+            subtitle: const Text('View timeline by Today, This Week or All Time'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push(AppRoutes.history),
           ),
           ListTile(
             leading: const Icon(Icons.link_rounded),
@@ -479,31 +645,131 @@ class SettingsScreen extends ConsumerWidget {
             ),
             trailing: const Icon(Icons.edit_outlined, size: 20),
             onTap: () => _showManifestUrlDialog(
-              context,
+              ctx,
               ref,
-              manifestUrlAsync.asData?.value ?? AppUpdateService.defaultManifestUrl,
+              manifestUrlAsync.asData?.value ??
+                  AppUpdateService.defaultManifestUrl,
             ),
           ),
           const Divider(),
-
-          // 8. ABOUT SECTION
-          _buildSectionHeader(context, 'About', Icons.info_outline_rounded),
-          ListTile(
-            title: const Text('App Version'),
-            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.4.2 (Build 7)'),
+          permissionsStatusAsync.when(
+            loading: () => const SizedBox.shrink(),
+            error: (_, _) => const SizedBox.shrink(),
+            data: (perms) {
+              final audioGranted = perms['audio'] ?? false;
+              final notificationGranted = perms['notification'] ?? false;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            audioGranted
+                                ? Icons.check_circle_rounded
+                                : Icons.warning_rounded,
+                            color: audioGranted ? Colors.green : Colors.orange,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text('Storage / Audio: ${audioGranted ? "Granted" : "Denied"}'),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(
+                            notificationGranted
+                                ? Icons.check_circle_rounded
+                                : Icons.info_outline_rounded,
+                            color: notificationGranted ? Colors.green : Colors.grey,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text('Notifications: ${notificationGranted ? "Granted" : "Optional"}'),
+                        ],
+                      ),
+                      if (!audioGranted) ...[
+                        const SizedBox(height: 10),
+                        FilledButton.tonal(
+                          onPressed: () => openAppSettings(),
+                          child: const Text('Open Android Settings'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
           ),
+        ];
+      },
+    );
+  }
+
+  void _openAboutPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'About',
+      builder: (ctx, ref, strings) {
+        final updateState = ref.watch(updateStateProvider);
+        return [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: Image.asset(
+                      'assets/images/app_logo.png',
+                      width: 56,
+                      height: 56,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.appTitle,
+                          style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          updateState.currentVersion?.displayVersion ??
+                              '1.5.0 (Build 8)',
+                          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           const ListTile(
             title: Text('Supported Formats'),
-            subtitle: Text('MP3, FLAC, WAV, AAC, M4A, OGG, OPUS'),
+            subtitle: Text('MP3, FLAC, WAV, AAC, M4A, OGG, OPUS, WEBM'),
           ),
           ListTile(
             title: const Text('Open Source Licenses'),
             subtitle: const Text('Third-party software & license notices'),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => showLicensePage(
-              context: context,
-              applicationName: 'Pawse',
-              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.4.2+7',
+              context: ctx,
+              applicationName: strings.appTitle,
+              applicationVersion:
+                  updateState.currentVersion?.displayVersion ?? '1.5.0+8',
               applicationIcon: Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: ClipRRect(
@@ -518,28 +784,8 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
           ),
-          const SizedBox(height: 40),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSectionHeader(BuildContext context, String title, IconData icon) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Row(
-        children: [
-          Icon(icon, size: 20, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 8),
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-          ),
-        ],
-      ),
+        ];
+      },
     );
   }
 
@@ -1088,7 +1334,7 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
-    final current = state.currentVersion?.displayVersion ?? '1.4.0 (Build 5)';
+    final current = state.currentVersion?.displayVersion ?? '1.5.0 (Build 8)';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''
@@ -1111,7 +1357,7 @@ class SettingsScreen extends ConsumerWidget {
       UpdateStatus.updateCancelled => 'Update paused/cancelled ($current)',
       UpdateStatus.error =>
         state.errorMessage ?? 'Unable to check for updates',
-      UpdateStatus.idle => 'Current: $current$checkedSuffix',
+      UpdateStatus.idle => strings.checkForUpdates,
     };
   }
 
@@ -1201,5 +1447,333 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     controller.dispose();
+  }
+}
+
+class _SettingsHeader extends StatelessWidget {
+  const _SettingsHeader({
+    required this.title,
+    required this.onBack,
+  });
+
+  final String title;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Row(
+      children: [
+        InkWell(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            onBack();
+          },
+          borderRadius: BorderRadius.circular(24),
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: isDark
+                  ? const Color(0xFF1A1A22)
+                  : theme.colorScheme.surfaceContainerHighest,
+              border: Border.all(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
+              ),
+            ),
+            child: Icon(
+              Icons.arrow_back_rounded,
+              color: theme.colorScheme.onSurface,
+              size: 20,
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Text(
+            title,
+            style: theme.textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountBentoCard extends StatelessWidget {
+  const _AccountBentoCard({
+    required this.title,
+    required this.subtitle,
+    required this.avatarUrl,
+    required this.initials,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final String? avatarUrl;
+  final String initials;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Material(
+      color: isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.06)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              _AccountCircleAvatar(
+                avatarUrl: avatarUrl,
+                initials: initials,
+                size: 50,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccountCircleAvatar extends StatelessWidget {
+  const _AccountCircleAvatar({
+    required this.avatarUrl,
+    required this.initials,
+    required this.size,
+  });
+
+  final String? avatarUrl;
+  final String initials;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hasUrl = avatarUrl != null &&
+        avatarUrl!.trim().isNotEmpty &&
+        !Platform.environment.containsKey('FLUTTER_TEST');
+
+    if (hasUrl) {
+      return ClipOval(
+        child: Image.network(
+          avatarUrl!,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fallbackCircle(theme),
+        ),
+      );
+    }
+    return _fallbackCircle(theme);
+  }
+
+  Widget _fallbackCircle(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isDark
+            ? const Color(0xFF23232B)
+            : theme.colorScheme.surfaceContainerHighest,
+      ),
+      alignment: Alignment.center,
+      child: initials.isNotEmpty
+          ? Text(
+              initials,
+              style: TextStyle(
+                fontSize: size * 0.36,
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.onSurface,
+              ),
+            )
+          : Icon(
+              Icons.person_rounded,
+              size: size * 0.5,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+    );
+  }
+}
+
+class _BentoItem {
+  const _BentoItem({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.onLongPress,
+    this.highlightBadge = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool highlightBadge;
+}
+
+class _BentoCard extends StatelessWidget {
+  const _BentoCard({required this.item});
+
+  final _BentoItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final badgeBg = item.highlightBadge
+        ? theme.colorScheme.primary.withValues(alpha: 0.22)
+        : (isDark
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
+            : theme.colorScheme.primaryContainer.withValues(alpha: 0.7));
+    final badgeIconColor = item.highlightBadge
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onPrimaryContainer;
+
+    return Material(
+      color: isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.06)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: item.onTap,
+        onLongPress: item.onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.center,
+                child: Icon(item.icon, size: 20, color: badgeIconColor),
+              ),
+              const Spacer(),
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                item.subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.3,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSubPage extends ConsumerWidget {
+  const _SettingsSubPage({
+    required this.title,
+    required this.builder,
+  });
+
+  final String title;
+  final List<Widget> Function(BuildContext, WidgetRef, AppStrings) builder;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = ref.watch(appStringsProvider);
+
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: _SettingsHeader(
+                title: title,
+                onBack: () => Navigator.of(context).pop(),
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                children: builder(context, ref, strings),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

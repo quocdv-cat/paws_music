@@ -5,10 +5,47 @@ class AppStrings {
   final String appTitle;
   final String navHome;
   final String navExplore;
+  final String navNew;
   final String navLibrary;
+  final String navSearch;
+  final String albumsAndSingles;
+  final String musicVideos;
+  final String moodsAndGenres;
+  final String libraryHeaderUpper;
+  final String itemsCountWord;
+  final String filterAll;
+  final String filterPlaylists;
+  final String filterArtists;
+  final String filterAlbums;
+  final String filterSongs;
+  final String searchInLibrary;
+  final String artistsYouFollow;
+  final String localFiles;
+  final String downloadedSongs;
   final String navPlaylists;
   final String navFavorites;
   final String navSettings;
+  final String listenAgain;
+  final String musicForYou;
+  final String onThisDevice;
+  final String notSignedIn;
+  final String playlistsCountWord;
+  final String moodWorkout;
+  final String moodRelax;
+  final String moodEnergize;
+  final String moodParty;
+  final String moodFocus;
+  final String settingsPlaybackSub;
+  final String settingsEqualizerTitle;
+  final String settingsEqualizerSub;
+  final String settingsGlassTitle;
+  final String settingsGlassSub;
+  final String settingsStorageTitle;
+  final String settingsStorageSub;
+  final String settingsAppTitle;
+  final String settingsAppSub;
+  final String settingsAboutTitle;
+  final String settingsAboutSub;
   final String greetingMorning;
   final String greetingAfternoon;
   final String greetingEvening;
@@ -108,9 +145,31 @@ class AppStrings {
         navHome = 'Home',
         navExplore = 'Explore',
         navLibrary = 'Library',
+        navSearch = 'Search',
         navPlaylists = 'Playlists',
         navFavorites = 'Favorites',
         navSettings = 'Settings',
+        listenAgain = 'Listen again',
+        musicForYou = 'Music for you',
+        onThisDevice = 'On This Device',
+        notSignedIn = 'Not signed in',
+        playlistsCountWord = 'playlists',
+        moodWorkout = 'Workout',
+        moodRelax = 'Relax',
+        moodEnergize = 'Energize',
+        moodParty = 'Party',
+        moodFocus = 'Focus',
+        settingsPlaybackSub = 'Music source, quality & playback behavior',
+        settingsEqualizerTitle = 'Equalizer',
+        settingsEqualizerSub = 'Custom EQ curves & audio effects',
+        settingsGlassTitle = 'Glass',
+        settingsGlassSub = 'Theme, OLED black & liquid glass',
+        settingsStorageTitle = 'Downloads, storage',
+        settingsStorageSub = 'On-device library, scan & backup',
+        settingsAppTitle = 'App',
+        settingsAppSub = 'Language, stats, permissions & links',
+        settingsAboutTitle = 'About',
+        settingsAboutSub = 'Version, formats, licenses & developer',
         greetingMorning = 'Good morning',
         greetingAfternoon = 'Good afternoon',
         greetingEvening = 'Good evening',
@@ -198,7 +257,22 @@ class AppStrings {
         retry = 'Retry',
         cancel = 'Cancel',
         close = 'Close',
-        updateSourceUrl = 'Update Manifest URL';
+        updateSourceUrl = 'Update Manifest URL',
+        navNew = 'New',
+        albumsAndSingles = 'Albums and singles',
+        musicVideos = 'Music videos',
+        moodsAndGenres = 'Moods & genres',
+        libraryHeaderUpper = 'LIBRARY',
+        itemsCountWord = 'items',
+        filterAll = 'All',
+        filterPlaylists = 'Playlists',
+        filterArtists = 'Artists',
+        filterAlbums = 'Albums',
+        filterSongs = 'Songs',
+        searchInLibrary = 'Search in library',
+        artistsYouFollow = 'Artists you follow',
+        localFiles = 'Local files',
+        downloadedSongs = 'Downloaded songs';
 
   const AppStrings.vi()
       : language = AppLanguage.vi,
@@ -206,9 +280,31 @@ class AppStrings {
         navHome = 'Trang chủ',
         navExplore = 'Khám phá',
         navLibrary = 'Thư viện',
+        navSearch = 'Tìm kiếm',
         navPlaylists = 'Playlist',
         navFavorites = 'Yêu thích',
         navSettings = 'Cài đặt',
+        listenAgain = 'Nghe lại',
+        musicForYou = 'Gợi ý cho bạn',
+        onThisDevice = 'Nhạc trên máy',
+        notSignedIn = 'Chưa đăng nhập',
+        playlistsCountWord = 'danh sách phát',
+        moodWorkout = 'Tập thể dục',
+        moodRelax = 'Thư giãn',
+        moodEnergize = 'Nạp năng lượng',
+        moodParty = 'Tiệc tùng',
+        moodFocus = 'Tập trung',
+        settingsPlaybackSub = 'Nguồn nhạc, chất lượng và cách phát',
+        settingsEqualizerTitle = 'Bộ cân bằng',
+        settingsEqualizerSub = 'Đường cong EQ & hiệu ứng âm thanh',
+        settingsGlassTitle = 'Kính',
+        settingsGlassSub = 'Chủ đề màu, OLED & độ mờ kính',
+        settingsStorageTitle = 'Tải xuống, bộ nhớ',
+        settingsStorageSub = 'Quét nhạc trên máy, thư mục & sao lưu',
+        settingsAppTitle = 'Ứng dụng',
+        settingsAppSub = 'Ngôn ngữ, thống kê, quyền & liên kết',
+        settingsAboutTitle = 'Giới thiệu',
+        settingsAboutSub = 'Phiên bản, định dạng, giấy phép & nhà phát triển',
         greetingMorning = 'Chào buổi sáng',
         greetingAfternoon = 'Chào buổi chiều',
         greetingEvening = 'Chào buổi tối',
@@ -296,5 +392,20 @@ class AppStrings {
         retry = 'Thử lại',
         cancel = 'Hủy',
         close = 'Đóng',
-        updateSourceUrl = 'URL Manifest cập nhật';
+        updateSourceUrl = 'URL Manifest cập nhật',
+        navNew = 'Mới',
+        albumsAndSingles = 'Đĩa nhạc và đĩa đơn',
+        musicVideos = 'Video nhạc',
+        moodsAndGenres = 'Tâm trạng & thể loại',
+        libraryHeaderUpper = 'THƯ VIỆN',
+        itemsCountWord = 'mục',
+        filterAll = 'Tất cả',
+        filterPlaylists = 'Danh sách phát',
+        filterArtists = 'Nghệ sĩ',
+        filterAlbums = 'Album',
+        filterSongs = 'Bài hát',
+        searchInLibrary = 'Tìm trong thư viện',
+        artistsYouFollow = 'Nghệ sĩ bạn theo dõi',
+        localFiles = 'Tệp trên máy',
+        downloadedSongs = 'Bài hát đã tải xuống';
 }

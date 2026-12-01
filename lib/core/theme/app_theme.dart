@@ -77,11 +77,13 @@ abstract final class AppTheme {
     colorScheme: ColorScheme.fromSeed(
       seedColor: _brandSeed,
       brightness: Brightness.dark,
-      surface: const Color(0xFF0D0F14),
+      surface: const Color(0xFF0A0A0D),
+      surfaceContainerHigh: const Color(0xFF1A1A22),
+      surfaceContainerHighest: const Color(0xFF22222C),
     ),
-    scaffoldBackground: const Color(0xFF0D0F14),
-    cardColor: const Color(0xFF171B24),
-    cardBorderColor: Colors.white.withValues(alpha: 0.08),
+    scaffoldBackground: const Color(0xFF0A0A0D),
+    cardColor: const Color(0xFF16161B),
+    cardBorderColor: Colors.white.withValues(alpha: 0.06),
   );
 
   static final ThemeData oledDarkTheme = _buildTheme(

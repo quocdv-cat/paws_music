@@ -178,6 +178,15 @@ class YouTubeInnerTubeService {
     return parseSongsFromBrowse(json, defaultAlbum: 'YouTube Music');
   }
 
+  Future<List<Song>> getExploreSongs(YouTubeAccountSession session) async {
+    final json = await _post(
+      'browse',
+      {'browseId': 'FEmusic_explore'},
+      session,
+    );
+    return parseSongsFromBrowse(json, defaultAlbum: 'New Releases');
+  }
+
   // ==================== Parsers ====================
 
   static YtmAccountProfile? parseAccountProfile(Map<String, dynamic> root) {

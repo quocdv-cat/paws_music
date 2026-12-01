@@ -62,6 +62,11 @@ class YouTubeMusicService {
 
   static const Map<String, String> quickPickQueries = {
     'Top Hits': 'Top Music Hits official audio',
+    'Workout': 'workout gym upbeat energy music mix',
+    'Relax': 'chill relaxing acoustic music playlist',
+    'Energize': 'feel good upbeat pop hits music',
+    'Party': 'dance party hits remix official audio',
+    'Focus': 'lofi focus study instrumental beats',
     'V-Pop': 'V-Pop nhạc trẻ hay nhất official audio',
     'Lo-Fi Chill': 'lofi chill beats to relax study',
     'Acoustic': 'acoustic ballad chill music',
@@ -331,7 +336,10 @@ class YouTubeMusicService {
               .compareTo((b['bitrate'] as num?)?.toInt() ?? 0),
         );
 
-      const visionHeaders = {'User-Agent': _visionOsUserAgent};
+      const visionHeaders = {
+        'User-Agent': _visionOsUserAgent,
+        'Accept-Encoding': 'identity',
+      };
       for (final f in _orderByQuality(audioMaps, quality)) {
         final rawUrl = f['url'] as String;
         final uri = Uri.tryParse(rawUrl);

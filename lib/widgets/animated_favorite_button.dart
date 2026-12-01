@@ -90,11 +90,9 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
           onTap: _handleTap,
           radius: 24,
           highlightShape: BoxShape.circle,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              minWidth: kMinInteractiveDimension,
-              minHeight: kMinInteractiveDimension,
-            ),
+          child: SizedBox(
+            width: kMinInteractiveDimension,
+            height: kMinInteractiveDimension,
             child: Center(
               child: ScaleTransition(
                 scale: _scaleAnimation,

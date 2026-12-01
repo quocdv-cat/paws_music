@@ -7,6 +7,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/services/youtube/youtube_auth_service.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/library_provider.dart';
@@ -15,7 +17,6 @@ import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../repositories/playback_position_repository.dart';
 import '../../widgets/artwork_image.dart';
-import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 
@@ -29,6 +30,8 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
+  String? _selectedMood;
+
   @override
   void initState() {
     super.initState();
@@ -37,26 +40,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
-  String _getGreeting(AppStrings strings) {
-    final hour = DateTime.now().hour;
-    if (hour < 12) {
-      return strings.greetingMorning;
-    } else if (hour < 17) {
-      return strings.greetingAfternoon;
-    } else {
-      return strings.greetingEvening;
-    }
-  }
-
   Future<void> _playSong(Song song, List<Song> queue) async {
     HapticFeedback.lightImpact();
     final playerService = ref.read(audioPlayerServiceProvider);
     final startIndex = queue.indexWhere((s) => s.id == song.id);
-    await playerService.setQueue(
+    await playerService.playQueue(
       queue,
       startIndex: startIndex >= 0 ? startIndex : 0,
     );
-    await playerService.play();
   }
 
   Future<void> _resumeSong(SongWithPosition item) async {
@@ -66,136 +57,669 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final song = await songRepo.getSongById(item.songId);
 
     if (song != null) {
-      await playerService.setQueue([song]);
+      await playerService.playQueue([song]);
       await playerService.seek(Duration(milliseconds: item.position));
-      await playerService.play();
     }
   }
 
-  Widget _buildSectionHeader(
-    String title,
-    AppStrings strings, {
+  void _selectMood(String key) {
+    HapticFeedback.selectionClick();
+    final next = _selectedMood == key ? null : key;
+    setState(() => _selectedMood = next);
+    ref.read(ytmCategoryProvider.notifier).setCategory(next ?? 'Top Hits');
+  }
+
+  String _initialsFromName(String? name) {
+    if (name == null || name.trim().isEmpty) return '';
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.length == 1) {
+      return parts.first.substring(0, 1).toUpperCase();
+    }
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  Future<void> _openYtmAccountQuickSheet(
+    YouTubeAccountSession? session,
+    AppStrings strings,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                strings.ytmAccountSection,
+                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              if (session != null && session.isValid) ...[
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: _ProfileAvatar(
+                    session: session,
+                    initials: _initialsFromName(session.accountName),
+                    size: 46,
+                  ),
+                  title: Text(
+                    session.accountName ?? 'YouTube Music',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(session.accountHandle ?? strings.ytmSignedInAs),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          context.go(AppRoutes.explore);
+                        },
+                        icon: const Icon(Icons.library_music_outlined),
+                        label: Text(strings.tabYtmLibrary),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await ref.read(ytmAccountProvider.notifier).signOut();
+                        },
+                        icon: const Icon(Icons.logout_rounded),
+                        label: Text(strings.ytmSignOut),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                Text(
+                  strings.ytmSignInSubtitle,
+                  style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      try {
+                        await ref
+                            .read(ytmAccountProvider.notifier)
+                            .signInWithWebView();
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('$e')),
+                          );
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.login_rounded),
+                    label: Text(strings.ytmSignIn),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openPlaylistSheet(YtmPlaylistInfo playlist) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _HomePlaylistSheet(
+        playlist: playlist,
+        onPlayQueue: (songs, index, {shuffle = false}) {
+          Navigator.pop(ctx);
+          final q = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
+          ref.read(audioPlayerServiceProvider).playQueue(
+                q,
+                startIndex: shuffle ? 0 : index,
+              );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final homeDataAsync = ref.watch(homeScreenDataProvider);
+    final strings = ref.watch(appStringsProvider);
+    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+
+    final likedAsync =
+        _isTestEnv ? const AsyncData(<Song>[]) : ref.watch(ytmLikedSongsProvider);
+    final personalizedAsync = _isTestEnv
+        ? const AsyncData(<Song>[])
+        : ref.watch(ytmPersonalizedHomeProvider);
+    final picksAsync =
+        _isTestEnv ? const AsyncData(<Song>[]) : ref.watch(ytmTracksProvider);
+    final playlistsAsync = _isTestEnv
+        ? const AsyncData(<YtmPlaylistInfo>[])
+        : ref.watch(ytmUserPlaylistsProvider);
+
+    return Scaffold(
+      body: RefreshIndicator(
+        onRefresh: () async {
+          ref.invalidate(homeScreenDataProvider);
+          if (!_isTestEnv) {
+            ref.invalidate(ytmTracksProvider);
+            ref.invalidate(ytmPersonalizedHomeProvider);
+            ref.invalidate(ytmLikedSongsProvider);
+            ref.invalidate(ytmUserPlaylistsProvider);
+          }
+        },
+        child: homeDataAsync.when(
+          loading: () => CustomScrollView(
+            slivers: [
+              _buildEditorialHeader(strings, ytmAccount),
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: SongListSkeleton(itemCount: 6),
+                ),
+              ),
+            ],
+          ),
+          error: (error, _) => CustomScrollView(
+            slivers: [
+              _buildEditorialHeader(strings, ytmAccount),
+              SliverFillRemaining(
+                child: ErrorStateView(
+                  title: 'Unable to Load Home',
+                  message: error.toString(),
+                  onRetry: () => ref.invalidate(homeScreenDataProvider),
+                ),
+              ),
+            ],
+          ),
+          data: (data) {
+            final likedSongs = likedAsync.asData?.value ?? const <Song>[];
+            final personalized =
+                personalizedAsync.asData?.value ?? const <Song>[];
+            final quickPicks = picksAsync.asData?.value ?? const <Song>[];
+            final playlists =
+                playlistsAsync.asData?.value ?? const <YtmPlaylistInfo>[];
+
+            // Build merged "Listen again" list (local recently played + YTM liked/personalized/picks)
+            final listenAgain = _mergeUniqueSongs([
+              ...data.recentlyPlayed,
+              ...likedSongs,
+              ...personalized,
+              ...quickPicks,
+            ]).take(16).toList();
+
+            // Build "Music for you" list driven by selected mood or personalized feed
+            final musicForYou = _selectedMood != null
+                ? quickPicks
+                : _mergeUniqueSongs([
+                    ...quickPicks,
+                    ...personalized,
+                  ]).take(16).toList();
+
+            final isYtmLoading = !_isTestEnv &&
+                (picksAsync.isLoading || personalizedAsync.isLoading) &&
+                listenAgain.isEmpty &&
+                musicForYou.isEmpty;
+
+            return CustomScrollView(
+              slivers: [
+                _buildEditorialHeader(strings, ytmAccount),
+                _buildMoodPills(strings),
+                if (isYtmLoading)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: SongListSkeleton(itemCount: 4),
+                    ),
+                  ),
+                if (listenAgain.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildYtmArtworkShelf(
+                      eyebrow: (ytmAccount?.isValid == true &&
+                              (ytmAccount!.accountName?.trim().isNotEmpty ??
+                                  false))
+                          ? ytmAccount.accountName!.toUpperCase()
+                          : 'YOUTUBE MUSIC',
+                      title: strings.listenAgain,
+                      songs: listenAgain,
+                      cardWidth: 144,
+                      artworkSize: 144,
+                      borderRadius: 16,
+                    ),
+                  ),
+                if (playlists.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildYtmPlaylistsShelf(
+                      title: strings.ytmYourPlaylists,
+                      playlists: playlists,
+                    ),
+                  ),
+                if (musicForYou.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildYtmArtworkShelf(
+                      title: strings.musicForYou,
+                      songs: musicForYou,
+                      cardWidth: 164,
+                      artworkSize: 164,
+                      borderRadius: 18,
+                      onSeeAll: () => context.go(AppRoutes.explore),
+                    ),
+                  ),
+                if (data.continueListening.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildContinueListening(
+                      data.continueListening,
+                      strings,
+                    ),
+                  ),
+                if (data.recentlyAdded.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildYtmArtworkShelf(
+                      title: strings.onThisDevice,
+                      songs: data.recentlyAdded,
+                      cardWidth: 142,
+                      artworkSize: 142,
+                      borderRadius: 14,
+                      onSeeAll: () => context.go(AppRoutes.library),
+                    ),
+                  ),
+                if (!_isTestEnv &&
+                    listenAgain.isEmpty &&
+                    musicForYou.isEmpty &&
+                    data.recentlyAdded.isEmpty &&
+                    !isYtmLoading)
+                  SliverToBoxAdapter(
+                    child: _buildFallbackActionsCard(strings),
+                  ),
+                const SliverToBoxAdapter(
+                  child: SizedBox(height: 185),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  SliverToBoxAdapter _buildEditorialHeader(
+    AppStrings strings,
+    YouTubeAccountSession? ytmAccount,
+  ) {
+    final theme = Theme.of(context);
+    final isSignedIn = ytmAccount != null && ytmAccount.isValid;
+    final sourceLabel = isSignedIn
+        ? 'YouTube Music · ${ytmAccount.accountName ?? strings.ytmSignedInAs}'
+        : 'YouTube Music · ${strings.notSignedIn}';
+    final initials = _initialsFromName(ytmAccount?.accountName);
+
+    return SliverToBoxAdapter(
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                onTap: () => _openYtmAccountQuickSheet(ytmAccount, strings),
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.play_circle_outline_rounded,
+                        size: 15,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          sourceLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 15,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  ClipOval(
+                    child: Image.asset(
+                      'assets/images/app_logo.png',
+                      width: 42,
+                      height: 42,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      strings.appTitle,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.4,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    key: const Key('profile_settings_button'),
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      context.push(AppRoutes.settings);
+                    },
+                    child: Semantics(
+                      label: strings.settingsTitle,
+                      button: true,
+                      child: _ProfileAvatar(
+                        session: ytmAccount,
+                        initials: initials,
+                        size: 42,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  SliverToBoxAdapter _buildMoodPills(AppStrings strings) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final moods = <(String, String)>[
+      ('Workout', strings.moodWorkout),
+      ('Relax', strings.moodRelax),
+      ('Energize', strings.moodEnergize),
+      ('Party', strings.moodParty),
+      ('Focus', strings.moodFocus),
+      ('V-Pop', 'V-Pop'),
+    ];
+
+    return SliverToBoxAdapter(
+      child: SizedBox(
+        height: 44,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: moods.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final (key, label) = moods[index];
+            final selected = _selectedMood == key;
+            return ChoiceChip(
+              label: Text(label),
+              selected: selected,
+              showCheckmark: false,
+              backgroundColor: isDark
+                  ? const Color(0xFF1A1A22)
+                  : theme.colorScheme.surfaceContainerHigh,
+              selectedColor: theme.colorScheme.primaryContainer,
+              side: BorderSide(
+                color: selected
+                    ? theme.colorScheme.primary.withValues(alpha: 0.6)
+                    : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(22),
+              ),
+              onSelected: (_) => _selectMood(key),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildYtmArtworkShelf({
+    String? eyebrow,
+    required String title,
+    required List<Song> songs,
+    required double cardWidth,
+    required double artworkSize,
+    required double borderRadius,
     VoidCallback? onSeeAll,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-          ),
-          if (onSeeAll != null)
-            TextButton(
-              onPressed: onSeeAll,
-              child: Text(strings.seeAll),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuickAccessPills(AppStrings strings) {
-    return SizedBox(
-      height: 44,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [
-          ActionChip(
-            avatar: Icon(
-              Icons.play_circle_outline_rounded,
-              size: 18,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-            label: Text(strings.tabYouTubeMusic),
-            onPressed: () => context.go(AppRoutes.explore),
-          ),
-          const SizedBox(width: 8),
-          ActionChip(
-            avatar: const Icon(Icons.playlist_play_rounded, size: 18),
-            label: Text(strings.navPlaylists),
-            onPressed: () => context.push(AppRoutes.playlists),
-          ),
-          const SizedBox(width: 8),
-          ActionChip(
-            avatar: const Icon(Icons.favorite_outline_rounded, size: 18),
-            label: Text(strings.navFavorites),
-            onPressed: () => context.push(AppRoutes.favorites),
-          ),
-          const SizedBox(width: 8),
-          ActionChip(
-            avatar: const Icon(Icons.history_rounded, size: 18),
-            label: Text(strings.history),
-            onPressed: () => context.push(AppRoutes.history),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildYouTubeQuickPicksSection(AppStrings strings) {
-    if (_isTestEnv) return const SizedBox.shrink();
-
-    final account = ref.watch(ytmAccountProvider).asData?.value;
-    final songsAsync = (account != null && account.isValid)
-        ? ref.watch(ytmPersonalizedHomeProvider)
-        : ref.watch(ytmTracksProvider);
-
-    return songsAsync.when(
-      loading: () => const SizedBox.shrink(),
-      error: (_, _) => const SizedBox.shrink(),
-      data: (songs) {
-        if (songs.isEmpty) return const SizedBox.shrink();
-        final title = (account != null && account.isValid)
-            ? '${strings.tabYouTubeMusic} · ${strings.ytmForYou}'
-            : strings.ytmQuickPicks;
-        return _buildHorizontalSongList(
-          title,
-          strings,
-          songs.take(12).toList(),
-          onSeeAll: () => context.go(AppRoutes.explore),
-        );
-      },
-    );
-  }
-
-  Widget _buildContinueListeningSection(
-    List<SongWithPosition> items,
-    AppStrings strings,
-  ) {
-    if (items.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionHeader(strings.continueListening, strings),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (eyebrow != null && eyebrow.isNotEmpty) ...[
+                      Text(
+                        eyebrow,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          letterSpacing: 1.2,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                    ],
+                    Text(
+                      title,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (onSeeAll != null)
+                TextButton(
+                  onPressed: onSeeAll,
+                  child: Text(ref.watch(appStringsProvider).seeAll),
+                ),
+            ],
+          ),
+        ),
         SizedBox(
-          height: 100,
+          height: artworkSize + 54,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: songs.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              final song = songs[index];
+              return SizedBox(
+                width: cardWidth,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(borderRadius),
+                  onTap: () => _playSong(song, songs),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ArtworkImage(
+                        artworkPath: song.artworkPath,
+                        width: cardWidth,
+                        height: artworkSize,
+                        borderRadius: BorderRadius.circular(borderRadius),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        song.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        song.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildYtmPlaylistsShelf({
+    required String title,
+    required List<YtmPlaylistInfo> playlists,
+  }) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+          child: Text(
+            title,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 218,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: playlists.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              final pl = playlists[index];
+              return SizedBox(
+                width: 164,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: () => _openPlaylistSheet(pl),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ArtworkImage(
+                        artworkPath: pl.thumbnailUrl,
+                        width: 164,
+                        height: 164,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        pl.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        pl.subtitle.isNotEmpty ? pl.subtitle : 'YouTube Music',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildContinueListening(
+    List<SongWithPosition> items,
+    AppStrings strings,
+  ) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 22, 16, 10),
+          child: Text(
+            strings.continueListening,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 92,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12.0),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             itemCount: items.length,
             itemBuilder: (context, index) {
               final item = items[index];
               return Container(
-                width: 250,
-                margin: const EdgeInsets.symmetric(horizontal: 4.0),
+                width: 264,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
                 child: Card(
                   child: InkWell(
-                    onTap: () => _resumeSong(item),
                     borderRadius: BorderRadius.circular(16),
+                    onTap: () => _resumeSong(item),
                     child: Padding(
-                      padding: const EdgeInsets.all(12.0),
+                      padding: const EdgeInsets.all(10),
                       child: Row(
                         children: [
                           ArtworkImage(
                             artworkPath: item.artworkPath,
-                            width: 60,
-                            height: 60,
+                            size: 64,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           const SizedBox(width: 12),
@@ -212,29 +736,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 3),
                                 Text(
                                   item.artist,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
+                                  style: theme.textTheme.bodySmall,
                                 ),
                                 const Spacer(),
                                 LinearProgressIndicator(
                                   value: item.progress,
-                                  backgroundColor: Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerHighest,
-                                  color: Theme.of(context).colorScheme.primary,
+                                  backgroundColor:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                  color: theme.colorScheme.primary,
                                 ),
                               ],
                             ),
                           ),
                           const SizedBox(width: 8),
                           Icon(
-                            Icons.play_circle_fill,
-                            color: Theme.of(context).colorScheme.primary,
-                            size: 32,
+                            Icons.play_circle_fill_rounded,
+                            color: theme.colorScheme.primary,
+                            size: 30,
                           ),
                         ],
                       ),
@@ -245,365 +768,241 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             },
           ),
         ),
-        const SizedBox(height: 16),
       ],
     );
   }
 
-  Widget _buildHorizontalSongList(
-    String title,
-    AppStrings strings,
-    List<Song> songs, {
-    VoidCallback? onSeeAll,
-  }) {
-    if (songs.isEmpty) return const SizedBox.shrink();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(title, strings, onSeeAll: onSeeAll),
-        SizedBox(
-          height: 184,
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12.0),
-            itemCount: songs.length,
-            itemBuilder: (context, index) {
-              final song = songs[index];
-              return Container(
-                width: 142,
-                margin: const EdgeInsets.symmetric(horizontal: 4.0),
-                child: InkWell(
-                  onTap: () => _playSong(song, songs),
-                  borderRadius: BorderRadius.circular(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ArtworkImage(
-                        artworkPath: song.artworkPath,
-                        width: 142,
-                        height: 132,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      const SizedBox(height: 8),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4.0),
-                        child: Text(
-                          song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4.0),
-                        child: Text(
-                          song.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-      ],
-    );
-  }
-
-  Widget _buildFavoritesSection(List<Song> songs, AppStrings strings) {
-    if (songs.isEmpty) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildSectionHeader(
-            strings.favorites,
-            strings,
-            onSeeAll: () => context.push(AppRoutes.favorites),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: Card(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () => context.push(AppRoutes.favorites),
-                child: Padding(
-                  padding: const EdgeInsets.all(20.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.favorite,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                      const SizedBox(width: 12),
-                      const Text('Heart songs to see them here'),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-      );
-    }
-    return _buildHorizontalSongList(
-      strings.favorites,
-      strings,
-      songs.take(8).toList(),
-      onSeeAll: () => context.push(AppRoutes.favorites),
-    );
-  }
-
-  Widget _buildMostPlayedSection(List<Song> songs, AppStrings strings) {
-    if (songs.isEmpty) return const SizedBox.shrink();
-
-    final topSongs = songs.take(5).toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildSectionHeader(strings.mostPlayed, strings),
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: topSongs.length,
-          itemBuilder: (context, index) {
-            final song = topSongs[index];
-            return ListTile(
-              leading: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 22,
-                    child: Text(
-                      '${index + 1}',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  ArtworkImage(
-                    artworkPath: song.artworkPath,
-                    width: 48,
-                    height: 48,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ],
-              ),
-              title: Text(
-                song.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                song.artist,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '${song.playCount} plays',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onPrimaryContainer,
-                  ),
-                ),
-              ),
-              onTap: () => _playSong(song, topSongs),
-            );
-          },
-        ),
-        const SizedBox(height: 32),
-      ],
-    );
-  }
-
-  Widget _buildEmptyState(AppStrings strings) {
-    return ListView(
-      padding: const EdgeInsets.only(top: 12, bottom: 88),
-      children: [
-        _buildQuickAccessPills(strings),
-        const SizedBox(height: 12),
-        _buildYouTubeQuickPicksSection(strings),
-        Padding(
-          padding: const EdgeInsets.all(24.0),
+  Widget _buildFallbackActionsCard(AppStrings strings) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              EmptyStateView.library(
-                onAction: () => context.go(AppRoutes.library),
+              Icon(
+                Icons.music_note_rounded,
+                size: 40,
+                color: theme.colorScheme.primary,
               ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => context.go(AppRoutes.explore),
-                icon: const Icon(Icons.explore_rounded),
-                label: const Text('Explore YouTube Music'),
+              Text(
+                strings.homeSubtitle,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => context.go(AppRoutes.explore),
+                    icon: const Icon(Icons.explore_rounded),
+                    label: Text(strings.tabYouTubeMusic),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => context.go(AppRoutes.library),
+                    icon: const Icon(Icons.library_music_outlined),
+                    label: Text(strings.scanLocalMusic),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
+  List<Song> _mergeUniqueSongs(List<Song> source) {
+    final seen = <String>{};
+    final result = <Song>[];
+    for (final s in source) {
+      if (seen.add(s.id)) {
+        result.add(s);
+      }
+    }
+    return result;
+  }
+}
+
+class _ProfileAvatar extends StatelessWidget {
+  const _ProfileAvatar({
+    required this.session,
+    required this.initials,
+    required this.size,
+  });
+
+  final YouTubeAccountSession? session;
+  final String initials;
+  final double size;
+
   @override
   Widget build(BuildContext context) {
-    final homeDataAsync = ref.watch(homeScreenDataProvider);
-    final strings = ref.watch(appStringsProvider);
-    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+    final theme = Theme.of(context);
+    final avatarUrl = session?.avatarUrl;
+    final hasUrl = avatarUrl != null &&
+        avatarUrl.trim().isNotEmpty &&
+        !Platform.environment.containsKey('FLUTTER_TEST');
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/images/app_logo.png',
-                width: 28,
-                height: 28,
-                fit: BoxFit.cover,
+    if (hasUrl) {
+      return ClipOval(
+        child: Image.network(
+          avatarUrl,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fallbackCircle(theme),
+        ),
+      );
+    }
+    return _fallbackCircle(theme);
+  }
+
+  Widget _fallbackCircle(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isDark
+            ? const Color(0xFF23232B)
+            : theme.colorScheme.surfaceContainerHighest,
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      alignment: Alignment.center,
+      child: initials.isNotEmpty
+          ? Text(
+              initials,
+              style: TextStyle(
+                fontSize: size * 0.36,
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.onSurface,
+              ),
+            )
+          : Icon(
+              Icons.person_rounded,
+              size: size * 0.52,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+    );
+  }
+}
+
+class _HomePlaylistSheet extends ConsumerWidget {
+  const _HomePlaylistSheet({
+    required this.playlist,
+    required this.onPlayQueue,
+  });
+
+  final YtmPlaylistInfo playlist;
+  final void Function(List<Song> songs, int index, {bool shuffle}) onPlayQueue;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tracksAsync = ref.watch(ytmPlaylistTracksProvider(playlist.browseId));
+    final strings = ref.watch(appStringsProvider);
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      maxChildSize: 0.94,
+      builder: (ctx, scrollCtrl) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Row(
+              children: [
+                ArtworkImage(
+                  artworkPath: playlist.thumbnailUrl,
+                  size: 54,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        playlist.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                      ),
+                      Text(
+                        playlist.subtitle.isNotEmpty
+                            ? playlist.subtitle
+                            : 'YouTube Music',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (tracksAsync.asData?.value.isNotEmpty == true) ...[
+                  IconButton(
+                    icon: const Icon(Icons.shuffle_rounded),
+                    tooltip: strings.shuffleAll,
+                    onPressed: () =>
+                        onPlayQueue(tracksAsync.asData!.value, 0, shuffle: true),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => onPlayQueue(tracksAsync.asData!.value, 0),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(strings.playAll),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: tracksAsync.when(
+              loading: () => const SongListSkeleton(itemCount: 6),
+              error: (e, _) => ErrorStateView(
+                title: 'Playlist Error',
+                message: e.toString(),
+                onRetry: () => ref
+                    .invalidate(ytmPlaylistTracksProvider(playlist.browseId)),
+              ),
+              data: (songs) => ListView.builder(
+                controller: scrollCtrl,
+                itemCount: songs.length,
+                itemBuilder: (_, idx) {
+                  final song = songs[idx];
+                  return ListTile(
+                    leading: ArtworkImage(
+                      artworkPath: song.artworkPath,
+                      size: 48,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    title: Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => onPlayQueue(songs, idx),
+                  );
+                },
               ),
             ),
-            const SizedBox(width: 10),
-            Text(strings.appTitle),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: ytmAccount?.avatarUrl != null && ytmAccount!.avatarUrl!.isNotEmpty
-                ? CircleAvatar(
-                    radius: 14,
-                    backgroundImage: NetworkImage(ytmAccount.avatarUrl!),
-                    onBackgroundImageError: (_, _) {},
-                  )
-                : const Icon(Icons.explore_outlined),
-            tooltip: strings.tabYouTubeMusic,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            onPressed: () => context.go(AppRoutes.explore),
-          ),
-          IconButton(
-            icon: const Icon(Icons.search_rounded),
-            tooltip: 'Search music',
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            onPressed: () => context.push(AppRoutes.search),
           ),
         ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: () async {
-          ref.invalidate(homeScreenDataProvider);
-          ref.invalidate(ytmTracksProvider);
-          ref.invalidate(ytmPersonalizedHomeProvider);
-        },
-        child: homeDataAsync.when(
-          loading: () => const SingleChildScrollView(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: SongListSkeleton(itemCount: 8),
-          ),
-          error: (error, stack) => Center(
-            child: ErrorStateView(
-              title: 'Unable to Load Home',
-              message: error.toString(),
-              onRetry: () => ref.invalidate(homeScreenDataProvider),
-            ),
-          ),
-          data: (data) {
-            final allEmpty = data.recentlyPlayed.isEmpty &&
-                data.recentlyAdded.isEmpty &&
-                data.favorites.isEmpty &&
-                data.mostPlayed.isEmpty &&
-                data.continueListening.isEmpty;
-
-            if (allEmpty) {
-              return _buildEmptyState(strings);
-            }
-
-            return CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 12.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _getGreeting(strings),
-                          style: Theme.of(context)
-                              .textTheme
-                              .headlineMedium
-                              ?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          strings.homeSubtitle,
-                          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _buildQuickAccessPills(strings),
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildContinueListeningSection(
-                    data.continueListening,
-                    strings,
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildYouTubeQuickPicksSection(strings),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildHorizontalSongList(
-                    strings.recentlyPlayed,
-                    strings,
-                    data.recentlyPlayed,
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildHorizontalSongList(
-                    strings.recentlyAdded,
-                    strings,
-                    data.recentlyAdded,
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildFavoritesSection(data.favorites, strings),
-                ),
-                SliverToBoxAdapter(
-                  child: _buildMostPlayedSection(data.mostPlayed, strings),
-                ),
-                const SliverToBoxAdapter(
-                  child: SizedBox(height: 92),
-                ),
-              ],
-            );
-          },
-        ),
       ),
     );
   }

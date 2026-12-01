@@ -21,7 +21,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1500));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byKey(const Key('floating_pill_nav_bar')), findsOneWidget);
+    expect(find.byKey(const Key('profile_settings_button')), findsOneWidget);
     expect(find.text('Pawse'), findsOneWidget);
   });
 }

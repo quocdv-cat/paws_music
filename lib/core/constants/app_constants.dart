@@ -44,8 +44,8 @@ const List<AppNavigationItem> appNavigationItems = <AppNavigationItem>[
   ),
   AppNavigationItem(
     label: 'Explore',
-    icon: Icons.explore_outlined,
-    selectedIcon: Icons.explore_rounded,
+    icon: Icons.grid_view_outlined,
+    selectedIcon: Icons.grid_view_rounded,
     route: AppRoutes.explore,
   ),
   AppNavigationItem(
@@ -55,9 +55,9 @@ const List<AppNavigationItem> appNavigationItems = <AppNavigationItem>[
     route: AppRoutes.library,
   ),
   AppNavigationItem(
-    label: 'Settings',
-    icon: Icons.settings_outlined,
-    selectedIcon: Icons.settings_rounded,
-    route: AppRoutes.settings,
+    label: 'Search',
+    icon: Icons.search_outlined,
+    selectedIcon: Icons.search_rounded,
+    route: AppRoutes.search,
   ),
 ];

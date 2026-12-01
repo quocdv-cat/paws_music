@@ -133,10 +133,13 @@ void main() {
       final allSongs = await songRepo.getAllSongs();
       expect(allSongs.length, equals(2));
 
-      // Render Library and verify songs appear
+      // Render Library and open Songs filter to verify songs appear
       await tester.pumpWidget(buildApp(const LibraryScreen()));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+
+      await tester.tap(find.text('Songs'));
+      await tester.pumpAndSettle();
 
       expect(find.text('First Melody'), findsOneWidget);
       expect(find.text('Second Harmony'), findsOneWidget);
@@ -153,6 +156,9 @@ void main() {
           buildApp(const LibraryScreen(), withMiniPlayer: true));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+
+      await tester.tap(find.text('Songs'));
+      await tester.pumpAndSettle();
 
       // Library shows the song
       expect(find.text('First Melody'), findsWidgets);
