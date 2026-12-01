@@ -435,6 +435,7 @@ class SettingsScreen extends ConsumerWidget {
       context,
       title: 'Glass & Appearance',
       builder: (ctx, ref, strings) {
+        final theme = Theme.of(ctx);
         final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
         final appearance = ref.watch(appearanceSettingsProvider).value ??
             const AppearanceSettings();
@@ -499,6 +500,100 @@ class SettingsScreen extends ConsumerWidget {
                   ref.read(appearanceSettingsProvider.notifier).setGlassOpacity(v),
             ),
           ],
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Text(
+              'Motion & Lyrics',
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          SwitchListTile(
+            key: const ValueKey('settings_lyrics_animation_switch'),
+            title: const Text('Lyrics Animation'),
+            subtitle: const Text(
+              'Smooth word and line motion synced with playback',
+            ),
+            value: appearance.enableLyricsAnimation,
+            onChanged: (_) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .toggleEnableLyricsAnimation(),
+          ),
+          SwitchListTile(
+            key: const ValueKey('settings_reduce_motion_switch'),
+            title: const Text('Reduce Motion'),
+            subtitle: const Text(
+              'Minimize spring physics, blur, and lyrics motion effects',
+            ),
+            value: appearance.reduceMotion,
+            onChanged: (_) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .toggleReduceMotion(),
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Glow Intensity'),
+                Text('${(appearance.glowIntensity * 100).round()}%'),
+              ],
+            ),
+          ),
+          Slider(
+            key: const ValueKey('settings_glow_intensity_slider'),
+            value: appearance.glowIntensity,
+            min: 0.0,
+            max: 1.0,
+            divisions: 20,
+            onChanged: (v) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .setGlowIntensity(v),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Lyrics Animation Speed'),
+                Text('${appearance.lyricsAnimationSpeed.toStringAsFixed(2)}x'),
+              ],
+            ),
+          ),
+          Slider(
+            key: const ValueKey('settings_lyrics_speed_slider'),
+            value: appearance.lyricsAnimationSpeed,
+            min: 0.7,
+            max: 1.4,
+            divisions: 14,
+            onChanged: (v) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .setLyricsAnimationSpeed(v),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Background Blur Intensity'),
+                Text('${(appearance.backgroundBlurIntensity * 100).round()}%'),
+              ],
+            ),
+          ),
+          Slider(
+            key: const ValueKey('settings_bg_blur_slider'),
+            value: appearance.backgroundBlurIntensity,
+            min: 0.0,
+            max: 1.5,
+            divisions: 15,
+            onChanged: (v) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .setBackgroundBlurIntensity(v),
+          ),
         ];
       },
     );

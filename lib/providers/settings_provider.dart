@@ -81,9 +81,9 @@ class AppearanceSettingsNotifier extends AsyncNotifier<AppearanceSettings> {
   }
 
   Future<void> updateSettings(AppearanceSettings settings) async {
+    state = AsyncValue.data(settings);
     final repo = ref.read(settingsRepositoryProvider);
     await repo.saveAppearanceSettings(settings);
-    state = AsyncValue.data(settings);
   }
 
   Future<void> togglePureBlack() async {
@@ -104,6 +104,35 @@ class AppearanceSettingsNotifier extends AsyncNotifier<AppearanceSettings> {
   Future<void> setGlassOpacity(double opacity) async {
     final current = state.value ?? const AppearanceSettings();
     await updateSettings(current.copyWith(glassOpacity: opacity));
+  }
+
+  Future<void> toggleEnableLyricsAnimation() async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(
+      current.copyWith(enableLyricsAnimation: !current.enableLyricsAnimation),
+    );
+  }
+
+  Future<void> toggleReduceMotion() async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(
+      current.copyWith(reduceMotion: !current.reduceMotion),
+    );
+  }
+
+  Future<void> setGlowIntensity(double intensity) async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(current.copyWith(glowIntensity: intensity));
+  }
+
+  Future<void> setLyricsAnimationSpeed(double speed) async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(current.copyWith(lyricsAnimationSpeed: speed));
+  }
+
+  Future<void> setBackgroundBlurIntensity(double intensity) async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(current.copyWith(backgroundBlurIntensity: intensity));
   }
 }
 

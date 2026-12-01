@@ -12,32 +12,94 @@ import 'artist_repository.dart';
 import 'playlist_repository.dart';
 import 'song_repository.dart';
 
+double _clampFiniteDouble(
+  double? value,
+  double fallback,
+  double min,
+  double max,
+) {
+  if (value == null || !value.isFinite) return fallback;
+  return value.clamp(min, max).toDouble();
+}
+
 class AppearanceSettings {
   const AppearanceSettings({
     this.usePureBlack = false,
     this.useGlassEffect = true,
     this.glassBlur = 16.0,
     this.glassOpacity = 0.18,
+    this.enableLyricsAnimation = true,
+    this.reduceMotion = false,
+    this.glowIntensity = 0.75,
+    this.lyricsAnimationSpeed = 1.0,
+    this.backgroundBlurIntensity = 1.0,
   });
 
   final bool usePureBlack;
   final bool useGlassEffect;
   final double glassBlur;
   final double glassOpacity;
+  final bool enableLyricsAnimation;
+  final bool reduceMotion;
+  final double glowIntensity;
+  final double lyricsAnimationSpeed;
+  final double backgroundBlurIntensity;
 
   AppearanceSettings copyWith({
     bool? usePureBlack,
     bool? useGlassEffect,
     double? glassBlur,
     double? glassOpacity,
+    bool? enableLyricsAnimation,
+    bool? reduceMotion,
+    double? glowIntensity,
+    double? lyricsAnimationSpeed,
+    double? backgroundBlurIntensity,
   }) {
     return AppearanceSettings(
       usePureBlack: usePureBlack ?? this.usePureBlack,
       useGlassEffect: useGlassEffect ?? this.useGlassEffect,
-      glassBlur: (glassBlur ?? this.glassBlur).clamp(0.0, 30.0),
-      glassOpacity: (glassOpacity ?? this.glassOpacity).clamp(0.05, 0.50),
+      glassBlur: _clampFiniteDouble(glassBlur, this.glassBlur, 0.0, 30.0),
+      glassOpacity:
+          _clampFiniteDouble(glassOpacity, this.glassOpacity, 0.05, 0.50),
+      enableLyricsAnimation:
+          enableLyricsAnimation ?? this.enableLyricsAnimation,
+      reduceMotion: reduceMotion ?? this.reduceMotion,
+      glowIntensity:
+          _clampFiniteDouble(glowIntensity, this.glowIntensity, 0.0, 1.0),
+      lyricsAnimationSpeed: _clampFiniteDouble(
+          lyricsAnimationSpeed, this.lyricsAnimationSpeed, 0.7, 1.4),
+      backgroundBlurIntensity: _clampFiniteDouble(
+          backgroundBlurIntensity, this.backgroundBlurIntensity, 0.0, 1.5),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AppearanceSettings &&
+        other.usePureBlack == usePureBlack &&
+        other.useGlassEffect == useGlassEffect &&
+        other.glassBlur == glassBlur &&
+        other.glassOpacity == glassOpacity &&
+        other.enableLyricsAnimation == enableLyricsAnimation &&
+        other.reduceMotion == reduceMotion &&
+        other.glowIntensity == glowIntensity &&
+        other.lyricsAnimationSpeed == lyricsAnimationSpeed &&
+        other.backgroundBlurIntensity == backgroundBlurIntensity;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        usePureBlack,
+        useGlassEffect,
+        glassBlur,
+        glassOpacity,
+        enableLyricsAnimation,
+        reduceMotion,
+        glowIntensity,
+        lyricsAnimationSpeed,
+        backgroundBlurIntensity,
+      );
 }
 
 class PlaybackSettings {
@@ -137,6 +199,12 @@ class SettingsRepository {
   static const _keyGlassEffect = 'settings_glass_effect';
   static const _keyGlassBlur = 'settings_glass_blur';
   static const _keyGlassOpacity = 'settings_glass_opacity';
+  static const _keyEnableLyricsAnimation = 'settings_enable_lyrics_animation';
+  static const _keyReduceMotion = 'settings_reduce_motion';
+  static const _keyGlowIntensity = 'settings_glow_intensity';
+  static const _keyLyricsAnimationSpeed = 'settings_lyrics_animation_speed';
+  static const _keyBackgroundBlurIntensity =
+      'settings_background_blur_intensity';
   static const _keyResumePlayback = 'settings_resume_playback';
   static const _keyAutoPlay = 'settings_auto_play';
   static const _keyRememberQueue = 'settings_remember_queue';
@@ -162,8 +230,18 @@ class SettingsRepository {
     return AppearanceSettings(
       usePureBlack: prefs.getBool(_keyPureBlack) ?? false,
       useGlassEffect: prefs.getBool(_keyGlassEffect) ?? true,
-      glassBlur: (prefs.getDouble(_keyGlassBlur) ?? 16.0).clamp(0.0, 30.0),
-      glassOpacity: (prefs.getDouble(_keyGlassOpacity) ?? 0.18).clamp(0.05, 0.50),
+      glassBlur:
+          _clampFiniteDouble(prefs.getDouble(_keyGlassBlur), 16.0, 0.0, 30.0),
+      glassOpacity: _clampFiniteDouble(
+          prefs.getDouble(_keyGlassOpacity), 0.18, 0.05, 0.50),
+      enableLyricsAnimation: prefs.getBool(_keyEnableLyricsAnimation) ?? true,
+      reduceMotion: prefs.getBool(_keyReduceMotion) ?? false,
+      glowIntensity:
+          _clampFiniteDouble(prefs.getDouble(_keyGlowIntensity), 0.75, 0.0, 1.0),
+      lyricsAnimationSpeed: _clampFiniteDouble(
+          prefs.getDouble(_keyLyricsAnimationSpeed), 1.0, 0.7, 1.4),
+      backgroundBlurIntensity: _clampFiniteDouble(
+          prefs.getDouble(_keyBackgroundBlurIntensity), 1.0, 0.0, 1.5),
     );
   }
 
@@ -173,6 +251,14 @@ class SettingsRepository {
     await prefs.setBool(_keyGlassEffect, settings.useGlassEffect);
     await prefs.setDouble(_keyGlassBlur, settings.glassBlur);
     await prefs.setDouble(_keyGlassOpacity, settings.glassOpacity);
+    await prefs.setBool(
+        _keyEnableLyricsAnimation, settings.enableLyricsAnimation);
+    await prefs.setBool(_keyReduceMotion, settings.reduceMotion);
+    await prefs.setDouble(_keyGlowIntensity, settings.glowIntensity);
+    await prefs.setDouble(
+        _keyLyricsAnimationSpeed, settings.lyricsAnimationSpeed);
+    await prefs.setDouble(
+        _keyBackgroundBlurIntensity, settings.backgroundBlurIntensity);
   }
 
   Future<ThemeMode> getThemeMode() async {

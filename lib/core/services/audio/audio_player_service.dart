@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,75 @@ import 'equalizer_service.dart';
 enum RepeatMode { off, all, one }
 
 enum ShuffleMode { off, on }
+
+/// Opt-in configuration for gentle volume fade-out / fade-in transitions
+/// across track switches. Disabled by default to preserve deterministic
+/// instant track switches unless explicitly enabled by the user.
+@immutable
+class AudioCrossfadeConfig {
+  const AudioCrossfadeConfig({
+    this.enabled = false,
+    this.fadeOutDuration = const Duration(milliseconds: 450),
+    this.fadeInDuration = const Duration(milliseconds: 600),
+    this.steps = 8,
+  });
+
+  final bool enabled;
+  final Duration fadeOutDuration;
+  final Duration fadeInDuration;
+  final int steps;
+
+  Duration get clampedFadeOut => Duration(
+        milliseconds: fadeOutDuration.inMilliseconds.clamp(0, 4000),
+      );
+
+  Duration get clampedFadeIn => Duration(
+        milliseconds: fadeInDuration.inMilliseconds.clamp(0, 4000),
+      );
+
+  int get clampedSteps => steps.clamp(1, 30);
+
+  factory AudioCrossfadeConfig.fromSeconds(int seconds) {
+    final clamped = seconds.clamp(0, 12);
+    if (clamped <= 0) {
+      return const AudioCrossfadeConfig(enabled: false);
+    }
+    return AudioCrossfadeConfig(
+      enabled: true,
+      fadeOutDuration:
+          Duration(milliseconds: (clamped * 350).clamp(180, 2500)),
+      fadeInDuration:
+          Duration(milliseconds: (clamped * 450).clamp(220, 3000)),
+    );
+  }
+
+  AudioCrossfadeConfig copyWith({
+    bool? enabled,
+    Duration? fadeOutDuration,
+    Duration? fadeInDuration,
+    int? steps,
+  }) {
+    return AudioCrossfadeConfig(
+      enabled: enabled ?? this.enabled,
+      fadeOutDuration: fadeOutDuration ?? this.fadeOutDuration,
+      fadeInDuration: fadeInDuration ?? this.fadeInDuration,
+      steps: steps ?? this.steps,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AudioCrossfadeConfig &&
+        other.enabled == enabled &&
+        other.fadeOutDuration == fadeOutDuration &&
+        other.fadeInDuration == fadeInDuration &&
+        other.steps == steps;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(enabled, fadeOutDuration, fadeInDuration, steps);
+}
 
 class PlayerStateModel {
   const PlayerStateModel({
@@ -115,10 +185,13 @@ class AudioPlayerService {
 
   bool _rememberQueue = true;
   int _crossfadeSeconds = 0;
+  AudioCrossfadeConfig _crossfadeConfig = const AudioCrossfadeConfig();
   bool _volumeNormalization = false;
   double _baseVolume = 1.0;
   StreamQuality _streamQuality = StreamQuality.high;
   bool _fadeCancelled = false;
+  bool _isSleepFading = false;
+  int _sleepFadeGeneration = 0;
   EqualizerState? _pendingEqualizerState;
   bool _isLoadingSource = false;
   bool _playRequestedWhileLoading = false;
@@ -129,6 +202,18 @@ class AudioPlayerService {
   static const _keyStreamQuality = 'player_stream_quality';
 
   StreamQuality get streamQuality => _streamQuality;
+  AudioCrossfadeConfig get crossfadeConfig => _crossfadeConfig;
+  bool get isSleepFading => _isSleepFading;
+
+  void setCrossfadeConfig(AudioCrossfadeConfig config) {
+    _crossfadeConfig = config;
+    if (!config.enabled) {
+      _crossfadeSeconds = 0;
+    } else if (_crossfadeSeconds == 0) {
+      _crossfadeSeconds =
+          (config.clampedFadeOut.inMilliseconds / 350).round().clamp(1, 12);
+    }
+  }
 
   Future<void> setStreamQuality(StreamQuality quality) async {
     _streamQuality = quality;
@@ -387,6 +472,7 @@ class AudioPlayerService {
   }) async {
     if (crossfadeSeconds != null) {
       _crossfadeSeconds = crossfadeSeconds.clamp(0, 12);
+      _crossfadeConfig = AudioCrossfadeConfig.fromSeconds(_crossfadeSeconds);
     }
     if (volumeNormalization != null) {
       _volumeNormalization = volumeNormalization;
@@ -644,14 +730,9 @@ class AudioPlayerService {
     _isLoadingSource = true;
     _playRequestedWhileLoading = false;
 
-    // Crossfade fade-out if enabled and currently playing
-    if (_crossfadeSeconds > 0 && _stateController.value.isPlaying) {
-      await _fadeVolume(
-        _baseVolume,
-        0.0,
-        Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)),
-        generation: gen,
-      );
+    // Opt-in gentle crossfade fade-out if enabled and currently playing
+    if (_crossfadeConfig.enabled && _stateController.value.isPlaying) {
+      await fadeOutForTrackSwitch(generation: gen);
       if (gen != _loadGeneration || _isDisposed) return;
     }
 
@@ -771,15 +852,8 @@ class AudioPlayerService {
         ),
       );
 
-      if (_crossfadeSeconds > 0) {
-        unawaited(
-          _fadeVolume(
-            0.0,
-            _baseVolume,
-            Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)),
-            generation: gen,
-          ),
-        );
+      if (_crossfadeConfig.enabled) {
+        unawaited(fadeInForTrackSwitch(generation: gen));
       }
 
       if (index + 1 < _queue.length) {
@@ -826,58 +900,141 @@ class AudioPlayerService {
     unawaited(_saveQueueState());
   }
 
+  Future<void> _setPlayerVolumeSafely(double volume) async {
+    if (_isDisposed) return;
+    final safeVolume = volume.isFinite ? volume.clamp(0.0, 1.0) : _baseVolume;
+    try {
+      await _player.setVolume(safeVolume);
+    } catch (_) {}
+  }
+
+  Future<void> fadeOutForTrackSwitch({int? generation}) async {
+    if (!_crossfadeConfig.enabled ||
+        _isDisposed ||
+        !_stateController.value.isPlaying) {
+      return;
+    }
+    final dur = _crossfadeConfig.clampedFadeOut;
+    if (dur <= Duration.zero) return;
+    await fadeVolumeRange(
+      from: _baseVolume,
+      to: 0.0,
+      duration: dur,
+      steps: _crossfadeConfig.clampedSteps,
+      generation: generation,
+    );
+  }
+
+  Future<void> fadeInForTrackSwitch({int? generation}) async {
+    if (!_crossfadeConfig.enabled || _isDisposed) {
+      return;
+    }
+    final dur = _crossfadeConfig.clampedFadeIn;
+    if (dur <= Duration.zero) {
+      await _setPlayerVolumeSafely(_baseVolume);
+      return;
+    }
+    await fadeVolumeRange(
+      from: 0.0,
+      to: _baseVolume,
+      duration: dur,
+      steps: _crossfadeConfig.clampedSteps,
+      generation: generation,
+    );
+  }
+
+  /// Smoothly interpolates player volume from [from] to [to] over [duration].
+  /// Safe against disposal, zero-duration, concurrent loads, and non-finite inputs.
+  Future<void> fadeVolumeRange({
+    required double from,
+    required double to,
+    required Duration duration,
+    int steps = 8,
+    int? generation,
+    bool smoothCurve = true,
+  }) async {
+    if (_isDisposed ||
+        (generation != null && generation != _loadGeneration)) {
+      return;
+    }
+    final safeFrom = from.isFinite ? from.clamp(0.0, 1.0) : _baseVolume;
+    final safeTo = to.isFinite ? to.clamp(0.0, 1.0) : _baseVolume;
+    if (duration <= Duration.zero) {
+      await _setPlayerVolumeSafely(safeTo);
+      return;
+    }
+    final safeSteps = steps.clamp(1, 30);
+    final stepDuration = Duration(
+      milliseconds: (duration.inMilliseconds / safeSteps).round().clamp(1, 250),
+    );
+
+    for (var i = 1; i <= safeSteps; i++) {
+      if (_isDisposed ||
+          _isSleepFading ||
+          (generation != null && generation != _loadGeneration)) {
+        break;
+      }
+      final t = i / safeSteps;
+      final eased = smoothCurve ? 0.5 - 0.5 * math.cos(math.pi * t) : t;
+      final vol = (safeFrom + (safeTo - safeFrom) * eased).clamp(0.0, 1.0);
+      await _setPlayerVolumeSafely(vol);
+      await Future<void>.delayed(stepDuration);
+    }
+  }
+
   Future<void> fadeOutAndPause({Duration duration = const Duration(seconds: 10)}) async {
+    final fadeGen = ++_sleepFadeGeneration;
     _fadeCancelled = false;
+    _isSleepFading = true;
+
+    if (_isDisposed) {
+      _isSleepFading = false;
+      return;
+    }
+
+    if (duration <= Duration.zero) {
+      if (!_fadeCancelled && fadeGen == _sleepFadeGeneration) {
+        await pause();
+      }
+      if (fadeGen == _sleepFadeGeneration) {
+        _isSleepFading = false;
+      }
+      await _setPlayerVolumeSafely(_baseVolume);
+      return;
+    }
+
     const steps = 20;
-    final stepMs = (duration.inMilliseconds / steps).round().clamp(50, 1000);
+    final stepMs = (duration.inMilliseconds / steps).round().clamp(1, 1000);
     for (var i = 1; i <= steps; i++) {
-      if (_fadeCancelled || !_stateController.value.isPlaying) {
-        try {
-          await _player.setVolume(_baseVolume);
-        } catch (_) {}
+      if (_isDisposed ||
+          _fadeCancelled ||
+          fadeGen != _sleepFadeGeneration ||
+          !_stateController.value.isPlaying) {
+        if (fadeGen == _sleepFadeGeneration) {
+          _isSleepFading = false;
+        }
+        await _setPlayerVolumeSafely(_baseVolume);
         return;
       }
       final vol = (_baseVolume * (1.0 - (i / steps))).clamp(0.0, 1.0);
-      try {
-        await _player.setVolume(vol);
-      } catch (_) {}
+      await _setPlayerVolumeSafely(vol);
       await Future<void>.delayed(Duration(milliseconds: stepMs));
     }
-    if (!_fadeCancelled) {
+    if (!_isDisposed && !_fadeCancelled && fadeGen == _sleepFadeGeneration) {
       await pause();
     }
-    try {
-      await _player.setVolume(_baseVolume);
-    } catch (_) {}
+    if (fadeGen == _sleepFadeGeneration) {
+      _isSleepFading = false;
+    }
+    await _setPlayerVolumeSafely(_baseVolume);
   }
 
   void cancelSleepFade() {
     _fadeCancelled = true;
-    try {
-      _player.setVolume(_baseVolume);
-    } catch (_) {}
-  }
-
-  Future<void> _fadeVolume(
-    double from,
-    double to,
-    Duration totalDuration, {
-    int? generation,
-  }) async {
-    const steps = 8;
-    final stepDuration = Duration(milliseconds: (totalDuration.inMilliseconds / steps).round().clamp(15, 250));
-    for (var i = 1; i <= steps; i++) {
-      if (_isDisposed || (generation != null && generation != _loadGeneration)) {
-        break;
-      }
-      final t = i / steps;
-      final vol = (from + (to - from) * t).clamp(0.0, 1.0);
-      try {
-        await _player.setVolume(vol);
-      } catch (_) {
-        break;
-      }
-      await Future<void>.delayed(stepDuration);
+    _sleepFadeGeneration++;
+    _isSleepFading = false;
+    if (!_isDisposed) {
+      unawaited(_setPlayerVolumeSafely(_baseVolume));
     }
   }
 
@@ -937,6 +1094,9 @@ class AudioPlayerService {
 
   void dispose() {
     _isDisposed = true;
+    _fadeCancelled = true;
+    _sleepFadeGeneration++;
+    _isSleepFading = false;
     for (final sub in _subscriptions) {
       sub.cancel();
     }
