@@ -38,14 +38,29 @@ class _CachedStreamEntry {
   final DateTime expiresAt;
 }
 
+class _CachedSongListEntry {
+  _CachedSongListEntry(this.songs, this.expiresAt);
+
+  final List<Song> songs;
+  final DateTime expiresAt;
+
+  bool get isValid => DateTime.now().isBefore(expiresAt);
+}
+
 class YouTubeMusicService {
-  YouTubeMusicService._internal() : _probeClient = http.Client();
+  YouTubeMusicService._internal()
+      : _ownsProbeClient = true,
+        _probeClient = http.Client();
 
   @visibleForTesting
   YouTubeMusicService.forTesting({http.Client? httpClient})
-      : _probeClient = httpClient ?? http.Client();
+      : _ownsProbeClient = httpClient == null,
+        _probeClient = httpClient ?? http.Client();
 
   static final YouTubeMusicService instance = YouTubeMusicService._internal();
+
+  static const int _maxStreamCacheEntries = 64;
+  static const int _maxQuickPicksCacheEntries = 24;
 
   static const String _visionOsUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
@@ -53,12 +68,13 @@ class YouTubeMusicService {
 
   YoutubeExplode? _ytClient;
   YoutubeExplode get _yt => _ytClient ??= YoutubeExplode();
+  final bool _ownsProbeClient;
   final http.Client _probeClient;
   String? _visitorData;
   DateTime? _visitorDataExpiresAt;
 
   final Map<String, _CachedStreamEntry> _streamCache = {};
-  final Map<String, List<Song>> _quickPicksCache = {};
+  final Map<String, _CachedSongListEntry> _quickPicksCache = {};
 
   static const Map<String, String> quickPickQueries = {
     'Top Hits': 'Top Music Hits official audio',
@@ -122,13 +138,38 @@ class YouTubeMusicService {
     return results;
   }
 
+  void _cacheStream(String key, ResolvedAudioStream stream) {
+    final now = DateTime.now();
+    _streamCache.removeWhere((_, entry) => !now.isBefore(entry.expiresAt));
+    _streamCache.remove(key);
+    _streamCache[key] = _CachedStreamEntry(
+      stream,
+      now.add(const Duration(minutes: 20)),
+    );
+    while (_streamCache.length > _maxStreamCacheEntries) {
+      _streamCache.remove(_streamCache.keys.first);
+    }
+  }
+
   Future<List<Song>> getQuickPicks(String category) async {
-    if (_quickPicksCache.containsKey(category)) {
-      return _quickPicksCache[category]!;
+    final cached = _quickPicksCache[category];
+    if (cached != null && cached.isValid) {
+      // Refresh LRU position
+      _quickPicksCache.remove(category);
+      _quickPicksCache[category] = cached;
+      return cached.songs;
     }
     final query = quickPickQueries[category] ?? '$category music';
     final songs = await searchTracks(query, limit: 15);
-    _quickPicksCache[category] = songs;
+    _quickPicksCache.removeWhere((_, entry) => !entry.isValid);
+    _quickPicksCache.remove(category);
+    _quickPicksCache[category] = _CachedSongListEntry(
+      songs,
+      DateTime.now().add(const Duration(minutes: 15)),
+    );
+    while (_quickPicksCache.length > _maxQuickPicksCacheEntries) {
+      _quickPicksCache.remove(_quickPicksCache.keys.first);
+    }
     return songs;
   }
 
@@ -164,10 +205,7 @@ class YouTubeMusicService {
       skipProbe: skipProbe,
     );
     if (visionResolved != null) {
-      _streamCache[cacheKey] = _CachedStreamEntry(
-        visionResolved,
-        DateTime.now().add(const Duration(minutes: 20)),
-      );
+      _cacheStream(cacheKey, visionResolved);
       return visionResolved;
     }
 
@@ -214,10 +252,7 @@ class YouTubeMusicService {
             mimeType: containerName == 'webm' ? 'audio/webm' : 'audio/mp4',
             requiresProxy: true,
           );
-          _streamCache[cacheKey] = _CachedStreamEntry(
-            resolved,
-            DateTime.now().add(const Duration(minutes: 20)),
-          );
+          _cacheStream(cacheKey, resolved);
           return resolved;
         }
       } catch (e) {
@@ -547,7 +582,12 @@ class YouTubeMusicService {
   }
 
   void dispose() {
+    _streamCache.clear();
+    _quickPicksCache.clear();
     _ytClient?.close();
     _ytClient = null;
+    if (_ownsProbeClient) {
+      _probeClient.close();
+    }
   }
 }

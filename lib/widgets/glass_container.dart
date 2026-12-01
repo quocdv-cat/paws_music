@@ -29,7 +29,8 @@ class GlassContainer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appearance =
-        ref.watch(appearanceSettingsProvider).value ?? const AppearanceSettings();
+        ref.watch(appearanceSettingsProvider.select((s) => s.value)) ??
+            const AppearanceSettings();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final effectiveRadius = borderRadius ?? BorderRadius.circular(16);

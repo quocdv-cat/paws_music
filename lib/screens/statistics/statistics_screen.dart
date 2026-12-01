@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/constants/app_constants.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/error_state_view.dart';
 import '../../widgets/song_list_tile.dart';
 
 class StatisticsScreen extends ConsumerStatefulWidget {
@@ -41,7 +42,11 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
       ),
       body: statsAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Error: $e')),
+        error: (e, _) => ErrorStateView(
+          title: 'Statistics Error',
+          message: e.toString(),
+          onRetry: () => ref.invalidate(detailedStatisticsProvider),
+        ),
         data: (stats) {
           final totalHours = (stats.totalListeningTimeMs / (1000 * 60 * 60)).toStringAsFixed(1);
 
@@ -348,6 +353,7 @@ class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   bool shouldRebuild(_SliverAppBarDelegate oldDelegate) {
-    return false;
+    return oldDelegate._backgroundColor != _backgroundColor ||
+        oldDelegate._tabBar != _tabBar;
   }
 }

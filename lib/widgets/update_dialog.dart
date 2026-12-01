@@ -77,8 +77,8 @@ class AppUpdateDialog extends ConsumerWidget {
           ],
         ),
         content: SingleChildScrollView(
-          child: SizedBox(
-            width: 360,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
             child: _buildBody(context, state, strings, manifest),
           ),
         ),

@@ -26,7 +26,7 @@ final isPlayingProvider = StreamProvider.autoDispose<bool>((ref) {
 /// Fine-grained stream: Emits playback position and duration for the scrubber slider ONLY.
 final playbackProgressProvider = StreamProvider.autoDispose<({Duration position, Duration duration})>((ref) {
   final svc = ref.watch(audioPlayerServiceProvider);
-  return svc.stateStream.map((s) => (position: s.position, duration: s.duration));
+  return svc.stateStream.map((s) => (position: s.position, duration: s.duration)).distinct();
 });
 
 /// Fine-grained stream: Emits boolean indicating whether a track is currently loaded.

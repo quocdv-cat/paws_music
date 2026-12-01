@@ -36,10 +36,12 @@ class FavoritesRepository {
 
   /// Get count of favorite songs
   Future<int> getFavoritesCount() async {
-    final songs = await (_db.select(_db.musicSongs)
-          ..where((s) => s.isFavorite.equals(true)))
-        .get();
-    return songs.length;
+    final countCol = _db.musicSongs.id.count();
+    final row = await (_db.selectOnly(_db.musicSongs)
+          ..addColumns([countCol])
+          ..where(_db.musicSongs.isFavorite.equals(true)))
+        .getSingle();
+    return row.read(countCol) ?? 0;
   }
 
   /// Check if a song is favorite

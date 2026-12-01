@@ -91,10 +91,11 @@ class HistoryScreen extends ConsumerWidget {
                         color: theme.colorScheme.error,
                         alignment: Alignment.centerRight,
                         padding: const EdgeInsets.only(right: 20),
-                        child: const Icon(Icons.delete_rounded, color: Colors.white),
+                        child: Icon(Icons.delete_rounded, color: theme.colorScheme.onError),
                       ),
                       onDismissed: (_) async {
                         await ref.read(historyRepositoryProvider).deleteHistoryEntry(entry.id);
+                        if (!context.mounted) return;
                         ref.invalidate(filteredHistoryProvider);
                       },
                       child: SongListTile(
@@ -113,6 +114,7 @@ class HistoryScreen extends ConsumerWidget {
                         },
                         onFavoriteToggle: () async {
                           await ref.read(favoritesRepositoryProvider).toggleFavorite(entry.song.id);
+                          if (!context.mounted) return;
                           ref.invalidate(favoriteSongsProvider);
                           ref.invalidate(filteredHistoryProvider);
                         },
@@ -138,6 +140,7 @@ class HistoryScreen extends ConsumerWidget {
     return ChoiceChip(
       label: Text(label),
       selected: isSelected,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       onSelected: (_) {
         ref.read(historyPeriodProvider.notifier).setPeriod(period);
       },
@@ -184,13 +187,12 @@ class HistoryScreen extends ConsumerWidget {
 
     if (confirmed == true) {
       await ref.read(historyRepositoryProvider).clearAllHistory();
+      if (!context.mounted) return;
       ref.invalidate(filteredHistoryProvider);
       ref.invalidate(recentlyPlayedProvider);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Listening history cleared')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Listening history cleared')),
+      );
     }
   }
 }

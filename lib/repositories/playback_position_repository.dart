@@ -9,27 +9,13 @@ class PlaybackPositionRepository {
 
   /// Save playback position for a song
   Future<void> savePosition(String songId, int positionMs) async {
-    final existing = await (_db.select(_db.playbackPositions)
-          ..where((p) => p.songId.equals(songId)))
-        .getSingleOrNull();
-
-    if (existing != null) {
-      await (_db.update(_db.playbackPositions)
-            ..where((p) => p.songId.equals(songId)))
-          .write(
-        PlaybackPositionsCompanion(
-          positionMs: Value(positionMs),
-          lastUpdated: Value(DateTime.now()),
-        ),
-      );
-    } else {
-      await _db.into(_db.playbackPositions).insert(
-        PlaybackPositionsCompanion(
-          songId: Value(songId),
-          positionMs: Value(positionMs),
-        ),
-      );
-    }
+    await _db.into(_db.playbackPositions).insertOnConflictUpdate(
+      PlaybackPositionsCompanion(
+        songId: Value(songId),
+        positionMs: Value(positionMs),
+        lastUpdated: Value(DateTime.now()),
+      ),
+    );
   }
 
   /// Get playback position for a song
@@ -61,15 +47,21 @@ class PlaybackPositionRepository {
   /// Get recently played songs with positions (for "Continue Listening")
   Future<List<SongWithPosition>> getRecentlyPlayedWithPositions({int limit = 10}) async {
     final rows = await (_db.select(_db.playbackPositions)
+          ..where((p) => p.positionMs.isBiggerThanValue(0))
           ..orderBy([(t) => OrderingTerm(expression: t.lastUpdated, mode: OrderingMode.desc)])
           ..limit(limit))
         .get();
 
+    if (rows.isEmpty) return const [];
+    final songIds = rows.map((r) => r.songId).toSet().toList();
+    final songRows = await (_db.select(_db.musicSongs)
+          ..where((s) => s.id.isIn(songIds)))
+        .get();
+    final songsById = {for (final s in songRows) s.id: s};
+
     final result = <SongWithPosition>[];
     for (final row in rows) {
-      final song = await (_db.select(_db.musicSongs)
-            ..where((s) => s.id.equals(row.songId)))
-          .getSingleOrNull();
+      final song = songsById[row.songId];
       if (song != null && row.positionMs > 0) {
         result.add(
           SongWithPosition(

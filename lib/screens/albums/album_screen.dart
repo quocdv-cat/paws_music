@@ -42,7 +42,11 @@ class AlbumScreen extends ConsumerWidget {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.album_outlined, size: 64, color: Colors.grey),
+                  Icon(
+                    Icons.album_outlined,
+                    size: 64,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                   const SizedBox(height: 16),
                   Text('Album not found', style: theme.textTheme.titleLarge),
                   const SizedBox(height: 8),
@@ -83,18 +87,31 @@ class AlbumScreen extends ConsumerWidget {
                       const SizedBox(height: 6),
 
                       // Artist (Tappable to open Artist Screen)
-                      InkWell(
-                        onTap: () {
-                          context.push('${AppRoutes.artist}?artistName=${Uri.encodeComponent(info.artist)}');
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          child: Text(
-                            info.artist,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: theme.colorScheme.primary,
-                              fontWeight: FontWeight.w600,
+                      Semantics(
+                        button: true,
+                        label: 'View artist ${info.artist}',
+                        child: InkWell(
+                          onTap: () {
+                            context.push('${AppRoutes.artist}?artistName=${Uri.encodeComponent(info.artist)}');
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minWidth: kMinInteractiveDimension,
+                              minHeight: kMinInteractiveDimension,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              child: Center(
+                                widthFactor: 1.0,
+                                child: Text(
+                                  info.artist,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: theme.colorScheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -115,12 +132,18 @@ class AlbumScreen extends ConsumerWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(88, kMinInteractiveDimension),
+                            ),
                             onPressed: () => _playAlbum(ref, context, songs, 0),
                             icon: const Icon(Icons.play_arrow_rounded),
                             label: const Text('Play'),
                           ),
                           const SizedBox(width: 16),
                           FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(88, kMinInteractiveDimension),
+                            ),
                             onPressed: () => _shuffleAlbum(ref, context, songs),
                             icon: const Icon(Icons.shuffle_rounded),
                             label: const Text('Shuffle'),
@@ -147,6 +170,7 @@ class AlbumScreen extends ConsumerWidget {
                       onTap: () => _playAlbum(ref, context, songs, index),
                       onFavoriteToggle: () async {
                         await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                        if (!context.mounted) return;
                         ref.invalidate(favoriteSongsProvider);
                         ref.invalidate(albumDetailsProvider(albumName));
                       },

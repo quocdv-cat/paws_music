@@ -6,12 +6,17 @@ import '../repositories/lyrics_repository.dart';
 import 'player_provider.dart';
 
 final lyricsRepositoryProvider = Provider<LyricsRepository>((ref) {
-  return LyricsRepository();
+  final repo = LyricsRepository();
+  ref.onDispose(repo.close);
+  return repo;
 });
 
 class LyricsDelayNotifier extends Notifier<int> {
+  bool _hasLocalOverride = false;
+
   @override
   int build() {
+    _hasLocalOverride = false;
     _loadSaved();
     return 0;
   }
@@ -19,17 +24,20 @@ class LyricsDelayNotifier extends Notifier<int> {
   Future<void> _loadSaved() async {
     try {
       final saved = await ref.read(lyricsRepositoryProvider).getLyricsDelayMs();
+      if (!ref.mounted || _hasLocalOverride) return;
       state = saved;
     } catch (_) {}
   }
 
   Future<void> adjust(int deltaMs) async {
+    _hasLocalOverride = true;
     final next = (state + deltaMs).clamp(-3000, 3000);
     state = next;
     await ref.read(lyricsRepositoryProvider).setLyricsDelayMs(next);
   }
 
   Future<void> reset() async {
+    _hasLocalOverride = true;
     state = 0;
     await ref.read(lyricsRepositoryProvider).setLyricsDelayMs(0);
   }
@@ -47,7 +55,9 @@ final songLyricsProvider =
 
 final currentSongLyricsProvider =
     FutureProvider<ParsedLyrics?>((ref) async {
-  final currentSong = ref.watch(currentSongProvider).asData?.value;
+  final currentSong = ref.watch(
+    currentSongProvider.select((async) => async.asData?.value),
+  );
   if (currentSong == null) return null;
 
   final repository = ref.watch(lyricsRepositoryProvider);
@@ -55,8 +65,12 @@ final currentSongLyricsProvider =
 });
 
 final activeLyricIndexProvider = Provider<int>((ref) {
-  final progress = ref.watch(playbackProgressProvider).asData?.value;
-  final lyrics = ref.watch(currentSongLyricsProvider).asData?.value;
+  final progress = ref.watch(
+    playbackProgressProvider.select((async) => async.asData?.value),
+  );
+  final lyrics = ref.watch(
+    currentSongLyricsProvider.select((async) => async.asData?.value),
+  );
   final delayMs = ref.watch(lyricsDelayMsProvider);
 
   if (progress == null || lyrics == null || !lyrics.isSynced) {

@@ -29,8 +29,11 @@ class PlaybackTracker {
   Timer? _positionSaveTimer;
   int _lastKnownPositionMs = 0;
   String? _currentTrackingSongId;
+  bool _disposed = false;
 
   void start() {
+    _disposed = false;
+    _subscription?.cancel();
     _subscription = playerService.stateStream.listen(_onStateChanged);
   }
 
@@ -67,14 +70,17 @@ class PlaybackTracker {
   }
 
   Future<void> _recordSongPlayed(String songId) async {
+    if (_disposed) return;
     try {
       // Record in history
       await historyRepository.recordPlayedSong(songId);
+      if (_disposed) return;
 
       // Increment play count
       final song = await (database.select(database.musicSongs)
             ..where((s) => s.id.equals(songId)))
           .getSingleOrNull();
+      if (_disposed) return;
       if (song != null) {
         await (database.update(database.musicSongs)
               ..where((s) => s.id.equals(songId)))
@@ -89,6 +95,7 @@ class PlaybackTracker {
 
   void _startPositionTimer() {
     _stopPositionTimer();
+    if (_disposed) return;
     _positionSaveTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => _saveCurrentPosition(),
@@ -101,6 +108,7 @@ class PlaybackTracker {
   }
 
   Future<void> _saveCurrentPosition() async {
+    if (_disposed) return;
     final songId = _currentTrackingSongId;
     if (songId == null || _lastKnownPositionMs <= 0) return;
 
@@ -112,7 +120,9 @@ class PlaybackTracker {
   }
 
   void dispose() {
+    _disposed = true;
     _subscription?.cancel();
+    _subscription = null;
     _stopPositionTimer();
   }
 }

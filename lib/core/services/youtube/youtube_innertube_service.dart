@@ -50,12 +50,20 @@ class YouTubeInnerTubeException implements Exception {
 
 class YouTubeInnerTubeService {
   YouTubeInnerTubeService({http.Client? client})
-      : _client = client ?? http.Client();
+      : _ownsClient = client == null,
+        _client = client ?? http.Client();
 
   static const String _baseUrl = 'https://music.youtube.com/youtubei/v1';
   static const String _clientVersion = '1.20260101.01.00';
 
+  final bool _ownsClient;
   final http.Client _client;
+
+  void close() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   Map<String, dynamic> _buildContext(YouTubeAccountSession session) {
     return {

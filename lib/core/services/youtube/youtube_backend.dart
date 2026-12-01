@@ -37,6 +37,9 @@ class YouTubeBackend {
   static const Duration _streamTtl = Duration(minutes: 15);
   static const Duration _feedTtl = Duration(minutes: 5);
   static const Duration _relatedTtl = Duration(minutes: 10);
+  static const int _maxStreamCacheEntries = 64;
+  static const int _maxSongListCacheEntries = 64;
+  static const int _maxPlaylistsCacheEntries = 32;
 
   final YouTubeAuthService _authService;
   final YouTubeInnerTubeService _innerTubeService;
@@ -47,6 +50,34 @@ class YouTubeBackend {
   final Map<String, Future<ResolvedAudioStream>> _inflightStreamResolves = {};
   final Map<String, _TtlEntry<List<Song>>> _songListCache = {};
   final Map<String, _TtlEntry<List<YtmPlaylistInfo>>> _playlistsCache = {};
+
+  T? _getBoundedTtl<T>(Map<String, _TtlEntry<T>> cache, String key) {
+    final entry = cache[key];
+    if (entry == null) return null;
+    if (!entry.isValid) {
+      cache.remove(key);
+      return null;
+    }
+    // Refresh LRU order on hit
+    cache.remove(key);
+    cache[key] = entry;
+    return entry.value;
+  }
+
+  void _putBoundedTtl<T>(
+    Map<String, _TtlEntry<T>> cache,
+    String key,
+    T value,
+    Duration ttl,
+    int maxEntries,
+  ) {
+    cache.removeWhere((_, e) => !e.isValid);
+    cache.remove(key);
+    cache[key] = _TtlEntry(value, DateTime.now().add(ttl));
+    while (cache.length > maxEntries) {
+      cache.remove(cache.keys.first);
+    }
+  }
 
   // ==================== Auth & Profile ====================
 
@@ -94,10 +125,8 @@ class YouTubeBackend {
     if (forceRefresh) {
       _streamCache.remove(key);
     } else {
-      final cached = _streamCache[key];
-      if (cached != null && cached.isValid) {
-        return cached.value;
-      }
+      final cached = _getBoundedTtl(_streamCache, key);
+      if (cached != null) return cached;
     }
 
     final inflight = _inflightStreamResolves[key];
@@ -126,9 +155,12 @@ class YouTubeBackend {
         ? await resolver(videoId, quality: quality)
         : await _musicService.resolveAudioStream(videoId, quality: quality);
 
-    _streamCache[cacheKey] = _TtlEntry(
+    _putBoundedTtl(
+      _streamCache,
+      cacheKey,
       resolved,
-      DateTime.now().add(_streamTtl),
+      _streamTtl,
+      _maxStreamCacheEntries,
     );
     return resolved;
   }
@@ -166,15 +198,18 @@ class YouTubeBackend {
     if (category == 'For You' && session != null && session.isValid) {
       final homeKey = 'home_for_you_${session.visitorData}';
       if (!forceRefresh) {
-        final cached = _songListCache[homeKey];
-        if (cached != null && cached.isValid) return cached.value;
+        final cached = _getBoundedTtl(_songListCache, homeKey);
+        if (cached != null) return cached;
       }
       try {
         final songs = await _innerTubeService.getPersonalizedHome(session);
         if (songs.isNotEmpty) {
-          _songListCache[homeKey] = _TtlEntry(
+          _putBoundedTtl(
+            _songListCache,
+            homeKey,
             songs,
-            DateTime.now().add(_feedTtl),
+            _feedTtl,
+            _maxSongListCacheEntries,
           );
           return songs;
         }
@@ -190,12 +225,18 @@ class YouTubeBackend {
 
     final key = 'quick_picks_$category';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _musicService.getQuickPicks(category);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -205,12 +246,18 @@ class YouTubeBackend {
   }) async {
     final key = 'personalized_home_${session.visitorData}';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _innerTubeService.getPersonalizedHome(session);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -220,12 +267,18 @@ class YouTubeBackend {
   }) async {
     final key = 'explore_feed_${session.visitorData}';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _innerTubeService.getExploreSongs(session);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -235,12 +288,18 @@ class YouTubeBackend {
   }) async {
     const key = 'user_liked_songs';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _innerTubeService.getLikedSongs(session);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -250,12 +309,18 @@ class YouTubeBackend {
   }) async {
     const key = 'user_playlists';
     if (!forceRefresh) {
-      final cached = _playlistsCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_playlistsCache, key);
+      if (cached != null) return cached;
     }
 
     final playlists = await _innerTubeService.getUserPlaylists(session);
-    _playlistsCache[key] = _TtlEntry(playlists, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _playlistsCache,
+      key,
+      playlists,
+      _feedTtl,
+      _maxPlaylistsCacheEntries,
+    );
     return playlists;
   }
 
@@ -267,8 +332,8 @@ class YouTubeBackend {
   }) async {
     final key = 'playlist_tracks_$browseId';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _innerTubeService.getPlaylistTracks(
@@ -276,7 +341,13 @@ class YouTubeBackend {
       browseId,
       playlistTitle: playlistTitle,
     );
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -290,12 +361,18 @@ class YouTubeBackend {
 
     final key = 'search_${trimmed.toLowerCase()}_$limit';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _musicService.searchTracks(trimmed, limit: limit);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_feedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _feedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 
@@ -306,12 +383,18 @@ class YouTubeBackend {
   }) async {
     final key = 'related_${videoId}_$limit';
     if (!forceRefresh) {
-      final cached = _songListCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      final cached = _getBoundedTtl(_songListCache, key);
+      if (cached != null) return cached;
     }
 
     final songs = await _musicService.getRelatedSongs(videoId, limit: limit);
-    _songListCache[key] = _TtlEntry(songs, DateTime.now().add(_relatedTtl));
+    _putBoundedTtl(
+      _songListCache,
+      key,
+      songs,
+      _relatedTtl,
+      _maxSongListCacheEntries,
+    );
     return songs;
   }
 

@@ -98,61 +98,68 @@ class BackupService {
   }
 
   Future<BackupRestoreResult> restoreFromJsonString(String jsonStr) async {
-    final data = jsonDecode(jsonStr) as Map<String, dynamic>;
+    final decoded = jsonDecode(jsonStr);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Backup JSON root must be an object.');
+    }
+    final data = decoded;
     final allSongs = await _database.select(_database.musicSongs).get();
     final songByPath = {
       for (final s in allSongs) s.filePath.toLowerCase(): s,
     };
 
     var favoritesRestored = 0;
-    final favPaths = (data['favorites'] as List<dynamic>? ?? [])
-        .whereType<String>()
-        .map((e) => e.toLowerCase());
-    for (final path in favPaths) {
-      final song = songByPath[path];
-      if (song != null) {
-        await (_database.update(_database.musicSongs)
-              ..where((t) => t.id.equals(song.id)))
-            .write(const MusicSongsCompanion(isFavorite: Value(true)));
-        favoritesRestored++;
-      }
-    }
-
     var playlistsRestored = 0;
-    final playlists = data['playlists'] as List<dynamic>? ?? [];
-    for (final item in playlists) {
-      if (item is! Map<String, dynamic>) continue;
-      final id = item['id'] as String?;
-      final name = item['name'] as String?;
-      if (id == null || name == null || name.trim().isEmpty) continue;
 
-      await _database.into(_database.playlists).insert(
-            PlaylistsCompanion(
-              id: Value(id),
-              name: Value(name),
-              description: Value(item['description'] as String? ?? ''),
-            ),
-            mode: InsertMode.insertOrIgnore,
-          );
-
-      final songPaths = (item['songPaths'] as List<dynamic>? ?? [])
-          .whereType<String>();
-      var pos = 0;
-      for (final sp in songPaths) {
-        final song = songByPath[sp.toLowerCase()];
+    await _database.transaction(() async {
+      final favPaths = (data['favorites'] as List<dynamic>? ?? [])
+          .whereType<String>()
+          .map((e) => e.toLowerCase());
+      for (final path in favPaths) {
+        final song = songByPath[path];
         if (song != null) {
-          await _database.into(_database.playlistEntries).insert(
-                PlaylistEntriesCompanion(
-                  playlistId: Value(id),
-                  songId: Value(song.id),
-                  position: Value(pos++),
-                ),
-                mode: InsertMode.insertOrIgnore,
-              );
+          await (_database.update(_database.musicSongs)
+                ..where((t) => t.id.equals(song.id)))
+              .write(const MusicSongsCompanion(isFavorite: Value(true)));
+          favoritesRestored++;
         }
       }
-      playlistsRestored++;
-    }
+
+      final playlists = data['playlists'] as List<dynamic>? ?? [];
+      for (final item in playlists) {
+        if (item is! Map<String, dynamic>) continue;
+        final id = item['id'] as String?;
+        final name = item['name'] as String?;
+        if (id == null || name == null || name.trim().isEmpty) continue;
+
+        await _database.into(_database.playlists).insert(
+              PlaylistsCompanion(
+                id: Value(id),
+                name: Value(name),
+                description: Value(item['description'] as String? ?? ''),
+              ),
+              mode: InsertMode.insertOrIgnore,
+            );
+
+        final songPaths = (item['songPaths'] as List<dynamic>? ?? [])
+            .whereType<String>();
+        var pos = 0;
+        for (final sp in songPaths) {
+          final song = songByPath[sp.toLowerCase()];
+          if (song != null) {
+            await _database.into(_database.playlistEntries).insert(
+                  PlaylistEntriesCompanion(
+                    playlistId: Value(id),
+                    songId: Value(song.id),
+                    position: Value(pos++),
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+          }
+        }
+        playlistsRestored++;
+      }
+    });
 
     if (data['equalizer'] is Map<String, dynamic>) {
       final prefs = await SharedPreferences.getInstance();

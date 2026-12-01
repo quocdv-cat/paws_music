@@ -299,6 +299,7 @@ class SettingsRepository {
       final filePath = row.read(database.musicSongs.filePath);
       if (id != null && filePath != null && filePath.isNotEmpty) {
         final isRemote = filePath.startsWith('ytm://') ||
+            filePath.startsWith('content://') ||
             filePath.startsWith('http://') ||
             filePath.startsWith('https://');
         if (!isRemote && !File(filePath).existsSync()) {
@@ -328,12 +329,11 @@ class SettingsRepository {
   Future<void> clearArtworkCache() async {
     try {
       final tempDir = await getTemporaryDirectory();
-      if (tempDir.existsSync()) {
-        final entities = tempDir.listSync(recursive: true);
-        for (final entity in entities) {
+      if (await tempDir.exists()) {
+        await for (final entity in tempDir.list(recursive: true, followLinks: false)) {
           if (entity is File && (entity.path.endsWith('.jpg') || entity.path.endsWith('.png'))) {
             try {
-              entity.deleteSync();
+              await entity.delete();
             } catch (_) {}
           }
         }

@@ -13,6 +13,8 @@ class YouTubeStreamProxy {
 
   static final YouTubeStreamProxy instance = YouTubeStreamProxy();
 
+  static const int maxRegisteredStreams = 16;
+
   final int chunkSizeBytes;
 
   final Map<String, ResolvedAudioStream> _streams = {};
@@ -23,10 +25,14 @@ class YouTubeStreamProxy {
 
   bool get isRunning => _server != null;
   int? get port => _server?.port;
+  int get registeredStreamCount => _streams.length;
 
   Future<void> ensureStarted() {
     if (_server != null) return Future.value();
-    return _startFuture ??= _start();
+    return _startFuture ??= _start().catchError((Object e) {
+      _startFuture = null;
+      throw e;
+    });
   }
 
   Future<void> _start() async {
@@ -45,7 +51,11 @@ class YouTubeStreamProxy {
     required ResolvedAudioStream stream,
   }) async {
     await ensureStarted();
+    _streams.remove(key);
     _streams[key] = stream;
+    while (_streams.length > maxRegisteredStreams) {
+      _streams.remove(_streams.keys.first);
+    }
     _registrationSeq++;
     return Uri.http(
       '127.0.0.1:${_server!.port}',
@@ -186,7 +196,11 @@ class YouTubeStreamProxy {
           if (!completer.isCompleted) completer.complete();
         });
 
-        await completer.future;
+        try {
+          await completer.future;
+        } finally {
+          await sub.cancel();
+        }
         if (receivedInChunk == 0) break;
         cursor += receivedInChunk;
       }
