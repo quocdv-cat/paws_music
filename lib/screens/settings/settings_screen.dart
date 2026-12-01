@@ -42,7 +42,7 @@ class SettingsScreen extends ConsumerWidget {
 
     final isSignedIn = ytmAccount != null && ytmAccount.isValid;
     final initials = _initialsFromName(ytmAccount?.accountName);
-    final versionLabel = updateState.currentVersion?.versionName ?? '1.5.1';
+    final versionLabel = updateState.currentVersion?.versionName ?? '1.6.0';
 
     final updateCardSubtitle = switch (updateState.status) {
       UpdateStatus.idle => strings.checkForUpdates,
@@ -839,7 +839,7 @@ class SettingsScreen extends ConsumerWidget {
                         const SizedBox(height: 4),
                         Text(
                           updateState.currentVersion?.displayVersion ??
-                              '1.5.1 (Build 9)',
+                              '1.6.0 (Build 10)',
                           style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
                                 color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                               ),
@@ -864,7 +864,7 @@ class SettingsScreen extends ConsumerWidget {
               context: ctx,
               applicationName: strings.appTitle,
               applicationVersion:
-                  updateState.currentVersion?.displayVersion ?? '1.5.1+9',
+                  updateState.currentVersion?.displayVersion ?? '1.6.0+10',
               applicationIcon: Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: ClipRRect(
@@ -1429,7 +1429,7 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
-    final current = state.currentVersion?.displayVersion ?? '1.5.1 (Build 9)';
+    final current = state.currentVersion?.displayVersion ?? '1.6.0 (Build 10)';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''

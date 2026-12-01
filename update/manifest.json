@@ -1,16 +1,16 @@
 {
-  "versionCode": 9,
-  "versionName": "1.5.1",
+  "versionCode": 10,
+  "versionName": "1.6.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.5.1/app-release.apk",
-  "sha256": "7AD5FADF81BEA129A21E0C0705FD23135D1CBE12CD70D4D8EE03170F285BD002",
-  "fileSize": 74778976,
-  "releaseDate": "2026-12-01",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.6.0/app-release.apk",
+  "sha256": "7CE195DC038139025BF856EF48344090D9C7C82E845343F6C41257BA146B4B01",
+  "fileSize": 75336312,
+  "releaseDate": "2026-12-02",
   "changelog": [
-    "Chi tiết Playlist toàn màn hình kiểu Square với ảnh bìa / ghép 4 ảnh tràn viền, nút Tìm kiếm & Thêm kính mờ, Phát và Trộn bài cho cả Playlist cục bộ và YouTube Music",
-    "Thêm tab Radio riêng biệt (Mix từ YouTube Music & Đài trực tuyến) cùng thanh điều hướng pill kính mờ 5 tab và màn hình Tìm kiếm mới",
-    "Nâng cấp toàn diện giao diện Player OLED, Lời bài hát Karaoke đồng bộ, Equalizer đường cong tần số và Hàng đợi phát",
-    "Tối ưu hiệu năng DB, xử lý rò rỉ bộ nhớ, giới hạn cache, sửa lỗi điều hướng/edge-case và nâng cao khả năng truy cập (144/144 test pass)",
-    "Cập nhật hoàn chỉnh tài liệu README.md cho thương hiệu Pawse"
+    "Thiết kế lại toàn bộ màn hình Phát nhạc 5 tab kiểu Square OLED (Đang phát ảnh bìa HD full-bleed, Lời bài hát, Hàng đợi kéo thả, Hiệu ứng tốc độ/cao độ/độ vang/hẹn giờ tắt, Ghi công)",
+    "Lyrics Animation Engine 60-120Hz đồng bộ playback thực: tô sáng từng từ và từng chữ cho từ dài, glow động, Spring Physics, Focus/Blur và tự cuộn thông minh",
+    "Hệ thống Motion Design đồng bộ (AppMotion, SpringAnimatedScale/Offset, PressableScale) cùng nâng cấp Liquid Glass, MiniPlayer, Artwork transition và AppRouter",
+    "Bổ sung tùy chỉnh Motion & Lyrics (Enable Lyrics Animation, Reduce Motion, Glow Intensity, Animation Speed, Background Blur Intensity) lưu bền vững trong Settings",
+    "Kiểm thử toàn diện đạt 183/183 tests pass và xác nhận trực quan 5 tab Player trên Android"
   ]
 }
