@@ -1,0 +1,257 @@
+package com.example.paws_music
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+
+class YouTubeLoginActivity : Activity() {
+    companion object {
+        const val EXTRA_COOKIE = "cookie"
+        const val EXTRA_VISITOR_DATA = "visitorData"
+        const val EXTRA_DATA_SYNC_ID = "dataSyncId"
+
+        private const val YTM_ORIGIN = "https://music.youtube.com"
+        private const val LOGIN_URL =
+            "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en"
+    }
+
+    private lateinit var webView: WebView
+    private lateinit var progressBar: ProgressBar
+    private var completed = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#121212"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top toolbar
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#1E1E1E"))
+            setPadding(dp(8), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 18f
+            minWidth = dp(44)
+            minimumWidth = dp(44)
+            setOnClickListener {
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Sign in to YouTube Music"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val doneBtn = Button(this).apply {
+            text = "Done"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#D32F2F"))
+            textSize = 13f
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setOnClickListener {
+                tryCompleteLogin(webView.url, forceToastOnMissing = true)
+            }
+        }
+
+        toolbar.addView(closeBtn)
+        toolbar.addView(titleView)
+        toolbar.addView(doneBtn)
+
+        progressBar = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(3)
+            )
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            // Remove WebView marker so Google OAuth accepts the session cleanly
+            val ua = userAgentString ?: ""
+            userAgentString = ua.replace("; wv", "").replace("Version/4.0 ", "")
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                // Stay inside WebView for http/https navigations
+                return !(url.startsWith("https://") || url.startsWith("http://"))
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                tryCompleteLogin(url, forceToastOnMissing = false)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                tryCompleteLogin(url, forceToastOnMissing = false)
+            }
+        }
+
+        root.addView(toolbar)
+        root.addView(progressBar)
+        root.addView(webView)
+        setContentView(root)
+
+        webView.loadUrl(LOGIN_URL)
+    }
+
+    private fun tryCompleteLogin(currentUrl: String?, forceToastOnMissing: Boolean) {
+        if (completed) return
+        val url = currentUrl ?: ""
+        val onYtm = url.startsWith(YTM_ORIGIN)
+        if (!onYtm && !forceToastOnMissing) return
+
+        val cookieManager = CookieManager.getInstance()
+        val cookie = cookieManager.getCookie(YTM_ORIGIN) ?: ""
+        val hasSapisid = cookie.contains("SAPISID=") || cookie.contains("__Secure-3PAPISID=")
+
+        if (!hasSapisid || !onYtm) {
+            if (forceToastOnMissing) {
+                Toast.makeText(
+                    this,
+                    "Please finish signing in to YouTube Music first.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        completed = true
+        cookieManager.flush()
+
+        val js = """
+            (function() {
+              try {
+                var ytcfgObj = window.ytcfg;
+                var visitorData = ytcfgObj && ytcfgObj.get ? (ytcfgObj.get('VISITOR_DATA') || '') : '';
+                var dataSyncId = ytcfgObj && ytcfgObj.get ? (ytcfgObj.get('DATASYNC_ID') || '') : '';
+                return JSON.stringify({ visitorData: visitorData, dataSyncId: dataSyncId });
+              } catch (e) {
+                return JSON.stringify({ visitorData: '', dataSyncId: '' });
+              }
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js) { rawResult ->
+            var visitorData = ""
+            var dataSyncId = ""
+            if (!rawResult.isNullOrBlank() && rawResult != "null") {
+                try {
+                    val decoded = JSONArray("[$rawResult]").getString(0)
+                    val obj = JSONObject(decoded)
+                    visitorData = obj.optString("visitorData", "")
+                    dataSyncId = obj.optString("dataSyncId", "")
+                } catch (_: Exception) {
+                }
+            }
+
+            val resultIntent = Intent().apply {
+                putExtra(EXTRA_COOKIE, cookie)
+                putExtra(EXTRA_VISITOR_DATA, visitorData)
+                putExtra(EXTRA_DATA_SYNC_ID, dataSyncId)
+            }
+            setResult(RESULT_OK, resultIntent)
+            finish()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            setResult(RESULT_CANCELED)
+            super.onBackPressed()
+        }
+    }
+
+    override fun onDestroy() {
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.destroy()
+        }
+        super.onDestroy()
+    }
+}

@@ -9,7 +9,8 @@ import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/core/services/lyrics/lrc_parser.dart';
 import 'package:paws_music/core/services/lyrics/lrclib_service.dart';
-import 'package:paws_music/core/services/online/online_sources_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_auth_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_innertube_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/repositories/album_repository.dart';
@@ -155,35 +156,353 @@ void main() {
     });
   });
 
-  group('Online Sources & Remote Song Safety Tests', () {
-    test('Subsonic auth params compute standard MD5 token', () {
-      const config = SubsonicConfig(
-        serverUrl: 'https://music.example.com',
-        username: 'admin',
-        password: 'secret',
+  group('YouTube Music Auth, InnerTube & Remote Song Tests', () {
+    test('extractSapisid extracts SAPISID or __Secure-3PAPISID fallback', () {
+      expect(
+        YouTubeAuthService.extractSapisid('PREF=f4=400; SAPISID=abc_123/xyz; SID=foo'),
+        'abc_123/xyz',
       );
-      final params = OnlineSourcesService.buildAuthParams(
-        config,
-        saltOverride: 'mysalt',
+      expect(
+        YouTubeAuthService.extractSapisid('__Secure-3PAPISID=fallback_456; HSID=bar'),
+        'fallback_456',
       );
-      final expectedToken = md5.convert(utf8.encode('secretmysalt')).toString();
-      expect(params['u'], 'admin');
-      expect(params['s'], 'mysalt');
-      expect(params['t'], expectedToken);
-      expect(params['t']!.length, 32);
-      expect(params['v'], '1.16.1');
+      expect(
+        YouTubeAuthService.extractSapisid('PREF=f4=400; VISITOR_INFO1_LIVE=xyz'),
+        isNull,
+      );
     });
 
-    test('RadioStation converts to playable Song', () {
-      const station = RadioStation(
-        id: 'test_radio',
-        name: 'Chill FM',
-        genre: 'Lo-Fi',
-        streamUrl: 'https://stream.example.com/chill.mp3',
+    test('buildSapisidHash computes standard SAPISIDHASH authorization header', () {
+      const sapisid = 'test_sapisid_value';
+      const ts = 1700000000;
+      final expectedDigest = sha1
+          .convert(utf8.encode('$ts $sapisid https://music.youtube.com'))
+          .toString();
+
+      expect(
+        YouTubeAuthService.buildSapisidHash(sapisid, timestampSeconds: ts),
+        'SAPISIDHASH ${ts}_$expectedDigest',
       );
-      final song = station.toSong();
-      expect(song.format, 'RADIO');
-      expect(song.filePath, 'https://stream.example.com/chill.mp3');
+    });
+
+    test('buildAuthHeaders sets SAPISIDHASH, Origin, VisitorId, and normalized PageId', () {
+      const session = YouTubeAccountSession(
+        cookie: 'SAPISID=my_sapisid; SID=sid123',
+        visitorData: 'visitor_abc',
+        dataSyncId: '1049582012345||0',
+      );
+      final headers = YouTubeAuthService.buildAuthHeaders(
+        session,
+        timestampSeconds: 1700000000,
+      );
+
+      expect(headers['Authorization'], startsWith('SAPISIDHASH 1700000000_'));
+      expect(headers['Cookie'], session.cookie);
+      expect(headers['Origin'], 'https://music.youtube.com');
+      expect(headers['X-Origin'], 'https://music.youtube.com');
+      expect(headers['X-Goog-Visitor-Id'], 'visitor_abc');
+      expect(headers['X-Goog-PageId'], '1049582012345');
+    });
+
+    test('YouTubeAuthService persists WebView login and clears session on signOut', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeBridge = _FakeYouTubeAuthBridge(
+        loginResult: {
+          'cookie': 'SAPISID=bridge_sapisid; SID=ok',
+          'visitorData': 'v_123',
+          'dataSyncId': 'page_99||1',
+        },
+      );
+      final authService = YouTubeAuthService(bridge: fakeBridge);
+
+      final signedIn = await authService.signInWithWebView();
+      expect(signedIn, isNotNull);
+      expect(signedIn!.isValid, isTrue);
+      expect(signedIn.visitorData, 'v_123');
+
+      final loaded = await authService.loadSession();
+      expect(loaded, isNotNull);
+      expect(loaded!.cookie, 'SAPISID=bridge_sapisid; SID=ok');
+
+      await authService.signOut();
+      expect(fakeBridge.cookiesCleared, isTrue);
+      expect(await authService.loadSession(), isNull);
+    });
+
+    test('YouTubeInnerTubeService parses account info, liked songs, playlists & playlist tracks', () async {
+      const session = YouTubeAccountSession(
+        cookie: 'SAPISID=valid_sapisid; SID=ok',
+        visitorData: 'visitor_1',
+      );
+
+      final mockClient = MockClient((request) async {
+        http.Response jsonOk(Object data) => http.Response.bytes(
+              utf8.encode(jsonEncode(data)),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+
+        final auth = request.headers['Authorization'] ?? '';
+        expect(auth, startsWith('SAPISIDHASH '));
+        final payload = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(payload['context']['client']['clientName'], 'WEB_REMIX');
+
+        if (request.url.path.endsWith('/account/account_menu')) {
+          return jsonOk({
+              'actions': [
+                {
+                  'openPopupAction': {
+                    'popup': {
+                      'multiPageMenuRenderer': {
+                        'header': {
+                          'activeAccountHeaderRenderer': {
+                            'accountName': {
+                              'runs': [
+                                {'text': 'Quoc Listener'},
+                              ],
+                            },
+                            'channelHandle': {
+                              'runs': [
+                                {'text': '@quocmusic'},
+                              ],
+                            },
+                            'accountPhoto': {
+                              'thumbnails': [
+                                {'url': 'https://yt3.ggpht.com/avatar.jpg'},
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            });
+        }
+
+        final browseId = payload['browseId'] as String?;
+        if (browseId == 'FEmusic_liked_videos' || browseId == 'VLPL123') {
+          return jsonOk({
+              'contents': {
+                'singleColumnBrowseResultsRenderer': {
+                  'tabs': [
+                    {
+                      'tabRenderer': {
+                        'content': {
+                          'sectionListRenderer': {
+                            'contents': [
+                              {
+                                'musicPlaylistShelfRenderer': {
+                                  'contents': [
+                                    {
+                                      'musicResponsiveListItemRenderer': {
+                                        'playlistItemData': {
+                                          'videoId': 'dQw4w9WgXcQ',
+                                        },
+                                        'thumbnail': {
+                                          'musicThumbnailRenderer': {
+                                            'thumbnail': {
+                                              'thumbnails': [
+                                                {
+                                                  'url':
+                                                      'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+                                                },
+                                              ],
+                                            },
+                                          },
+                                        },
+                                        'flexColumns': [
+                                          {
+                                            'musicResponsiveListItemFlexColumnRenderer': {
+                                              'text': {
+                                                'runs': [
+                                                  {'text': 'Never Gonna Give You Up'},
+                                                ],
+                                              },
+                                            },
+                                          },
+                                          {
+                                            'musicResponsiveListItemFlexColumnRenderer': {
+                                              'text': {
+                                                'runs': [
+                                                  {'text': 'Rick Astley'},
+                                                  {'text': ' • '},
+                                                  {
+                                                    'text': 'Whenever You Need Somebody',
+                                                    'navigationEndpoint': {
+                                                      'browseEndpoint': {
+                                                        'browseId': 'MPREb_123',
+                                                      },
+                                                    },
+                                                  },
+                                                  {'text': ' • '},
+                                                  {'text': '3:33'},
+                                                ],
+                                              },
+                                            },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            });
+        }
+
+        if (browseId == 'FEmusic_liked_playlists') {
+          return jsonOk({
+              'contents': {
+                'singleColumnBrowseResultsRenderer': {
+                  'tabs': [
+                    {
+                      'tabRenderer': {
+                        'content': {
+                          'sectionListRenderer': {
+                            'contents': [
+                              {
+                                'gridRenderer': {
+                                  'items': [
+                                    {
+                                      'musicTwoRowItemRenderer': {
+                                        'title': {
+                                          'runs': [
+                                            {'text': 'Late Night Chill'},
+                                          ],
+                                        },
+                                        'subtitle': {
+                                          'runs': [
+                                            {'text': 'Playlist • 24 songs'},
+                                          ],
+                                        },
+                                        'thumbnailRenderer': {
+                                          'musicThumbnailRenderer': {
+                                            'thumbnail': {
+                                              'thumbnails': [
+                                                {
+                                                  'url': 'https://i.ytimg.com/pl_cover.jpg',
+                                                },
+                                              ],
+                                            },
+                                          },
+                                        },
+                                        'navigationEndpoint': {
+                                          'browseEndpoint': {
+                                            'browseId': 'VLPL123',
+                                            'browseEndpointContextSupportedConfigs': {
+                                              'browseEndpointContextMusicConfig': {
+                                                'pageType': 'MUSIC_PAGE_TYPE_PLAYLIST',
+                                              },
+                                            },
+                                          },
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            });
+        }
+
+        if (browseId == 'FEmusic_home') {
+          return jsonOk({
+            'contents': {
+              'singleColumnBrowseResultsRenderer': {
+                'tabs': [
+                  {
+                    'tabRenderer': {
+                      'content': {
+                        'sectionListRenderer': {
+                          'contents': [
+                            {
+                              'musicCarouselShelfRenderer': {
+                                'contents': [
+                                  {
+                                    'musicTwoRowItemRenderer': {
+                                      'title': {
+                                        'runs': [
+                                          {'text': 'Nàng Thơ'},
+                                        ],
+                                      },
+                                      'subtitle': {
+                                        'runs': [
+                                          {'text': 'Song'},
+                                          {'text': ' • '},
+                                          {'text': 'Hoàng Dũng'},
+                                        ],
+                                      },
+                                      'navigationEndpoint': {
+                                        'watchEndpoint': {
+                                          'videoId': 'homeVid01',
+                                        },
+                                      },
+                                    },
+                                  },
+                                ],
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+        }
+
+        return jsonOk({});
+      });
+
+      final innerTube = YouTubeInnerTubeService(client: mockClient);
+
+      final profile = await innerTube.getAccountInfo(session);
+      expect(profile, isNotNull);
+      expect(profile!.name, 'Quoc Listener');
+      expect(profile.handle, '@quocmusic');
+      expect(profile.avatarUrl, 'https://yt3.ggpht.com/avatar.jpg');
+
+      final liked = await innerTube.getLikedSongs(session);
+      expect(liked.length, 1);
+      expect(liked.first.title, 'Never Gonna Give You Up');
+      expect(liked.first.artist, 'Rick Astley');
+      expect(liked.first.album, 'Whenever You Need Somebody');
+      expect(liked.first.duration, 213000);
+      expect(liked.first.filePath, 'ytm://dQw4w9WgXcQ');
+
+      final playlists = await innerTube.getUserPlaylists(session);
+      expect(playlists.length, 1);
+      expect(playlists.first.id, 'PL123');
+      expect(playlists.first.browseId, 'VLPL123');
+      expect(playlists.first.title, 'Late Night Chill');
+
+      final playlistTracks = await innerTube.getPlaylistTracks(session, 'PL123');
+      expect(playlistTracks.length, 1);
+      expect(playlistTracks.first.filePath, 'ytm://dQw4w9WgXcQ');
+
+      final homeTracks = await innerTube.getPersonalizedHome(session);
+      expect(homeTracks.length, 1);
+      expect(homeTracks.first.title, 'Nàng Thơ');
+      expect(homeTracks.first.artist, 'Hoàng Dũng');
+      expect(homeTracks.first.filePath, 'ytm://homeVid01');
     });
 
     test('YouTubeMusicService helpers parse ytm:// paths', () {
@@ -252,4 +571,19 @@ void main() {
       await db.close();
     });
   });
+}
+
+class _FakeYouTubeAuthBridge implements YouTubeAuthBridge {
+  _FakeYouTubeAuthBridge({this.loginResult});
+
+  final Map<String, String>? loginResult;
+  bool cookiesCleared = false;
+
+  @override
+  Future<Map<String, String>?> startWebViewLogin() async => loginResult;
+
+  @override
+  Future<void> clearCookies() async {
+    cookiesCleared = true;
+  }
 }

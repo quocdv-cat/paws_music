@@ -335,7 +335,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             OutlinedButton.icon(
               onPressed: () => context.go(AppRoutes.explore),
               icon: const Icon(Icons.explore_rounded),
-              label: const Text('Explore YouTube Music & Radio'),
+              label: const Text('Explore YouTube Music'),
             ),
           ],
         ),

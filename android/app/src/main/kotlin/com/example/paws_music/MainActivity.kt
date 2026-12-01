@@ -1,5 +1,6 @@
 package com.example.paws_music
 
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
+import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -19,10 +21,40 @@ import java.security.MessageDigest
 class MainActivity : AudioServiceActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.example.paws_music/app_updater"
+        private const val YTM_AUTH_CHANNEL = "com.example.paws_music/ytm_auth"
+        private const val REQUEST_CODE_YTM_LOGIN = 4091
     }
+
+    private var pendingYtmLoginResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, YTM_AUTH_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startYouTubeLogin" -> {
+                        if (pendingYtmLoginResult != null) {
+                            result.error("LOGIN_IN_PROGRESS", "A YouTube Music login flow is already active", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingYtmLoginResult = result
+                        val intent = Intent(this, YouTubeLoginActivity::class.java)
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_CODE_YTM_LOGIN)
+                    }
+
+                    "clearYouTubeCookies" -> {
+                        val cm = CookieManager.getInstance()
+                        cm.removeAllCookies {
+                            cm.flush()
+                            result.success(true)
+                        }
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
             .setMethodCallHandler { call, result ->
@@ -128,6 +160,31 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_YTM_LOGIN) {
+            val pending = pendingYtmLoginResult
+            pendingYtmLoginResult = null
+            if (pending != null) {
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val cookie = data.getStringExtra(YouTubeLoginActivity.EXTRA_COOKIE) ?: ""
+                    val visitorData = data.getStringExtra(YouTubeLoginActivity.EXTRA_VISITOR_DATA) ?: ""
+                    val dataSyncId = data.getStringExtra(YouTubeLoginActivity.EXTRA_DATA_SYNC_ID) ?: ""
+                    pending.success(
+                        mapOf(
+                            "cookie" to cookie,
+                            "visitorData" to visitorData,
+                            "dataSyncId" to dataSyncId
+                        )
+                    )
+                } else {
+                    pending.success(null)
+                }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

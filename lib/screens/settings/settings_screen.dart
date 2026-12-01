@@ -16,6 +16,7 @@ import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
+import '../../providers/online_music_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
@@ -38,6 +39,7 @@ class SettingsScreen extends ConsumerWidget {
     final permissionsStatusAsync = ref.watch(permissionsStatusProvider);
     final updateState = ref.watch(updateStateProvider);
     final manifestUrlAsync = ref.watch(updateManifestUrlProvider);
+    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
 
     return Scaffold(
       appBar: AppBar(
@@ -148,6 +150,65 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.equalizer),
           ),
+          const Divider(),
+
+          // YOUTUBE MUSIC ACCOUNT SECTION
+          _buildSectionHeader(context, strings.ytmAccountSection, Icons.play_circle_outline_rounded),
+          if (ytmAccount != null && ytmAccount.isValid)
+            ListTile(
+              leading: ytmAccount.avatarUrl != null && ytmAccount.avatarUrl!.isNotEmpty
+                  ? CircleAvatar(
+                      backgroundImage: NetworkImage(ytmAccount.avatarUrl!),
+                      onBackgroundImageError: (_, _) {},
+                    )
+                  : const CircleAvatar(child: Icon(Icons.person_rounded)),
+              title: Text(ytmAccount.accountName ?? 'YouTube Music'),
+              subtitle: Text(ytmAccount.accountHandle ?? strings.ytmSignedInAs),
+              trailing: TextButton(
+                onPressed: () async {
+                  await ref.read(ytmAccountProvider.notifier).signOut();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Signed out of YouTube Music')),
+                    );
+                  }
+                },
+                child: Text(strings.ytmSignOut),
+              ),
+              onTap: () => context.go(AppRoutes.explore),
+            )
+          else
+            ListTile(
+              leading: Icon(
+                Icons.play_circle_fill_rounded,
+                color: theme.colorScheme.primary,
+              ),
+              title: Text(strings.ytmSignIn),
+              subtitle: Text(strings.ytmSignInSubtitle),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () async {
+                try {
+                  final session = await ref
+                      .read(ytmAccountProvider.notifier)
+                      .signInWithWebView();
+                  if (session != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Signed in as ${session.accountName ?? "YouTube Music"}',
+                        ),
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('$e')),
+                    );
+                  }
+                }
+              },
+            ),
           const Divider(),
 
           // 3. ADVANCED PLAYBACK (OPTIONAL)
@@ -429,7 +490,7 @@ class SettingsScreen extends ConsumerWidget {
           _buildSectionHeader(context, 'About', Icons.info_outline_rounded),
           ListTile(
             title: const Text('App Version'),
-            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.2.0 (Build 3)'),
+            subtitle: Text(updateState.currentVersion?.displayVersion ?? '1.3.0 (Build 4)'),
           ),
           const ListTile(
             title: Text('Supported Formats'),
@@ -442,7 +503,7 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => showLicensePage(
               context: context,
               applicationName: 'Paws Music',
-              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.2.0+3',
+              applicationVersion: updateState.currentVersion?.displayVersion ?? '1.3.0+4',
             ),
           ),
           const SizedBox(height: 40),
@@ -1015,7 +1076,7 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
-    final current = state.currentVersion?.displayVersion ?? '1.2.0 (Build 3)';
+    final current = state.currentVersion?.displayVersion ?? '1.3.0 (Build 4)';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''
