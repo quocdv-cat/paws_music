@@ -1,0 +1,180 @@
+enum AppLanguage { en, vi }
+
+class AppStrings {
+  final AppLanguage language;
+  final String appTitle;
+  final String navHome;
+  final String navExplore;
+  final String navLibrary;
+  final String navPlaylists;
+  final String navFavorites;
+  final String navSettings;
+  final String greetingMorning;
+  final String greetingAfternoon;
+  final String greetingEvening;
+  final String homeSubtitle;
+  final String continueListening;
+  final String recentlyPlayed;
+  final String recentlyAdded;
+  final String favorites;
+  final String mostPlayed;
+  final String exploreTitle;
+  final String tabYouTubeMusic;
+  final String tabInternetRadio;
+  final String tabSubsonic;
+  final String ytmSearchHint;
+  final String quickPicks;
+  final String playNow;
+  final String playNext;
+  final String addToQueue;
+  final String startRadio;
+  final String downloadLocal;
+  final String addToPlaylist;
+  final String nowPlaying;
+  final String drivingMode;
+  final String speedAndPitch;
+  final String audioQuality;
+  final String sleepTimer;
+  final String lyrics;
+  final String fetchFromLrcLib;
+  final String lyricsDelayOffset;
+  final String tapToSync;
+  final String settingsTitle;
+  final String appearanceSection;
+  final String themeMode;
+  final String languageLabel;
+  final String pureBlackOled;
+  final String pureBlackOledDesc;
+  final String liquidGlassUi;
+  final String liquidGlassUiDesc;
+  final String glassBlur;
+  final String glassOpacity;
+  final String playbackSection;
+  final String resumePlayback;
+  final String autoPlay;
+  final String rememberQueue;
+  final String defaultShuffle;
+  final String defaultRepeatMode;
+  final String equalizerEffects;
+
+  factory AppStrings.of(AppLanguage lang) {
+    return switch (lang) {
+      AppLanguage.en => const AppStrings.en(),
+      AppLanguage.vi => const AppStrings.vi(),
+    };
+  }
+
+  const AppStrings.en()
+      : language = AppLanguage.en,
+        appTitle = 'Paws Music',
+        navHome = 'Home',
+        navExplore = 'Explore',
+        navLibrary = 'Library',
+        navPlaylists = 'Playlists',
+        navFavorites = 'Favorites',
+        navSettings = 'Settings',
+        greetingMorning = 'Good morning',
+        greetingAfternoon = 'Good afternoon',
+        greetingEvening = 'Good evening',
+        homeSubtitle = 'What do you want to listen to?',
+        continueListening = 'Continue Listening',
+        recentlyPlayed = 'Recently Played',
+        recentlyAdded = 'Recently Added',
+        favorites = 'Favorites',
+        mostPlayed = 'Most Played',
+        exploreTitle = 'Explore',
+        tabYouTubeMusic = 'YouTube Music',
+        tabInternetRadio = 'Radio',
+        tabSubsonic = 'Subsonic',
+        ytmSearchHint = 'Search songs, artists on YouTube Music...',
+        quickPicks = 'Quick Picks',
+        playNow = 'Play Now',
+        playNext = 'Play Next',
+        addToQueue = 'Add to Queue',
+        startRadio = 'Start Radio',
+        downloadLocal = 'Download to Library',
+        addToPlaylist = 'Add to Playlist',
+        nowPlaying = 'Now Playing',
+        drivingMode = 'Driving Mode',
+        speedAndPitch = 'Speed & Pitch',
+        audioQuality = 'Audio Quality',
+        sleepTimer = 'Sleep Timer',
+        lyrics = 'Lyrics',
+        fetchFromLrcLib = 'Auto-fetch from LrcLib',
+        lyricsDelayOffset = 'Lyrics Delay (Bluetooth)',
+        tapToSync = 'Tap-to-Sync timestamps',
+        settingsTitle = 'Settings',
+        appearanceSection = 'Appearance',
+        themeMode = 'Theme Mode',
+        languageLabel = 'Language',
+        pureBlackOled = 'Pure Black (OLED)',
+        pureBlackOledDesc = 'True #000000 background for AMOLED screens in dark mode',
+        liquidGlassUi = 'Liquid Glass UI',
+        liquidGlassUiDesc = 'Frosted translucent glass surfaces on player & bars',
+        glassBlur = 'Glass Blur',
+        glassOpacity = 'Glass Tint Opacity',
+        playbackSection = 'Playback',
+        resumePlayback = 'Resume Playback',
+        autoPlay = 'Auto Play',
+        rememberQueue = 'Remember Queue',
+        defaultShuffle = 'Default Shuffle',
+        defaultRepeatMode = 'Default Repeat Mode',
+        equalizerEffects = 'Equalizer & Audio Effects';
+
+  const AppStrings.vi()
+      : language = AppLanguage.vi,
+        appTitle = 'Paws Music',
+        navHome = 'Trang chủ',
+        navExplore = 'Khám phá',
+        navLibrary = 'Thư viện',
+        navPlaylists = 'Playlist',
+        navFavorites = 'Yêu thích',
+        navSettings = 'Cài đặt',
+        greetingMorning = 'Chào buổi sáng',
+        greetingAfternoon = 'Chào buổi chiều',
+        greetingEvening = 'Chào buổi tối',
+        homeSubtitle = 'Hôm nay bạn muốn nghe gì?',
+        continueListening = 'Nghe tiếp',
+        recentlyPlayed = 'Nghe gần đây',
+        recentlyAdded = 'Mới thêm',
+        favorites = 'Yêu thích',
+        mostPlayed = 'Nghe nhiều nhất',
+        exploreTitle = 'Khám phá',
+        tabYouTubeMusic = 'YouTube Music',
+        tabInternetRadio = 'Radio',
+        tabSubsonic = 'Subsonic',
+        ytmSearchHint = 'Tìm bài hát, nghệ sĩ trên YouTube Music...',
+        quickPicks = 'Gợi ý nhanh',
+        playNow = 'Phát ngay',
+        playNext = 'Phát tiếp theo',
+        addToQueue = 'Thêm vào hàng đợi',
+        startRadio = 'Tạo Radio tương tự',
+        downloadLocal = 'Tải về thư viện',
+        addToPlaylist = 'Thêm vào Playlist',
+        nowPlaying = 'Đang phát',
+        drivingMode = 'Chế độ lái xe',
+        speedAndPitch = 'Tốc độ & Cao độ',
+        audioQuality = 'Chất lượng âm thanh',
+        sleepTimer = 'Hẹn giờ tắt',
+        lyrics = 'Lời bài hát',
+        fetchFromLrcLib = 'Tự tìm lời qua LrcLib',
+        lyricsDelayOffset = 'Độ trễ lời (Bluetooth)',
+        tapToSync = 'Đồng bộ lời thủ công',
+        settingsTitle = 'Cài đặt',
+        appearanceSection = 'Giao diện',
+        themeMode = 'Chế độ màu',
+        languageLabel = 'Ngôn ngữ',
+        pureBlackOled = 'Đen thuần (OLED)',
+        pureBlackOledDesc = 'Nền #000000 tiết kiệm pin cho màn hình AMOLED',
+        liquidGlassUi = 'Giao diện Kính mờ',
+        liquidGlassUiDesc = 'Hiệu ứng kính mờ trong suốt cho trình phát & thanh điều hướng',
+        glassBlur = 'Độ mờ kính',
+        glassOpacity = 'Độ trong suốt kính',
+        playbackSection = 'Phát nhạc',
+        resumePlayback = 'Tiếp tục phát',
+        autoPlay = 'Tự động phát',
+        rememberQueue = 'Nhớ hàng đợi',
+        defaultShuffle = 'Mặc định phát ngẫu nhiên',
+        defaultRepeatMode = 'Chế độ lặp mặc định',
+        equalizerEffects = 'Equalizer & Hiệu ứng âm thanh';
+}
