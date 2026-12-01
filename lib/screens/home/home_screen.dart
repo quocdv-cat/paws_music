@@ -19,6 +19,7 @@ import '../../repositories/playback_position_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
+import '../playlists/playlist_detail_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -176,19 +177,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _openPlaylistSheet(YtmPlaylistInfo playlist) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => _HomePlaylistSheet(
-        playlist: playlist,
-        onPlayQueue: (songs, index, {shuffle = false}) {
-          Navigator.pop(ctx);
-          final q = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
-          ref.read(audioPlayerServiceProvider).playQueue(
-                q,
-                startIndex: shuffle ? 0 : index,
-              );
-        },
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
       ),
     );
   }
@@ -892,118 +883,6 @@ class _ProfileAvatar extends StatelessWidget {
               size: size * 0.52,
               color: theme.colorScheme.onSurfaceVariant,
             ),
-    );
-  }
-}
-
-class _HomePlaylistSheet extends ConsumerWidget {
-  const _HomePlaylistSheet({
-    required this.playlist,
-    required this.onPlayQueue,
-  });
-
-  final YtmPlaylistInfo playlist;
-  final void Function(List<Song> songs, int index, {bool shuffle}) onPlayQueue;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tracksAsync = ref.watch(ytmPlaylistTracksProvider(playlist.browseId));
-    final strings = ref.watch(appStringsProvider);
-
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.72,
-      maxChildSize: 0.94,
-      builder: (ctx, scrollCtrl) => Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-            child: Row(
-              children: [
-                ArtworkImage(
-                  artworkPath: playlist.thumbnailUrl,
-                  size: 54,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        playlist.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                      ),
-                      Text(
-                        playlist.subtitle.isNotEmpty
-                            ? playlist.subtitle
-                            : 'YouTube Music',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(ctx).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                if (tracksAsync.asData?.value.isNotEmpty == true) ...[
-                  IconButton(
-                    icon: const Icon(Icons.shuffle_rounded),
-                    tooltip: strings.shuffleAll,
-                    onPressed: () =>
-                        onPlayQueue(tracksAsync.asData!.value, 0, shuffle: true),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () => onPlayQueue(tracksAsync.asData!.value, 0),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(strings.playAll),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: tracksAsync.when(
-              loading: () => const SongListSkeleton(itemCount: 6),
-              error: (e, _) => ErrorStateView(
-                title: 'Playlist Error',
-                message: e.toString(),
-                onRetry: () => ref
-                    .invalidate(ytmPlaylistTracksProvider(playlist.browseId)),
-              ),
-              data: (songs) => ListView.builder(
-                controller: scrollCtrl,
-                itemCount: songs.length,
-                itemBuilder: (_, idx) {
-                  final song = songs[idx];
-                  return ListTile(
-                    leading: ArtworkImage(
-                      artworkPath: song.artworkPath,
-                      size: 48,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    title: Text(
-                      song.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      song.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () => onPlayQueue(songs, idx),
-                  );
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

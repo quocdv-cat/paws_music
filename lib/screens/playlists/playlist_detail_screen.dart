@@ -1,37 +1,46 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
-import '../../providers/library_provider.dart';
-import '../../providers/player_provider.dart';
-import '../../widgets/song_list_tile.dart';
-import '../../core/utils/app_utils.dart';
-import 'add_song_to_playlist_sheet.dart';
-import '../../models/song.dart';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/l10n/app_strings.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/services/youtube/youtube_music_service.dart';
+import '../../core/utils/app_utils.dart';
+import '../../models/song.dart';
+import '../../providers/database_provider.dart';
+import '../../providers/discovery_provider.dart';
+import '../../providers/library_provider.dart';
+import '../../providers/music_library_provider.dart';
+import '../../providers/online_music_provider.dart';
+import '../../providers/player_provider.dart';
+import '../../providers/settings_provider.dart';
+import '../../repositories/playlist_repository.dart';
+import '../../widgets/artwork_image.dart';
+import '../../widgets/error_state_view.dart';
+import '../../widgets/loading_skeletons.dart';
+import '../../widgets/mini_player.dart';
+import 'add_song_to_playlist_sheet.dart';
+
+enum _PlaylistSortOrder { defaultOrder, titleAsc, artistAsc, durationAsc }
+
+/// Full-bleed Square-style hero detail screen for local user playlists.
 class PlaylistDetailScreen extends ConsumerStatefulWidget {
   final String playlistId;
+
   const PlaylistDetailScreen({super.key, required this.playlistId});
 
   @override
-  ConsumerState<PlaylistDetailScreen> createState() => _PlaylistDetailScreenState();
+  ConsumerState<PlaylistDetailScreen> createState() =>
+      _PlaylistDetailScreenState();
 }
 
 class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
-  void _playAll(List<Song> songs) {
-    if (songs.isEmpty) return;
-    final playerService = ref.read(audioPlayerServiceProvider);
-    playerService.playQueue(songs, startIndex: 0);
-  }
-
-  void _shufflePlay(List<Song> songs) {
-    if (songs.isEmpty) return;
-    final playerService = ref.read(audioPlayerServiceProvider);
-    final shuffled = List<Song>.from(songs)..shuffle();
-    playerService.playQueue(shuffled, startIndex: 0);
-  }
-
   void _showAddSongsSheet(List<Song> currentSongs) {
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -44,14 +53,63 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     );
   }
 
-  void _showEditDialog(dynamic playlist) {
+  void _showRenameDialog(PlaylistWithSongs playlist) {
     final nameController = TextEditingController(text: playlist.name);
-    final descriptionController = TextEditingController(text: playlist.description);
     final formKey = GlobalKey<FormState>();
 
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Rename Playlist'),
+          content: Form(
+            key: formKey,
+            child: TextFormField(
+              controller: nameController,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Name'),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) return 'Required';
+                return null;
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (!formKey.currentState!.validate()) return;
+                final repo = ref.read(playlistRepositoryProvider);
+                await repo.renamePlaylist(
+                  playlist.id,
+                  nameController.text.trim(),
+                );
+                ref.invalidate(playlistWithSongsProvider(playlist.id));
+                ref.invalidate(playlistsProvider);
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _showEditDialog(PlaylistWithSongs playlist) {
+    final nameController = TextEditingController(text: playlist.name);
+    final descriptionController =
+        TextEditingController(text: playlist.description);
+    final formKey = GlobalKey<FormState>();
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Edit Playlist'),
           content: Form(
@@ -70,30 +128,31 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: descriptionController,
-                  decoration: const InputDecoration(labelText: 'Description (Optional)'),
+                  decoration: const InputDecoration(
+                    labelText: 'Description (Optional)',
+                  ),
                 ),
               ],
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Cancel'),
             ),
             FilledButton(
               onPressed: () async {
-                if (formKey.currentState!.validate()) {
-                  final repo = ref.read(playlistRepositoryProvider);
-                  await repo.updatePlaylist(
-                    playlist.id,
-                    nameController.text.trim(),
-                    descriptionController.text.trim(),
-                  );
-                  ref.invalidate(playlistWithSongsProvider(playlist.id));
-                  ref.invalidate(playlistsProvider);
-                  if (context.mounted) {
-                    Navigator.pop(context);
-                  }
+                if (!formKey.currentState!.validate()) return;
+                final repo = ref.read(playlistRepositoryProvider);
+                await repo.updatePlaylist(
+                  playlist.id,
+                  nameController.text.trim(),
+                  descriptionController.text.trim(),
+                );
+                ref.invalidate(playlistWithSongsProvider(playlist.id));
+                ref.invalidate(playlistsProvider);
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
                 }
               },
               child: const Text('Save'),
@@ -104,16 +163,17 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     );
   }
 
-  void _showDeleteDialog(dynamic playlist) {
-    showDialog(
+  void _showDeleteDialog(PlaylistWithSongs playlist) {
+    showDialog<void>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Delete Playlist'),
-          content: Text('Are you sure you want to delete "${playlist.name}"?'),
+          content:
+              Text('Are you sure you want to delete "${playlist.name}"?'),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Cancel'),
             ),
             TextButton(
@@ -121,9 +181,11 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                 final repo = ref.read(playlistRepositoryProvider);
                 await repo.deletePlaylist(playlist.id);
                 ref.invalidate(playlistsProvider);
-                if (context.mounted) {
-                  Navigator.pop(context);
-                  context.pop();
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
+                }
+                if (mounted && Navigator.of(context).canPop()) {
+                  Navigator.of(context).pop();
                 }
               },
               style: TextButton.styleFrom(foregroundColor: Colors.red),
@@ -135,160 +197,1738 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     );
   }
 
+  Future<void> _removeSong(PlaylistWithSongs playlist, Song song) async {
+    final repo = ref.read(playlistRepositoryProvider);
+    await repo.removeSongFromPlaylist(playlist.id, song.id);
+    ref.invalidate(playlistWithSongsProvider(widget.playlistId));
+    ref.invalidate(playlistsProvider);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Removed "${song.title}"')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final playlistAsync = ref.watch(playlistWithSongsProvider(widget.playlistId));
+    final playlistAsync =
+        ref.watch(playlistWithSongsProvider(widget.playlistId));
+    final strings = ref.watch(appStringsProvider);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Playlist'),
-        actions: playlistAsync.maybeWhen(
-          data: (playlist) {
-            if (playlist == null) return [];
-            return [
-              IconButton(
-                icon: const Icon(Icons.add),
-                tooltip: 'Add songs',
-                onPressed: () => _showAddSongsSheet(playlist.songs),
-              ),
-              PopupMenuButton<String>(
-                onSelected: (value) {
-                  if (value == 'edit') {
-                    _showEditDialog(playlist);
-                  } else if (value == 'delete') {
-                    _showDeleteDialog(playlist);
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: 'edit',
-                    child: Text('Edit'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'delete',
-                    child: Text('Delete'),
-                  ),
-                ],
-              ),
-            ];
-          },
-          orElse: () => [],
+    return playlistAsync.when(
+      loading: () => _HeroScaffoldPlaceholder(
+        child: const Center(child: CircularProgressIndicator()),
+      ),
+      error: (error, _) => _HeroScaffoldPlaceholder(
+        child: ErrorStateView(
+          title: 'Playlist Error',
+          message: error.toString(),
+          onRetry: () =>
+              ref.invalidate(playlistWithSongsProvider(widget.playlistId)),
         ),
       ),
-      body: playlistAsync.when(
-        data: (playlist) {
-          if (playlist == null) {
-            return const Center(child: Text('Playlist not found'));
-          }
-
-          final totalDurationMs = playlist.songs.fold<int>(
-            0, (sum, song) => sum + song.duration,
+      data: (playlist) {
+        if (playlist == null) {
+          return const _HeroScaffoldPlaceholder(
+            child: Center(child: Text('Playlist not found')),
           );
-          final totalDuration = AppUtils.formatDuration(totalDurationMs);
+        }
 
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        final isVi = strings.language == AppLanguage.vi;
+        final subtitle = playlist.description.isNotEmpty
+            ? playlist.description
+            : (isVi ? 'Danh sách phát' : 'Playlist');
+
+        return _HeroPlaylistDetailView(
+          title: playlist.name,
+          subtitle: subtitle,
+          coverArtworkPath: playlist.cover,
+          songsAsync: AsyncData(playlist.songs),
+          isYtm: false,
+          downloadedSongIds: playlist.songs
+              .where((s) => !YouTubeMusicService.isYouTubeSong(s))
+              .map((s) => s.id)
+              .toSet(),
+          onMoreSelected: (value, songs) {
+            switch (value) {
+              case 'add_songs':
+                _showAddSongsSheet(songs);
+                break;
+              case 'rename':
+                _showRenameDialog(playlist);
+                break;
+              case 'edit':
+                _showEditDialog(playlist);
+                break;
+              case 'delete':
+                _showDeleteDialog(playlist);
+                break;
+            }
+          },
+          onDownloadAll: (songs) {
+            if (songs.isEmpty) {
+              _showAddSongsSheet(songs);
+              return;
+            }
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  isVi
+                      ? 'Đã lưu ${songs.length} bài hát trên thiết bị'
+                      : '${songs.length} tracks saved on device',
+                ),
+                action: SnackBarAction(
+                  label: isVi ? 'Thêm bài' : 'Add songs',
+                  onPressed: () => _showAddSongsSheet(songs),
+                ),
+              ),
+            );
+          },
+          onRemoveSong: (song) => _removeSong(playlist, song),
+          onAddSongsEmpty: () => _showAddSongsSheet(playlist.songs),
+        );
+      },
+    );
+  }
+}
+
+/// Full-bleed Square-style hero detail screen for YouTube Music playlists.
+class YtmPlaylistDetailScreen extends ConsumerStatefulWidget {
+  final YtmPlaylistInfo playlist;
+
+  const YtmPlaylistDetailScreen({super.key, required this.playlist});
+
+  @override
+  ConsumerState<YtmPlaylistDetailScreen> createState() =>
+      _YtmPlaylistDetailScreenState();
+}
+
+class _YtmPlaylistDetailScreenState
+    extends ConsumerState<YtmPlaylistDetailScreen> {
+  static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  final Set<String> _sessionDownloadedIds = <String>{};
+  bool _isDownloadingAll = false;
+
+  Future<void> _downloadTrack(Song song) async {
+    if (!YouTubeMusicService.isYouTubeSong(song)) return;
+    try {
+      final localSong =
+          await ref.read(youtubeBackendProvider).downloadToLocal(song);
+      await ref.read(songRepositoryProvider).upsertSongs([localSong]);
+      _invalidateLibraryAfterDownload();
+      if (mounted) {
+        setState(() {
+          _sessionDownloadedIds.add(song.id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Downloaded "${song.title}" to Library')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _downloadAllTracks(List<Song> songs) async {
+    if (_isDownloadingAll) return;
+    final ytmTracks = songs
+        .where(
+          (s) =>
+              YouTubeMusicService.isYouTubeSong(s) &&
+              !_sessionDownloadedIds.contains(s.id),
+        )
+        .toList();
+
+    if (ytmTracks.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('All tracks are already downloaded')),
+        );
+      }
+      return;
+    }
+
+    setState(() => _isDownloadingAll = true);
+    var successCount = 0;
+    try {
+      final backend = ref.read(youtubeBackendProvider);
+      final songRepo = ref.read(songRepositoryProvider);
+      for (final track in ytmTracks) {
+        try {
+          final localSong = await backend.downloadToLocal(track);
+          await songRepo.upsertSongs([localSong]);
+          successCount++;
+          if (mounted) {
+            setState(() {
+              _sessionDownloadedIds.add(track.id);
+            });
+          }
+        } catch (_) {
+          // Continue downloading remaining tracks even if one fails.
+        }
+      }
+      if (successCount > 0) {
+        _invalidateLibraryAfterDownload();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              successCount > 0
+                  ? 'Downloaded $successCount of ${ytmTracks.length} tracks'
+                  : 'Could not download playlist tracks',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isDownloadingAll = false);
+      }
+    }
+  }
+
+  void _invalidateLibraryAfterDownload() {
+    ref.invalidate(librarySongsProvider);
+    ref.invalidate(albumsListProvider);
+    ref.invalidate(artistsListProvider);
+    ref.invalidate(homeScreenDataProvider);
+    ref.invalidate(storageStatsProvider);
+  }
+
+  Future<void> _playNextAll(List<Song> songs) async {
+    if (songs.isEmpty) return;
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    for (final song in songs.reversed) {
+      await playerSvc.addNext(song);
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Queued ${songs.length} tracks to play next')),
+      );
+    }
+  }
+
+  Future<void> _addAllToQueue(List<Song> songs) async {
+    if (songs.isEmpty) return;
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    for (final song in songs) {
+      await playerSvc.addToQueue(song);
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Added ${songs.length} tracks to queue')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tracksAsync =
+        ref.watch(ytmPlaylistTracksProvider(widget.playlist.browseId));
+    final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
+
+    final localSongs = _isTestEnv
+        ? const <Song>[]
+        : (ref.watch(librarySongsProvider).asData?.value ?? const <Song>[]);
+    final downloadedIds = <String>{
+      ..._sessionDownloadedIds,
+      for (final s in localSongs) s.id,
+    };
+
+    final subtitle = widget.playlist.subtitle.isNotEmpty
+        ? widget.playlist.subtitle
+        : (isVi ? 'Danh sách phát' : 'Playlist');
+
+    return _HeroPlaylistDetailView(
+      title: widget.playlist.title,
+      subtitle: subtitle,
+      coverArtworkPath: widget.playlist.thumbnailUrl,
+      songsAsync: tracksAsync,
+      isYtm: true,
+      downloadedSongIds: downloadedIds,
+      isDownloadingAll: _isDownloadingAll,
+      onRetry: () =>
+          ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId)),
+      onMoreSelected: (value, songs) {
+        switch (value) {
+          case 'play_next':
+            _playNextAll(songs);
+            break;
+          case 'add_all_queue':
+            _addAllToQueue(songs);
+            break;
+          case 'refresh':
+            ref.read(youtubeBackendProvider).invalidateUserCache();
+            ref.invalidate(
+              ytmPlaylistTracksProvider(widget.playlist.browseId),
+            );
+            break;
+        }
+      },
+      onDownloadAll: _downloadAllTracks,
+      onDownloadSong: _downloadTrack,
+    );
+  }
+}
+
+class _HeroScaffoldPlaceholder extends StatelessWidget {
+  const _HeroScaffoldPlaceholder({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgColor = isDark
+        ? const Color(0xFF281F17)
+        : Theme.of(context).scaffoldBackgroundColor;
+
+    return Scaffold(
+      backgroundColor: bgColor,
+      body: Stack(
+        children: [
+          child,
+          Positioned(
+            top: 0,
+            left: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: _FrostedCircleButton(
+                  icon: Icons.chevron_left_rounded,
+                  iconSize: 26,
+                  tooltip: 'Back',
+                  onTap: () => Navigator.of(context).maybePop(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
+  const _HeroPlaylistDetailView({
+    required this.title,
+    required this.subtitle,
+    required this.coverArtworkPath,
+    required this.songsAsync,
+    required this.isYtm,
+    required this.downloadedSongIds,
+    required this.onMoreSelected,
+    required this.onDownloadAll,
+    this.isDownloadingAll = false,
+    this.onRetry,
+    this.onRemoveSong,
+    this.onDownloadSong,
+    this.onAddSongsEmpty,
+  });
+
+  final String title;
+  final String subtitle;
+  final String? coverArtworkPath;
+  final AsyncValue<List<Song>> songsAsync;
+  final bool isYtm;
+  final Set<String> downloadedSongIds;
+  final bool isDownloadingAll;
+  final VoidCallback? onRetry;
+  final void Function(String action, List<Song> songs) onMoreSelected;
+  final void Function(List<Song> songs) onDownloadAll;
+  final Future<void> Function(Song song)? onRemoveSong;
+  final Future<void> Function(Song song)? onDownloadSong;
+  final VoidCallback? onAddSongsEmpty;
+
+  @override
+  ConsumerState<_HeroPlaylistDetailView> createState() =>
+      _HeroPlaylistDetailViewState();
+}
+
+class _HeroPlaylistDetailViewState
+    extends ConsumerState<_HeroPlaylistDetailView> {
+  static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  final TextEditingController _searchController = TextEditingController();
+  bool _isSearching = false;
+  String _searchQuery = '';
+  _PlaylistSortOrder _sortOrder = _PlaylistSortOrder.defaultOrder;
+
+  String? _lastSeedArtworkPath;
+  Brightness? _lastBrightness;
+  Color? _derivedSurfaceColor;
+  Color? _derivedAccentColor;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _maybeResolvePalette(List<Song> songs, Brightness brightness) {
+    if (_isTestEnv) return;
+
+    String? seedPath;
+    for (final song in songs) {
+      final path = song.artworkPath?.trim();
+      if (path != null && path.isNotEmpty) {
+        seedPath = path;
+        break;
+      }
+    }
+    seedPath ??= widget.coverArtworkPath?.trim();
+    if (seedPath == null || seedPath.isEmpty) return;
+
+    if (seedPath == _lastSeedArtworkPath && brightness == _lastBrightness) {
+      return;
+    }
+    _lastSeedArtworkPath = seedPath;
+    _lastBrightness = brightness;
+
+    final isNetwork =
+        seedPath.startsWith('http://') || seedPath.startsWith('https://');
+    if (!isNetwork && !File(seedPath).existsSync()) return;
+
+    _extractColorsFromImage(seedPath, isNetwork, brightness);
+  }
+
+  Future<void> _extractColorsFromImage(
+    String path,
+    bool isNetwork,
+    Brightness brightness,
+  ) async {
+    try {
+      final ImageProvider provider =
+          isNetwork ? NetworkImage(path) : FileImage(File(path));
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: provider,
+        brightness: brightness,
+      );
+      if (!mounted || _lastSeedArtworkPath != path) return;
+
+      final surfaceColor = brightness == Brightness.dark
+          ? Color.lerp(const Color(0xFF1A1410), scheme.primaryContainer, 0.36)
+          : Color.lerp(const Color(0xFFF6F5F3), scheme.primaryContainer, 0.20);
+      final accentColor = brightness == Brightness.dark
+          ? Color.lerp(const Color(0xFFD6A86E), scheme.primary, 0.40)
+          : scheme.primary;
+
+      setState(() {
+        _derivedSurfaceColor = surfaceColor;
+        _derivedAccentColor = accentColor;
+      });
+    } catch (_) {
+      // Fallback palette stays active if artwork decoding fails.
+    }
+  }
+
+  void _cycleSortOrder() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      const values = _PlaylistSortOrder.values;
+      _sortOrder = values[(_sortOrder.index + 1) % values.length];
+    });
+  }
+
+  void _toggleSearch() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isSearching = !_isSearching;
+      if (!_isSearching) {
+        _searchController.clear();
+        _searchQuery = '';
+      }
+    });
+  }
+
+  List<Song> _applyFilterAndSort(List<Song> songs) {
+    final query = _searchQuery.trim().toLowerCase();
+    var result = query.isEmpty
+        ? List<Song>.from(songs)
+        : songs
+            .where(
+              (s) =>
+                  s.title.toLowerCase().contains(query) ||
+                  s.artist.toLowerCase().contains(query) ||
+                  s.album.toLowerCase().contains(query),
+            )
+            .toList();
+
+    switch (_sortOrder) {
+      case _PlaylistSortOrder.defaultOrder:
+        break;
+      case _PlaylistSortOrder.titleAsc:
+        result.sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+        break;
+      case _PlaylistSortOrder.artistAsc:
+        result.sort(
+          (a, b) => a.artist.toLowerCase().compareTo(b.artist.toLowerCase()),
+        );
+        break;
+      case _PlaylistSortOrder.durationAsc:
+        result.sort((a, b) => a.duration.compareTo(b.duration));
+        break;
+    }
+
+    return result;
+  }
+
+  String _sortLabel(bool isVi) {
+    return switch (_sortOrder) {
+      _PlaylistSortOrder.defaultOrder => '',
+      _PlaylistSortOrder.titleAsc => isVi ? 'Tên A–Z' : 'Title A–Z',
+      _PlaylistSortOrder.artistAsc => isVi ? 'Nghệ sĩ A–Z' : 'Artist A–Z',
+      _PlaylistSortOrder.durationAsc => isVi ? 'Thời lượng' : 'Duration',
+    };
+  }
+
+  void _playAll(List<Song> songs) {
+    if (songs.isEmpty) return;
+    HapticFeedback.lightImpact();
+    ref.read(audioPlayerServiceProvider).playQueue(songs, startIndex: 0);
+  }
+
+  void _shufflePlay(List<Song> songs) {
+    if (songs.isEmpty) return;
+    HapticFeedback.lightImpact();
+    final shuffled = List<Song>.from(songs)..shuffle();
+    ref.read(audioPlayerServiceProvider).playQueue(shuffled, startIndex: 0);
+  }
+
+  void _openTrackActions(Song song, List<Song> visibleSongs, int index) {
+    final strings = ref.read(appStringsProvider);
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    final isRemoteYtm = YouTubeMusicService.isYouTubeSong(song);
+
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                child: Row(
                   children: [
-                    const Icon(Icons.queue_music, size: 80, color: Colors.grey),
-                    const SizedBox(height: 16),
-                    Text(playlist.name, style: Theme.of(context).textTheme.headlineMedium),
-                    if (playlist.description.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(playlist.description, style: Theme.of(context).textTheme.bodyMedium),
-                    ],
-                    const SizedBox(height: 8),
-                    Text('${playlist.songs.length} songs • $totalDuration', style: Theme.of(context).textTheme.bodySmall),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: playlist.songs.isEmpty ? null : () => _playAll(playlist.songs),
-                          icon: const Icon(Icons.play_arrow),
-                          label: const Text('Play'),
-                        ),
-                        const SizedBox(width: 16),
-                        FilledButton.tonalIcon(
-                          onPressed: playlist.songs.isEmpty ? null : () => _shufflePlay(playlist.songs),
-                          icon: const Icon(Icons.shuffle),
-                          label: const Text('Shuffle'),
-                        ),
-                      ],
+                    ArtworkImage(
+                      artworkPath: song.artworkPath,
+                      size: 46,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(sheetCtx)
+                                .textTheme
+                                .titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(sheetCtx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-              const Divider(),
-              Expanded(
-                child: playlist.songs.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('No songs in this playlist'),
-                            const SizedBox(height: 16),
-                            FilledButton(
-                              onPressed: () => _showAddSongsSheet(playlist.songs),
-                              child: const Text('Add Songs'),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ReorderableListView.builder(
-                        itemCount: playlist.songs.length,
-                        // ignore: deprecated_member_use
-                        onReorder: (oldIndex, newIndex) async {
-                          if (newIndex > oldIndex) newIndex -= 1;
-                          final song = playlist.songs[oldIndex];
-                          final repo = ref.read(playlistRepositoryProvider);
-                          await repo.reorderPlaylistSong(playlist.id, song.id, newIndex);
-                          ref.invalidate(playlistWithSongsProvider(widget.playlistId));
-                        },
-                        itemBuilder: (context, index) {
-                          final song = playlist.songs[index];
-                          return SongListTile(
-                            key: ValueKey(song.id),
-                            song: song,
-                            showFavoriteButton: false,
-                            onTap: () {
-                              final playerService = ref.read(audioPlayerServiceProvider);
-                              playerService.playQueue(playlist.songs, startIndex: index);
-                            },
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  icon: const Icon(Icons.remove_circle_outline),
-                                  onPressed: () async {
-                                    final repo = ref.read(playlistRepositoryProvider);
-                                    await repo.removeSongFromPlaylist(playlist.id, song.id);
-                                    ref.invalidate(playlistWithSongsProvider(widget.playlistId));
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(content: Text('Song removed')),
-                                      );
-                                    }
-                                  },
-                                ),
-                                ReorderableDragStartListener(
-                                  index: index,
-                                  child: const Icon(Icons.drag_handle),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.play_arrow_rounded),
+                title: Text(strings.playNow),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  playerSvc.playQueue(visibleSongs, startIndex: index);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.playlist_play_rounded),
+                title: Text(strings.playNext),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  playerSvc.addNext(song);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Playing "${song.title}" next')),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.queue_music_rounded),
+                title: Text(strings.addToQueue),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  playerSvc.addToQueue(song);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Added "${song.title}" to queue')),
+                  );
+                },
+              ),
+              if (widget.isYtm &&
+                  isRemoteYtm &&
+                  widget.onDownloadSong != null)
+                ListTile(
+                  leading: const Icon(Icons.download_rounded),
+                  title: Text(strings.downloadLocal),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    widget.onDownloadSong!(song);
+                  },
+                ),
+              if (!widget.isYtm && widget.onRemoveSong != null)
+                ListTile(
+                  leading: const Icon(
+                    Icons.remove_circle_outline_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  title: Text(
+                    strings.language == AppLanguage.vi
+                        ? 'Xóa khỏi danh sách phát'
+                        : 'Remove from playlist',
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    widget.onRemoveSong!(song);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  bool _isSongDownloaded(Song song) {
+    if (!YouTubeMusicService.isYouTubeSong(song)) return true;
+    return widget.downloadedSongIds.contains(song.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
+    final currentSong = ref.watch(currentSongProvider).asData?.value;
+
+    final allSongs = widget.songsAsync.asData?.value ?? const <Song>[];
+    _maybeResolvePalette(allSongs, theme.brightness);
+
+    final bgColor = _derivedSurfaceColor ??
+        (isDark
+            ? const Color(0xFF281F17)
+            : Color.alphaBlend(
+                theme.colorScheme.primary.withValues(alpha: 0.06),
+                theme.scaffoldBackgroundColor,
+              ));
+
+    final onBgColor = isDark ? Colors.white : theme.colorScheme.onSurface;
+    final accentColor = _derivedAccentColor ??
+        (isDark ? const Color(0xFFD2A368) : theme.colorScheme.primary);
+
+    final mediaSize = MediaQuery.sizeOf(context);
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    final heroHeight =
+        math.min(mediaSize.width, mediaSize.height * 0.56).clamp(220.0, 480.0);
+
+    final filteredSongs = _applyFilterAndSort(allSongs);
+    final sortLabel = _sortLabel(isVi);
+
+    return Scaffold(
+      backgroundColor: bgColor,
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 350),
+        color: bgColor,
+        child: Stack(
+          children: [
+            CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: _buildHeroHeader(
+                    context: context,
+                    heroHeight: heroHeight,
+                    bgColor: bgColor,
+                    onBgColor: onBgColor,
+                    isDark: isDark,
+                    songs: allSongs,
+                    filteredSongs: filteredSongs,
+                    isVi: isVi,
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _buildSongsHeader(
+                    onBgColor: onBgColor,
+                    accentColor: accentColor,
+                    isDark: isDark,
+                    isVi: isVi,
+                    sortLabel: sortLabel,
+                    filteredCount: filteredSongs.length,
+                    totalCount: allSongs.length,
+                  ),
+                ),
+                ..._buildTrackListSlivers(
+                  context: context,
+                  songsAsync: widget.songsAsync,
+                  filteredSongs: filteredSongs,
+                  allSongs: allSongs,
+                  currentSong: currentSong,
+                  onBgColor: onBgColor,
+                  accentColor: accentColor,
+                  isVi: isVi,
+                ),
+                SliverToBoxAdapter(
+                  child: SizedBox(height: bottomPadding + 110),
+                ),
+              ],
+            ),
+            _buildFloatingTopBar(
+              context: context,
+              allSongs: allSongs,
+              isVi: isVi,
+            ),
+            if (currentSong != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: bottomPadding + 6,
+                child: const MiniPlayer(),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroHeader({
+    required BuildContext context,
+    required double heroHeight,
+    required Color bgColor,
+    required Color onBgColor,
+    required bool isDark,
+    required List<Song> songs,
+    required List<Song> filteredSongs,
+    required bool isVi,
+  }) {
+    final playSource = filteredSongs.isNotEmpty ? filteredSongs : songs;
+    final hasSongs = playSource.isNotEmpty;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          height: heroHeight,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _HeroCoverCollage(
+                coverArtworkPath: widget.coverArtworkPath,
+                songs: songs,
+                height: heroHeight,
+              ),
+              // Subtle top scrim so status bar & frosted pills remain legible.
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 100,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.34),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              // Tall bottom linear fade into the artwork-derived surface color.
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.38, 0.70, 0.88, 1.0],
+                    colors: [
+                      Colors.transparent,
+                      Colors.transparent,
+                      bgColor.withValues(alpha: 0.48),
+                      bgColor.withValues(alpha: 0.88),
+                      bgColor,
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 24,
+                right: 24,
+                bottom: 8,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                            color: onBgColor,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.35,
+                            height: 1.15,
+                          ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      widget.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: onBgColor.withValues(alpha: 0.68),
+                            fontWeight: FontWeight.w500,
+                          ),
+                    ),
+                  ],
+                ),
               ),
             ],
-          );
-        },
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stack) => Center(child: Text('Error: $error')),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _FrostedCircleButton(
+                icon: Icons.shuffle_rounded,
+                size: 48,
+                iconSize: 22,
+                tooltip: isVi ? 'Trộn bài' : 'Shuffle',
+                fillColor: isDark
+                    ? Colors.white.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.08),
+                borderColor: isDark
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : Colors.black.withValues(alpha: 0.08),
+                iconColor: hasSongs
+                    ? onBgColor
+                    : onBgColor.withValues(alpha: 0.38),
+                onTap: hasSongs ? () => _shufflePlay(playSource) : null,
+              ),
+              const SizedBox(width: 16),
+              Material(
+                color: hasSongs
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(24),
+                elevation: isDark ? 0 : 2,
+                shadowColor: Colors.black.withValues(alpha: 0.16),
+                child: InkWell(
+                  onTap: hasSongs ? () => _playAll(playSource) : null,
+                  borderRadius: BorderRadius.circular(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minWidth: 136,
+                      minHeight: 48,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 26,
+                        vertical: 11,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.play_arrow_rounded,
+                            color: Color(0xFF141414),
+                            size: 24,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isVi ? 'Phát' : 'Play',
+                            style: const TextStyle(
+                              color: Color(0xFF141414),
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              _FrostedCircleButton(
+                icon: Icons.arrow_circle_down_outlined,
+                size: 48,
+                iconSize: 23,
+                tooltip: isVi ? 'Tải xuống' : 'Download',
+                fillColor: isDark
+                    ? Colors.white.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.08),
+                borderColor: isDark
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : Colors.black.withValues(alpha: 0.08),
+                iconColor: onBgColor,
+                onTap: widget.isDownloadingAll
+                    ? null
+                    : () => widget.onDownloadAll(songs),
+                child: widget.isDownloadingAll
+                    ? SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: onBgColor,
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSongsHeader({
+    required Color onBgColor,
+    required Color accentColor,
+    required bool isDark,
+    required bool isVi,
+    required String sortLabel,
+    required int filteredCount,
+    required int totalCount,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    isVi ? 'Bài hát' : 'Songs',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: onBgColor,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                if (sortLabel.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accentColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: accentColor.withValues(alpha: 0.28),
+                      ),
+                    ),
+                    child: Text(
+                      sortLabel,
+                      style: TextStyle(
+                        color: accentColor,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ] else if (_searchQuery.isNotEmpty && totalCount > 0) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '($filteredCount/$totalCount)',
+                    style: TextStyle(
+                      color: onBgColor.withValues(alpha: 0.6),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Tooltip(
+            message: isVi ? 'Sắp xếp' : 'Sort',
+            child: InkWell(
+              onTap: _cycleSortOrder,
+              borderRadius: BorderRadius.circular(22),
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: isDark
+                      ? accentColor.withValues(alpha: 0.14)
+                      : accentColor.withValues(alpha: 0.12),
+                  border: Border.all(
+                    color: accentColor.withValues(alpha: 0.26),
+                  ),
+                ),
+                child: Icon(
+                  Icons.swap_vert_rounded,
+                  color: accentColor,
+                  size: 21,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildTrackListSlivers({
+    required BuildContext context,
+    required AsyncValue<List<Song>> songsAsync,
+    required List<Song> filteredSongs,
+    required List<Song> allSongs,
+    required Song? currentSong,
+    required Color onBgColor,
+    required Color accentColor,
+    required bool isVi,
+  }) {
+    return songsAsync.when(
+      loading: () => const [
+        SliverToBoxAdapter(child: SongListSkeleton(itemCount: 6)),
+      ],
+      error: (err, _) => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: ErrorStateView(
+              title: 'Playlist Error',
+              message: err.toString(),
+              onRetry: widget.onRetry,
+            ),
+          ),
+        ),
+      ],
+      data: (_) {
+        if (allSongs.isEmpty) {
+          return [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 32,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.music_note_rounded,
+                      size: 40,
+                      color: onBgColor.withValues(alpha: 0.42),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      isVi
+                          ? 'Chưa có bài hát trong danh sách'
+                          : 'No songs in this playlist',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: onBgColor.withValues(alpha: 0.72),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (!widget.isYtm && widget.onAddSongsEmpty != null) ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: widget.onAddSongsEmpty,
+                        icon: const Icon(Icons.add_rounded),
+                        label: Text(isVi ? 'Thêm bài hát' : 'Add Songs'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ];
+        }
+
+        if (filteredSongs.isEmpty) {
+          return [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 32,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.search_off_rounded,
+                      size: 38,
+                      color: onBgColor.withValues(alpha: 0.45),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      isVi
+                          ? 'Không tìm thấy bài hát phù hợp'
+                          : 'No matching tracks',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: onBgColor.withValues(alpha: 0.72),
+                        fontSize: 14.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ];
+        }
+
+        return [
+          SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) {
+                final song = filteredSongs[index];
+                final isPlayingThis = currentSong?.id == song.id;
+                return _TrackListRow(
+                  key: ValueKey('${song.id}_$index'),
+                  song: song,
+                  isDownloaded: _isSongDownloaded(song),
+                  isPlaying: isPlayingThis,
+                  onBgColor: onBgColor,
+                  accentColor: accentColor,
+                  onTap: () => ref
+                      .read(audioPlayerServiceProvider)
+                      .playQueue(filteredSongs, startIndex: index),
+                  onMoreTap: () =>
+                      _openTrackActions(song, filteredSongs, index),
+                );
+              },
+              childCount: filteredSongs.length,
+            ),
+          ),
+        ];
+      },
+    );
+  }
+
+  Widget _buildFloatingTopBar({
+    required BuildContext context,
+    required List<Song> allSongs,
+    required bool isVi,
+  }) {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  _FrostedCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    size: 42,
+                    iconSize: 26,
+                    tooltip: 'Back',
+                    onTap: () => Navigator.of(context).maybePop(),
+                  ),
+                  const Spacer(),
+                  _FrostedPillContainer(
+                    height: 42,
+                    borderRadius: BorderRadius.circular(21),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Tooltip(
+                          message: isVi ? 'Tìm kiếm' : 'Search',
+                          child: InkWell(
+                            onTap: _toggleSearch,
+                            borderRadius: const BorderRadius.horizontal(
+                              left: Radius.circular(21),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              child: Icon(
+                                Icons.search_rounded,
+                                size: 21,
+                                color: _isSearching
+                                    ? const Color(0xFFFFD89B)
+                                    : Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 18,
+                          color: Colors.white.withValues(alpha: 0.22),
+                        ),
+                        PopupMenuButton<String>(
+                          tooltip: isVi ? 'Tùy chọn' : 'More',
+                          padding: EdgeInsets.zero,
+                          position: PopupMenuPosition.under,
+                          onSelected: (value) =>
+                              widget.onMoreSelected(value, allSongs),
+                          itemBuilder: (_) => widget.isYtm
+                              ? [
+                                  PopupMenuItem(
+                                    value: 'play_next',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.playlist_play_rounded,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi
+                                            ? 'Phát tiếp theo'
+                                            : 'Play next'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'add_all_queue',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.queue_music_rounded,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi
+                                            ? 'Thêm tất cả vào hàng đợi'
+                                            : 'Add all to queue'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'refresh',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.refresh_rounded,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi ? 'Làm mới' : 'Refresh'),
+                                      ],
+                                    ),
+                                  ),
+                                ]
+                              : [
+                                  PopupMenuItem(
+                                    value: 'add_songs',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.playlist_add_rounded,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi
+                                            ? 'Thêm bài hát'
+                                            : 'Add songs'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'rename',
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                            Icons
+                                                .drive_file_rename_outline_rounded,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi ? 'Đổi tên' : 'Rename'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'edit',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.edit_outlined,
+                                            size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(isVi ? 'Chỉnh sửa' : 'Edit'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.delete_outline_rounded,
+                                            size: 20, color: Colors.redAccent),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          isVi ? 'Xóa' : 'Delete',
+                                          style: const TextStyle(
+                                              color: Colors.redAccent),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 9,
+                            ),
+                            child: Icon(
+                              Icons.more_horiz_rounded,
+                              size: 21,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: _isSearching
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: _FrostedPillContainer(
+                          height: 44,
+                          borderRadius: BorderRadius.circular(22),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.search_rounded,
+                                size: 19,
+                                color: Colors.white.withValues(alpha: 0.78),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: _searchController,
+                                  autofocus: true,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                  ),
+                                  cursorColor: Colors.white,
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    border: InputBorder.none,
+                                    hintText: isVi
+                                        ? 'Lọc bài hát trong danh sách...'
+                                        : 'Filter tracks in playlist...',
+                                    hintStyle: TextStyle(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.55),
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  onChanged: (value) {
+                                    setState(() => _searchQuery = value);
+                                  },
+                                ),
+                              ),
+                              InkWell(
+                                onTap: _toggleSearch,
+                                borderRadius: BorderRadius.circular(16),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                    color: Colors.white.withValues(alpha: 0.8),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroCoverCollage extends StatelessWidget {
+  const _HeroCoverCollage({
+    required this.coverArtworkPath,
+    required this.songs,
+    required this.height,
+  });
+
+  final String? coverArtworkPath;
+  final List<Song> songs;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final trackArts = <String>[];
+    final seen = <String>{};
+    for (final song in songs) {
+      final path = song.artworkPath?.trim();
+      if (path != null && path.isNotEmpty && seen.add(path)) {
+        trackArts.add(path);
+        if (trackArts.length == 4) break;
+      }
+    }
+
+    // Use crisp 2x2 collage when multiple distinct track artworks exist,
+    // matching the reference screenshot, or fall back to single cover art.
+    if (trackArts.length >= 4) {
+      return _build2x2Grid(trackArts);
+    }
+
+    final cover = coverArtworkPath?.trim();
+    if (cover != null && cover.isNotEmpty) {
+      return ArtworkImage(
+        artworkPath: cover,
+        width: double.infinity,
+        height: height,
+        fit: BoxFit.cover,
+      );
+    }
+
+    if (trackArts.length >= 2) {
+      final padded = List<String>.generate(
+        4,
+        (i) => trackArts[i % trackArts.length],
+      );
+      return _build2x2Grid(padded);
+    }
+
+    if (trackArts.length == 1) {
+      return ArtworkImage(
+        artworkPath: trackArts.first,
+        width: double.infinity,
+        height: height,
+        fit: BoxFit.cover,
+      );
+    }
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF473728),
+            Color(0xFF2B2118),
+          ],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.queue_music_rounded,
+          size: 84,
+          color: Colors.white.withValues(alpha: 0.42),
+        ),
+      ),
+    );
+  }
+
+  Widget _build2x2Grid(List<String> arts) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tileW = constraints.maxWidth / 2;
+        final tileH = constraints.maxHeight / 2;
+        return Column(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ArtworkImage(
+                      artworkPath: arts[0],
+                      width: tileW,
+                      height: tileH,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  Expanded(
+                    child: ArtworkImage(
+                      artworkPath: arts[1],
+                      width: tileW,
+                      height: tileH,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ArtworkImage(
+                      artworkPath: arts[2],
+                      width: tileW,
+                      height: tileH,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  Expanded(
+                    child: ArtworkImage(
+                      artworkPath: arts[3],
+                      width: tileW,
+                      height: tileH,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _FrostedPillContainer extends StatelessWidget {
+  const _FrostedPillContainer({
+    required this.child,
+    this.height,
+    this.borderRadius,
+    this.padding,
+  });
+
+  final Widget child;
+  final double? height;
+  final BorderRadius? borderRadius;
+  final EdgeInsetsGeometry? padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = borderRadius ?? BorderRadius.circular(21);
+    return ClipRRect(
+      borderRadius: radius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          height: height,
+          padding: padding,
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.36),
+            borderRadius: radius,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.16),
+              width: 0.9,
+            ),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _FrostedCircleButton extends StatelessWidget {
+  const _FrostedCircleButton({
+    required this.icon,
+    required this.onTap,
+    this.size = 42,
+    this.iconSize = 22,
+    this.tooltip,
+    this.fillColor,
+    this.borderColor,
+    this.iconColor = Colors.white,
+    this.child,
+  });
+
+  final IconData icon;
+  final VoidCallback? onTap;
+  final double size;
+  final double iconSize;
+  final String? tooltip;
+  final Color? fillColor;
+  final Color? borderColor;
+  final Color iconColor;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Material(
+          color: fillColor ?? Colors.black.withValues(alpha: 0.36),
+          shape: CircleBorder(
+            side: BorderSide(
+              color: borderColor ?? Colors.white.withValues(alpha: 0.16),
+              width: 0.9,
+            ),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Center(
+                child: child ??
+                    Icon(
+                      icon,
+                      size: iconSize,
+                      color: iconColor,
+                    ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: button);
+    }
+    return button;
+  }
+}
+
+class _TrackListRow extends StatelessWidget {
+  const _TrackListRow({
+    super.key,
+    required this.song,
+    required this.isDownloaded,
+    required this.isPlaying,
+    required this.onBgColor,
+    required this.accentColor,
+    required this.onTap,
+    required this.onMoreTap,
+  });
+
+  final Song song;
+  final bool isDownloaded;
+  final bool isPlaying;
+  final Color onBgColor;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final VoidCallback onMoreTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final durationText =
+        song.duration > 0 ? ' · ${AppUtils.formatDuration(song.duration)}' : '';
+
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 7, 10, 7),
+        child: Row(
+          children: [
+            ArtworkImage(
+              artworkPath: song.artworkPath,
+              size: 48,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    song.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: isPlaying ? accentColor : onBgColor,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      if (isDownloaded) ...[
+                        Container(
+                          width: 15,
+                          height: 15,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: accentColor,
+                          ),
+                          child: const Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 10,
+                            color: Color(0xFF1E1711),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(
+                        child: Text(
+                          '${song.artist}$durationText',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: onBgColor.withValues(alpha: 0.62),
+                                    fontSize: 13,
+                                  ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: Icon(
+                Icons.more_horiz_rounded,
+                color: onBgColor.withValues(alpha: 0.65),
+                size: 22,
+              ),
+              tooltip: 'Track options',
+              onPressed: onMoreTap,
+            ),
+          ],
+        ),
       ),
     );
   }
