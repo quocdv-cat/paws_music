@@ -237,7 +237,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   void _openYtmPlaylistSheet(YtmPlaylistInfo playlist) {
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
       ),
