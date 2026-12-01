@@ -11,10 +11,18 @@ import '../models/song.dart';
 
 class LyricsRepository {
   LyricsRepository({LrcLibService? lrcLibService})
-      : _lrcLibService = lrcLibService ?? LrcLibService();
+      : _ownsService = lrcLibService == null,
+        _lrcLibService = lrcLibService ?? LrcLibService();
 
+  final bool _ownsService;
   final LrcLibService _lrcLibService;
   static const _keyLyricsDelayMs = 'lyrics_delay_ms';
+
+  void close() {
+    if (_ownsService) {
+      _lrcLibService.close();
+    }
+  }
 
   Future<int> getLyricsDelayMs() async {
     final prefs = await SharedPreferences.getInstance();

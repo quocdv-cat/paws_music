@@ -15,17 +15,21 @@ class MiniPlayer extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final currentSong = ref.watch(currentSongProvider).asData?.value;
+    final currentSong = ref.watch(
+      currentSongProvider.select((async) => async.asData?.value),
+    );
     if (currentSong == null) return const SizedBox.shrink();
 
-    final isPlaying = ref.watch(isPlayingProvider).asData?.value ?? false;
+    final isPlaying = ref.watch(
+      isPlayingProvider.select((async) => async.asData?.value ?? false),
+    );
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Semantics(
       label: 'Mini player: ${currentSong.title} by ${currentSong.artist}',
-      button: true,
+      explicitChildNodes: true,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         child: GestureDetector(
@@ -106,8 +110,8 @@ class MiniPlayer extends ConsumerWidget {
                             iconSize: 26,
                             tooltip: 'Next song',
                             constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
+                              minWidth: kMinInteractiveDimension,
+                              minHeight: kMinInteractiveDimension,
                             ),
                             onPressed: () {
                               HapticFeedback.lightImpact();
@@ -146,7 +150,9 @@ class _MiniPlayerProgressLine extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final progress = ref.watch(playbackProgressProvider).asData?.value;
+    final progress = ref.watch(
+      playbackProgressProvider.select((async) => async.asData?.value),
+    );
     final posMs = progress?.position.inMilliseconds ?? 0;
     final durMs = progress?.duration.inMilliseconds ?? 0;
     final ratio = durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 0.0;

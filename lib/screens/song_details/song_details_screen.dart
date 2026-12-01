@@ -24,22 +24,63 @@ class SongDetailsScreen extends ConsumerStatefulWidget {
   ConsumerState<SongDetailsScreen> createState() => _SongDetailsScreenState();
 }
 
+class _SongDetailsData {
+  const _SongDetailsData({
+    required this.song,
+    required this.fileExists,
+    required this.isRemote,
+  });
+
+  final Song? song;
+  final bool fileExists;
+  final bool isRemote;
+}
+
 class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
   int _refreshTick = 0;
+  late Future<_SongDetailsData> _detailsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _detailsFuture = _loadSongDetails();
+  }
+
+  @override
+  void didUpdateWidget(covariant SongDetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.songId != widget.songId) {
+      _detailsFuture = _loadSongDetails();
+    }
+  }
+
+  Future<_SongDetailsData> _loadSongDetails() async {
+    final song = await ref.read(songRepositoryProvider).getSongById(widget.songId);
+    if (song == null) {
+      return const _SongDetailsData(song: null, fileExists: false, isRemote: false);
+    }
+    final isRemote = song.filePath.startsWith('ytm://') ||
+        song.filePath.startsWith('http://') ||
+        song.filePath.startsWith('https://') ||
+        song.filePath.startsWith('content://');
+    final fileExists = isRemote ? true : await File(song.filePath).exists();
+    return _SongDetailsData(song: song, fileExists: fileExists, isRemote: isRemote);
+  }
 
   void _refresh() {
     if (mounted) {
-      setState(() => _refreshTick++);
+      setState(() {
+        _refreshTick++;
+        _detailsFuture = _loadSongDetails();
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final songFuture = ref.watch(songRepositoryProvider).getSongById(widget.songId);
-
-    return FutureBuilder<Song?>(
+    return FutureBuilder<_SongDetailsData>(
       key: ValueKey('${widget.songId}_$_refreshTick'),
-      future: songFuture,
+      future: _detailsFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
@@ -47,7 +88,8 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
           );
         }
 
-        final song = snapshot.data;
+        final data = snapshot.data;
+        final song = data?.song;
         if (song == null) {
           return Scaffold(
             appBar: AppBar(title: const Text('Song Details')),
@@ -55,9 +97,13 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
           );
         }
 
-        final fileExists = File(song.filePath).existsSync();
+        final isRemote = data!.isRemote;
+        final fileExists = data.fileExists;
         final theme = Theme.of(context);
         final playerSvc = ref.read(audioPlayerServiceProvider);
+        final actionButtonStyle = OutlinedButton.styleFrom(
+          minimumSize: const Size(0, kMinInteractiveDimension),
+        );
 
         return Scaffold(
           appBar: AppBar(
@@ -121,6 +167,9 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                   runSpacing: 12,
                   children: [
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, kMinInteractiveDimension),
+                      ),
                       onPressed: () async {
                         await playerSvc.setQueue([song]);
                         await playerSvc.play();
@@ -132,6 +181,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                       label: const Text('Play'),
                     ),
                     OutlinedButton.icon(
+                      style: actionButtonStyle,
                       onPressed: () async {
                         await playerSvc.addToQueue(song);
                         if (context.mounted) {
@@ -144,6 +194,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                       label: const Text('Add to Queue'),
                     ),
                     OutlinedButton.icon(
+                      style: actionButtonStyle,
                       onPressed: () {
                         _showAddToPlaylistSheet(context, song);
                       },
@@ -151,8 +202,10 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                       label: const Text('Add to Playlist'),
                     ),
                     OutlinedButton.icon(
+                      style: actionButtonStyle,
                       onPressed: () async {
                         await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                        if (!mounted) return;
                         ref.invalidate(isSongFavoriteProvider(song.id));
                         ref.invalidate(favoriteSongsProvider);
                         ref.invalidate(librarySongsProvider);
@@ -162,8 +215,9 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                       label: Text(song.isFavorite ? 'Favorite' : 'Add Favorite'),
                     ),
                     OutlinedButton.icon(
+                      style: actionButtonStyle,
                       onPressed: () async {
-                        if (fileExists) {
+                        if (!isRemote && fileExists) {
                           await SharePlus.instance.share(
                             ShareParams(
                               files: [XFile(song.filePath)],
@@ -180,6 +234,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                       label: const Text('Share'),
                     ),
                     OutlinedButton.icon(
+                      style: actionButtonStyle,
                       onPressed: () async {
                         final confirmed = await showDialog<bool>(
                           context: context,
@@ -200,6 +255,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                         );
                         if (confirmed == true) {
                           await ref.read(songRepositoryProvider).deleteSong(song.id);
+                          if (!mounted) return;
                           ref.invalidate(librarySongsProvider);
                           if (context.mounted) {
                             Navigator.of(context).pop();
@@ -214,7 +270,12 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                 const SizedBox(height: 24),
                 Text('Metadata', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 12),
-                _InfoRow(label: 'File', value: fileExists ? 'Available' : 'Missing or deleted'),
+                _InfoRow(
+                  label: 'File',
+                  value: isRemote
+                      ? 'Online stream'
+                      : (fileExists ? 'Available' : 'Missing or deleted'),
+                ),
                 _InfoRow(label: 'Format', value: song.format),
                 _InfoRow(label: 'Duration', value: AppUtils.formatDuration(song.duration)),
                 _InfoRow(label: 'Artist', value: song.artist),
@@ -298,8 +359,10 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                                 await ref
                                     .read(playlistRepositoryProvider)
                                     .addSongToPlaylist(pl.id, song.id);
-                                ref.invalidate(playlistWithSongsProvider(pl.id));
-                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (ctx.mounted) {
+                                  ref.invalidate(playlistWithSongsProvider(pl.id));
+                                  Navigator.pop(ctx);
+                                }
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(content: Text('Added to "${pl.name}"')),

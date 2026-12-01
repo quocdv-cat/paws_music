@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -43,7 +41,11 @@ class ArtistScreen extends ConsumerWidget {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.person_outline_rounded, size: 64, color: Colors.grey),
+                  Icon(
+                    Icons.person_outline_rounded,
+                    size: 64,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                   const SizedBox(height: 16),
                   Text('Artist not found', style: theme.textTheme.titleLarge),
                   const SizedBox(height: 8),
@@ -66,16 +68,24 @@ class ArtistScreen extends ConsumerWidget {
                   padding: const EdgeInsets.all(20.0),
                   child: Column(
                     children: [
-                      // Avatar
-                      CircleAvatar(
-                        radius: 64,
-                        backgroundColor: theme.colorScheme.primaryContainer,
-                        backgroundImage: info.artworkPath != null && info.artworkPath!.isNotEmpty
-                            ? FileImage(File(info.artworkPath!))
-                            : null,
-                        child: info.artworkPath == null || info.artworkPath!.isEmpty
-                            ? Icon(Icons.person_rounded, size: 64, color: theme.colorScheme.onPrimaryContainer)
-                            : null,
+                      // Avatar (supports both local files and remote URLs safely)
+                      ArtworkImage(
+                        artworkPath: info.artworkPath,
+                        size: 128,
+                        borderRadius: BorderRadius.circular(64),
+                        placeholder: Container(
+                          width: 128,
+                          height: 128,
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.person_rounded,
+                            size: 64,
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 16),
 
@@ -103,12 +113,18 @@ class ArtistScreen extends ConsumerWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(88, kMinInteractiveDimension),
+                            ),
                             onPressed: () => _playSongs(ref, context, allSongs, 0),
                             icon: const Icon(Icons.play_arrow_rounded),
                             label: const Text('Play All'),
                           ),
                           const SizedBox(width: 16),
                           FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(88, kMinInteractiveDimension),
+                            ),
                             onPressed: () => _shuffleSongs(ref, context, allSongs),
                             icon: const Icon(Icons.shuffle_rounded),
                             label: const Text('Shuffle'),
@@ -155,12 +171,20 @@ class ArtistScreen extends ConsumerWidget {
                         title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text('${song.album} • ${song.playCount} plays'),
                         trailing: IconButton(
+                          tooltip: song.isFavorite
+                              ? 'Remove from favorites'
+                              : 'Add to favorites',
+                          constraints: const BoxConstraints(
+                            minWidth: kMinInteractiveDimension,
+                            minHeight: kMinInteractiveDimension,
+                          ),
                           icon: Icon(
                             song.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
                             color: song.isFavorite ? theme.colorScheme.error : null,
                           ),
                           onPressed: () async {
                             await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                            if (!context.mounted) return;
                             ref.invalidate(favoriteSongsProvider);
                             ref.invalidate(artistDetailsProvider(artistName));
                           },
@@ -188,37 +212,41 @@ class ArtistScreen extends ConsumerWidget {
                       itemCount: albums.length,
                       itemBuilder: (context, index) {
                         final album = albums[index];
-                        return Container(
-                          width: 130,
-                          margin: const EdgeInsets.only(right: 12.0),
-                          child: InkWell(
-                            onTap: () {
-                              context.push('${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}');
-                            },
-                            borderRadius: BorderRadius.circular(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                ArtworkImage(
-                                  artworkPath: album.artworkPath,
-                                  width: 130,
-                                  height: 120,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  album.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.bold),
-                                ),
-                                Text(
-                                  '${album.songCount} songs${album.year > 0 ? ' • ${album.year}' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ],
+                        return Semantics(
+                          button: true,
+                          label: 'Open album ${album.name}',
+                          child: Container(
+                            width: 130,
+                            margin: const EdgeInsets.only(right: 12.0),
+                            child: InkWell(
+                              onTap: () {
+                                context.push('${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}');
+                              },
+                              borderRadius: BorderRadius.circular(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ArtworkImage(
+                                    artworkPath: album.artworkPath,
+                                    width: 130,
+                                    height: 120,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    album.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                  ),
+                                  Text(
+                                    '${album.songCount} songs${album.year > 0 ? ' • ${album.year}' : ''}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         );
@@ -243,6 +271,7 @@ class ArtistScreen extends ConsumerWidget {
                       onTap: () => _playSongs(ref, context, allSongs, index),
                       onFavoriteToggle: () async {
                         await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                        if (!context.mounted) return;
                         ref.invalidate(favoriteSongsProvider);
                         ref.invalidate(artistDetailsProvider(artistName));
                       },

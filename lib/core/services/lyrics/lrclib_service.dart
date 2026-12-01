@@ -3,9 +3,18 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 class LrcLibService {
-  LrcLibService({http.Client? client}) : _client = client ?? http.Client();
+  LrcLibService({http.Client? client})
+      : _ownsClient = client == null,
+        _client = client ?? http.Client();
 
+  final bool _ownsClient;
   final http.Client _client;
+
+  void close() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   static const Map<String, String> _headers = {
     'User-Agent': 'PawsMusic/1.0 (https://github.com/paws-music)',

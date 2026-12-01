@@ -6,7 +6,9 @@ import '../core/services/update/app_update_service.dart';
 import '../core/services/update/update_models.dart';
 
 final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
-  return AppUpdateService();
+  final service = AppUpdateService();
+  ref.onDispose(service.cancelActiveDownload);
+  return service;
 });
 
 final updateManifestUrlProvider = FutureProvider<String>((ref) async {
@@ -31,6 +33,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
     try {
       final info = await _service.getCurrentVersionInfo();
       final lastChecked = await _service.getLastCheckedAt();
+      if (!ref.mounted) return;
       state = state.copyWith(
         currentVersion: info,
         lastCheckedAt: lastChecked,
@@ -49,6 +52,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
 
     try {
       final result = await _service.checkForUpdates();
+      if (!ref.mounted) return false;
       if (!result.hasUpdate) {
         state = state.copyWith(
           status: UpdateStatus.upToDate,
@@ -77,6 +81,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
       final dismissed = await _service.isVersionDismissed(result.manifest.versionCode);
       return !dismissed;
     } on AppUpdateException catch (e) {
+      if (!ref.mounted) return false;
       state = state.copyWith(
         status: UpdateStatus.error,
         errorType: e.type,
@@ -85,6 +90,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
       );
       return false;
     } catch (e) {
+      if (!ref.mounted) return false;
       state = state.copyWith(
         status: UpdateStatus.error,
         errorType: UpdateErrorType.unknown,
@@ -99,9 +105,6 @@ class UpdateNotifier extends Notifier<UpdateState> {
     final manifest = state.availableUpdate;
     if (manifest == null || state.isBusy) return;
 
-    final currentVersion =
-        state.currentVersion ?? await _service.getCurrentVersionInfo();
-
     // If already downloaded and verified, go straight to install
     final existingPath = state.verifiedApkPath;
     if (existingPath != null && await File(existingPath).exists()) {
@@ -109,6 +112,8 @@ class UpdateNotifier extends Notifier<UpdateState> {
       return;
     }
 
+    if (!ref.mounted) return;
+    // Mark downloading immediately before async version lookup to prevent concurrent starts.
     state = state.copyWith(
       status: UpdateStatus.downloading,
       downloadedBytes: 0,
@@ -119,11 +124,15 @@ class UpdateNotifier extends Notifier<UpdateState> {
     );
 
     try {
+      final currentVersion =
+          state.currentVersion ?? await _service.getCurrentVersionInfo();
+      if (!ref.mounted) return;
+
       final verifiedPath = await _service.downloadAndVerifyApk(
         manifest: manifest,
         currentVersion: currentVersion,
         onProgress: (received, total, speed) {
-          if (state.status == UpdateStatus.downloading) {
+          if (ref.mounted && state.status == UpdateStatus.downloading) {
             state = state.copyWith(
               downloadedBytes: received,
               totalBytes: total,
@@ -132,13 +141,16 @@ class UpdateNotifier extends Notifier<UpdateState> {
           }
         },
         onVerifying: () {
-          state = state.copyWith(
-            status: UpdateStatus.verifying,
-            downloadedBytes: state.totalBytes,
-          );
+          if (ref.mounted) {
+            state = state.copyWith(
+              status: UpdateStatus.verifying,
+              downloadedBytes: state.totalBytes,
+            );
+          }
         },
       );
 
+      if (!ref.mounted) return;
       state = state.copyWith(
         status: UpdateStatus.readyToInstall,
         verifiedApkPath: verifiedPath,
@@ -147,6 +159,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
 
       await installReadyApk();
     } on AppUpdateException catch (e) {
+      if (!ref.mounted) return;
       if (e.type == UpdateErrorType.installCancelled) {
         state = state.copyWith(
           status: UpdateStatus.updateCancelled,
@@ -163,6 +176,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
         );
       }
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         status: UpdateStatus.error,
         errorType: UpdateErrorType.unknown,
@@ -206,6 +220,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
     }
 
     final hasPermission = await _service.bridge.canRequestPackageInstalls();
+    if (!ref.mounted) return;
     if (!hasPermission) {
       state = state.copyWith(
         status: UpdateStatus.awaitingPermission,
@@ -221,6 +236,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
 
     try {
       final launched = await _service.bridge.installApk(apkPath);
+      if (!ref.mounted) return;
       if (!launched) {
         state = state.copyWith(
           status: UpdateStatus.error,
@@ -230,6 +246,7 @@ class UpdateNotifier extends Notifier<UpdateState> {
         );
       }
     } catch (e) {
+      if (!ref.mounted) return;
       state = state.copyWith(
         status: UpdateStatus.error,
         errorType: UpdateErrorType.unknown,
@@ -246,9 +263,11 @@ class UpdateNotifier extends Notifier<UpdateState> {
   Future<void> onAppResumed() async {
     if (state.status == UpdateStatus.awaitingPermission) {
       final hasPermission = await _service.bridge.canRequestPackageInstalls();
+      if (!ref.mounted) return;
       if (hasPermission &&
           state.verifiedApkPath != null &&
           await File(state.verifiedApkPath!).exists()) {
+        if (!ref.mounted) return;
         await installReadyApk();
       }
     } else if (state.status == UpdateStatus.installing) {

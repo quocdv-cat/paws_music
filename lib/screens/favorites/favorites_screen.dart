@@ -26,8 +26,8 @@ class FavoritesScreen extends ConsumerWidget {
                     '${songs.length} song${songs.length == 1 ? '' : 's'}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  loading: () => const Text(''),
-                  error: (_, _) => const Text(''),
+                  loading: () => const SizedBox.shrink(),
+                  error: (_, _) => const SizedBox.shrink(),
                 ),
               ],
             ),
@@ -53,6 +53,9 @@ class FavoritesScreen extends ConsumerWidget {
                   children: [
                     Expanded(
                       child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, kMinInteractiveDimension),
+                        ),
                         onPressed: () {
                           final playerService = ref.read(audioPlayerServiceProvider);
                           playerService.playQueue(songs, startIndex: 0);
@@ -65,6 +68,9 @@ class FavoritesScreen extends ConsumerWidget {
                     const SizedBox(width: 16),
                     Expanded(
                       child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, kMinInteractiveDimension),
+                        ),
                         onPressed: () {
                           final playerService = ref.read(audioPlayerServiceProvider);
                           final shuffled = List.of(songs)..shuffle();
@@ -93,6 +99,7 @@ class FavoritesScreen extends ConsumerWidget {
                       },
                       onFavoriteToggle: () async {
                         await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                        if (!context.mounted) return;
                         ref.invalidate(favoriteSongsProvider);
                       },
                     );

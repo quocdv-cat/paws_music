@@ -41,6 +41,16 @@ class HistoryRepository {
         .write(MusicSongsCompanion(lastPlayed: Value(DateTime.now())));
   }
 
+  /// Batch-fetch songs by IDs to avoid N+1 database queries.
+  Future<Map<String, Song>> _fetchSongsByIds(Iterable<String> songIds) async {
+    final uniqueIds = songIds.toSet().toList();
+    if (uniqueIds.isEmpty) return const {};
+    final rows = await (_db.select(_db.musicSongs)
+          ..where((s) => s.id.isIn(uniqueIds)))
+        .get();
+    return {for (final row in rows) row.id: Song.fromDriftRow(row)};
+  }
+
   /// Get recently played songs (limit to last N)
   Future<List<Song>> getRecentlyPlayedSongs({int limit = 20}) async {
     final rows = await (_db.select(_db.recentlyPlayedHistory)
@@ -48,18 +58,15 @@ class HistoryRepository {
           ..limit(limit))
         .get();
 
+    final songsById = await _fetchSongsByIds(rows.map((e) => e.songId));
     final songs = <Song>[];
     final seenIds = <String>{};
 
     for (final entry in rows) {
-      if (seenIds.contains(entry.songId)) continue;
-      seenIds.add(entry.songId);
-
-      final song = await (_db.select(_db.musicSongs)
-            ..where((s) => s.id.equals(entry.songId)))
-          .getSingleOrNull();
+      if (!seenIds.add(entry.songId)) continue;
+      final song = songsById[entry.songId];
       if (song != null) {
-        songs.add(Song.fromDriftRow(song));
+        songs.add(song);
       }
     }
 
@@ -68,27 +75,26 @@ class HistoryRepository {
 
   /// Get unique recently played songs (no duplicates)
   Future<List<Song>> getUniqueRecentlyPlayedSongs({int limit = 10}) async {
-    final allHistory = await (_db.select(_db.recentlyPlayedHistory)
-          ..orderBy([(t) => OrderingTerm(expression: t.playedAt, mode: OrderingMode.desc)]))
+    if (limit <= 0) return const [];
+    final recentHistory = await (_db.select(_db.recentlyPlayedHistory)
+          ..orderBy([(t) => OrderingTerm(expression: t.playedAt, mode: OrderingMode.desc)])
+          ..limit(limit * 10))
         .get();
 
-    final songs = <Song>[];
+    final candidateIds = <String>[];
     final seenIds = <String>{};
-
-    for (final entry in allHistory) {
-      if (seenIds.contains(entry.songId)) continue;
-      if (songs.length >= limit) break;
-
-      seenIds.add(entry.songId);
-      final song = await (_db.select(_db.musicSongs)
-            ..where((s) => s.id.equals(entry.songId)))
-          .getSingleOrNull();
-      if (song != null) {
-        songs.add(Song.fromDriftRow(song));
+    for (final entry in recentHistory) {
+      if (seenIds.add(entry.songId)) {
+        candidateIds.add(entry.songId);
+        if (candidateIds.length >= limit) break;
       }
     }
 
-    return songs;
+    final songsById = await _fetchSongsByIds(candidateIds);
+    return [
+      for (final id in candidateIds)
+        if (songsById[id] != null) songsById[id]!,
+    ];
   }
 
   /// Get history entries filtered by period
@@ -116,17 +122,16 @@ class HistoryRepository {
     }
 
     final rows = await query.get();
+    final songsById = await _fetchSongsByIds(rows.map((r) => r.songId));
     final entries = <HistoryEntry>[];
 
     for (final row in rows) {
-      final songRow = await (_db.select(_db.musicSongs)
-            ..where((s) => s.id.equals(row.songId)))
-          .getSingleOrNull();
-      if (songRow != null) {
+      final song = songsById[row.songId];
+      if (song != null) {
         entries.add(
           HistoryEntry(
             id: row.id,
-            song: Song.fromDriftRow(songRow),
+            song: song,
             playedAt: row.playedAt,
           ),
         );
@@ -176,7 +181,10 @@ class HistoryRepository {
 
   /// Get history size
   Future<int> getHistoryCount() async {
-    final rows = await _db.select(_db.recentlyPlayedHistory).get();
-    return rows.length;
+    final countCol = _db.recentlyPlayedHistory.id.count();
+    final row = await (_db.selectOnly(_db.recentlyPlayedHistory)
+          ..addColumns([countCol]))
+        .getSingle();
+    return row.read(countCol) ?? 0;
   }
 }

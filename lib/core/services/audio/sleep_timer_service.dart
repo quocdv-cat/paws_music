@@ -24,17 +24,30 @@ class SleepTimerService {
   bool _isStopAfterCurrentSong = false;
   bool get isStopAfterCurrentSong => _isStopAfterCurrentSong;
 
+  void _emitRemaining(Duration? value) {
+    if (!_remainingController.isClosed) {
+      _remainingController.add(value);
+    }
+  }
+
   void setTimer(Duration duration) {
     cancel();
+    if (duration <= Duration.zero) {
+      _executeStop();
+      return;
+    }
     _isStopAfterCurrentSong = false;
     _isFadingOut = false;
 
     var secondsLeft = duration.inSeconds;
-    _remainingController.add(Duration(seconds: secondsLeft));
+    _emitRemaining(Duration(seconds: secondsLeft));
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       secondsLeft--;
-      if (secondsLeft <= 10 && secondsLeft > 0 && !_isFadingOut) {
+      if (secondsLeft <= 10 &&
+          secondsLeft > 0 &&
+          !_isFadingOut &&
+          AudioPlayerService.instance.currentState.isPlaying) {
         _isFadingOut = true;
         AudioPlayerService.instance.fadeOutAndPause(
           duration: Duration(seconds: secondsLeft),
@@ -44,13 +57,13 @@ class SleepTimerService {
       if (secondsLeft <= 0) {
         _countdownTimer?.cancel();
         _countdownTimer = null;
-        _remainingController.add(null);
-        if (!_isFadingOut) {
+        _emitRemaining(null);
+        if (!_isFadingOut || AudioPlayerService.instance.currentState.isPlaying) {
           _executeStop();
         }
         _isFadingOut = false;
       } else {
-        _remainingController.add(Duration(seconds: secondsLeft));
+        _emitRemaining(Duration(seconds: secondsLeft));
       }
     });
   }
@@ -58,7 +71,7 @@ class SleepTimerService {
   void setStopAfterCurrentSong() {
     cancel();
     _isStopAfterCurrentSong = true;
-    _remainingController.add(null);
+    _emitRemaining(null);
 
     final currentSong = AudioPlayerService.instance;
     // Track current playing song ID
@@ -85,7 +98,7 @@ class SleepTimerService {
       _isFadingOut = false;
       AudioPlayerService.instance.cancelSleepFade();
     }
-    _remainingController.add(null);
+    _emitRemaining(null);
   }
 
   void _executeStop() {

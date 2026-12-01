@@ -37,24 +37,26 @@ class _ShimmerSkeletonState extends State<ShimmerSkeleton>
     final baseColor = isDark ? const Color(0xFF262A34) : Colors.grey.shade300;
     final highlightColor = isDark ? const Color(0xFF3A404E) : Colors.grey.shade100;
 
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return ShaderMask(
-          blendMode: BlendMode.srcATop,
-          shaderCallback: (bounds) {
-            return LinearGradient(
-              begin: const Alignment(-1.0, -0.3),
-              end: const Alignment(1.0, 0.3),
-              stops: const [0.1, 0.5, 0.9],
-              colors: [baseColor, highlightColor, baseColor],
-              transform: _SlidingGradientTransform(slidePercent: _controller.value),
-            ).createShader(bounds);
-          },
-          child: child,
-        );
-      },
-      child: widget.child,
+    return ExcludeSemantics(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return ShaderMask(
+            blendMode: BlendMode.srcATop,
+            shaderCallback: (bounds) {
+              return LinearGradient(
+                begin: const Alignment(-1.0, -0.3),
+                end: const Alignment(1.0, 0.3),
+                stops: const [0.1, 0.5, 0.9],
+                colors: [baseColor, highlightColor, baseColor],
+                transform: _SlidingGradientTransform(slidePercent: _controller.value),
+              ).createShader(bounds);
+            },
+            child: child,
+          );
+        },
+        child: widget.child,
+      ),
     );
   }
 }

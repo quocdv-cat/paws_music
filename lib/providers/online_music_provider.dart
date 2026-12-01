@@ -15,7 +15,9 @@ final youtubeAuthServiceProvider = Provider<YouTubeAuthService>((ref) {
 });
 
 final youtubeInnerTubeServiceProvider = Provider<YouTubeInnerTubeService>((ref) {
-  return YouTubeInnerTubeService();
+  final service = YouTubeInnerTubeService();
+  ref.onDispose(service.close);
+  return service;
 });
 
 final youtubeBackendProvider = Provider<YouTubeBackend>((ref) {
@@ -59,6 +61,7 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
 
     final enriched = await _enrichAccountProfile(backend, session);
     await backend.saveSession(enriched);
+    if (!ref.mounted) return enriched;
     state = AsyncData(enriched);
     _invalidateAccountData();
     return enriched;
@@ -78,6 +81,7 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
 
     final enriched = await _enrichAccountProfile(backend, session);
     await backend.saveSession(enriched);
+    if (!ref.mounted) return enriched;
     state = AsyncData(enriched);
     _invalidateAccountData();
     return enriched;
@@ -91,11 +95,13 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     backend.invalidateUserCache();
     final enriched = await _enrichAccountProfile(backend, current);
     await backend.saveSession(enriched);
+    if (!ref.mounted) return;
     state = AsyncData(enriched);
   }
 
   Future<void> signOut() async {
     await ref.read(youtubeBackendProvider).signOut();
+    if (!ref.mounted) return;
     state = const AsyncData(null);
     _invalidateAccountData();
   }

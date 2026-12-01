@@ -101,6 +101,14 @@ class AudioPlayerService {
   Stream<PlayerStateModel> get stateStream => _stateController.stream;
   PlayerStateModel get currentState => _stateController.value;
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  bool _isDisposed = false;
+
+  void _emitState(PlayerStateModel nextState) {
+    if (_isDisposed || _stateController.isClosed) return;
+    _stateController.add(nextState);
+  }
+
   // Keep internal queue and shuffle list
   final List<Song> _queue = [];
   final List<Song> _shuffledOrder = [];
@@ -157,52 +165,71 @@ class AudioPlayerService {
   Future<void> _init() async {
     // Attach player stream listeners immediately before any async init so
     // playback state/position/duration updates are never blocked by Equalizer setup.
-    _player.positionStream.listen((pos) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(position: pos));
-    });
+    _subscriptions.add(
+      _player.positionStream.listen((pos) {
+        final s = _stateController.value;
+        if (pos == s.position) return;
+        _emitState(s.copyWith(position: pos));
+      }),
+    );
 
-    _player.durationStream.listen((dur) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(duration: dur ?? Duration.zero));
-    });
+    _subscriptions.add(
+      _player.durationStream.listen((dur) {
+        final normalized = dur ?? Duration.zero;
+        final s = _stateController.value;
+        if (normalized == s.duration) return;
+        _emitState(s.copyWith(duration: normalized));
+      }),
+    );
 
-    _player.playerStateStream.listen((ps) {
-      final s = _stateController.value;
-      _stateController.add(s.copyWith(
-        isPlaying: ps.playing,
-        processingState: ps.processingState,
-      ));
+    _subscriptions.add(
+      _player.playerStateStream.listen((ps) {
+        final s = _stateController.value;
+        if (ps.playing != s.isPlaying || ps.processingState != s.processingState) {
+          _emitState(s.copyWith(
+            isPlaying: ps.playing,
+            processingState: ps.processingState,
+          ));
+        }
 
-      if (ps.processingState == ProcessingState.completed) {
-        _handlePlaybackComplete();
-      }
-    });
+        if (ps.processingState == ProcessingState.completed) {
+          _handlePlaybackComplete();
+        }
+      }),
+    );
 
     try {
-      _player.androidAudioSessionIdStream.listen((sessionId) {
-        final pendingEq = _pendingEqualizerState;
-        if (sessionId != null && pendingEq != null) {
-          unawaited(applyEqualizerState(pendingEq));
-        }
-      });
+      _subscriptions.add(
+        _player.androidAudioSessionIdStream.listen((sessionId) {
+          final pendingEq = _pendingEqualizerState;
+          if (sessionId != null && pendingEq != null) {
+            unawaited(applyEqualizerState(pendingEq));
+          }
+        }),
+      );
     } catch (_) {}
 
     try {
       final session = await AudioSession.instance;
+      if (_isDisposed) return;
       await session.configure(const AudioSessionConfiguration.music());
+      if (_isDisposed) return;
 
       // Auto pause on headphone/bluetooth disconnection
-      session.becomingNoisyEventStream.listen((_) {
-        pause();
-      });
+      _subscriptions.add(
+        session.becomingNoisyEventStream.listen((_) {
+          pause();
+        }),
+      );
 
       // Auto pause on incoming calls or audio interruptions
-      session.interruptionEventStream.listen((event) {
-        if (event.begin) {
-          pause();
-        }
-      });
+      _subscriptions.add(
+        session.interruptionEventStream.listen((event) {
+          if (event.begin) {
+            pause();
+          }
+        }),
+      );
     } catch (_) {
       // Ignore in test environments where AudioSession platform channel is unavailable
     }
@@ -256,13 +283,18 @@ class AudioPlayerService {
   }
 
   Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
+    if (songs.isEmpty) {
+      await clearQueue();
+      return;
+    }
     _queue.clear();
     _queue.addAll(songs);
     _shuffledOrder.clear();
     _shuffledOrder.addAll(_queue);
 
+    final clampedStart = startIndex.clamp(0, _queue.length - 1);
     _updateState();
-    await _loadIndex(startIndex);
+    await _loadIndex(clampedStart);
   }
 
   Future<void> addToQueue(Song song) async {
@@ -491,19 +523,21 @@ class AudioPlayerService {
   }
 
   Future<void> setSpeed(double speed) async {
+    final safeSpeed = speed.isFinite ? speed.clamp(0.25, 3.0) : 1.0;
     try {
-      await _player.setSpeed(speed);
+      await _player.setSpeed(safeSpeed);
     } catch (_) {}
     final s = _stateController.value;
-    _stateController.add(s.copyWith(speed: speed));
+    _emitState(s.copyWith(speed: safeSpeed));
   }
 
   Future<void> setPitch(double pitch) async {
+    final safePitch = pitch.isFinite ? pitch.clamp(0.5, 2.0) : 1.0;
     try {
-      await _player.setPitch(pitch);
+      await _player.setPitch(safePitch);
     } catch (_) {}
     final s = _stateController.value;
-    _stateController.add(s.copyWith(pitch: pitch));
+    _emitState(s.copyWith(pitch: safePitch));
   }
 
   Future<void> addNext(Song song) async {
@@ -612,7 +646,13 @@ class AudioPlayerService {
 
     // Crossfade fade-out if enabled and currently playing
     if (_crossfadeSeconds > 0 && _stateController.value.isPlaying) {
-      await _fadeVolume(_baseVolume, 0.0, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)));
+      await _fadeVolume(
+        _baseVolume,
+        0.0,
+        Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)),
+        generation: gen,
+      );
+      if (gen != _loadGeneration || _isDisposed) return;
     }
 
     try {
@@ -732,7 +772,14 @@ class AudioPlayerService {
       );
 
       if (_crossfadeSeconds > 0) {
-        unawaited(_fadeVolume(0.0, _baseVolume, Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000))));
+        unawaited(
+          _fadeVolume(
+            0.0,
+            _baseVolume,
+            Duration(milliseconds: (_crossfadeSeconds * 400).clamp(200, 2000)),
+            generation: gen,
+          ),
+        );
       }
 
       if (index + 1 < _queue.length) {
@@ -811,10 +858,18 @@ class AudioPlayerService {
     } catch (_) {}
   }
 
-  Future<void> _fadeVolume(double from, double to, Duration totalDuration) async {
+  Future<void> _fadeVolume(
+    double from,
+    double to,
+    Duration totalDuration, {
+    int? generation,
+  }) async {
     const steps = 8;
     final stepDuration = Duration(milliseconds: (totalDuration.inMilliseconds / steps).round().clamp(15, 250));
     for (var i = 1; i <= steps; i++) {
+      if (_isDisposed || (generation != null && generation != _loadGeneration)) {
+        break;
+      }
       final t = i / steps;
       final vol = (from + (to - from) * t).clamp(0.0, 1.0);
       try {
@@ -881,6 +936,11 @@ class AudioPlayerService {
   }
 
   void dispose() {
+    _isDisposed = true;
+    for (final sub in _subscriptions) {
+      sub.cancel();
+    }
+    _subscriptions.clear();
     _player.dispose();
     _stateController.close();
   }

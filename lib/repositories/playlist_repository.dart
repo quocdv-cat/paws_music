@@ -48,15 +48,21 @@ class PlaylistRepository {
           ..orderBy([(e) => OrderingTerm(expression: e.position)]))
         .get();
 
-    final songs = <Song>[];
-    for (final entry in entries) {
-      final song = await (database.select(database.musicSongs)
-            ..where((s) => s.id.equals(entry.songId)))
-          .getSingleOrNull();
-      if (song != null) {
-        songs.add(Song.fromDriftRow(song));
+    final songIds = entries.map((e) => e.songId).toSet().toList();
+    final songsById = <String, Song>{};
+    if (songIds.isNotEmpty) {
+      final songRows = await (database.select(database.musicSongs)
+            ..where((s) => s.id.isIn(songIds)))
+          .get();
+      for (final row in songRows) {
+        songsById[row.id] = Song.fromDriftRow(row);
       }
     }
+
+    final songs = [
+      for (final entry in entries)
+        if (songsById[entry.songId] != null) songsById[entry.songId]!,
+    ];
 
     return PlaylistWithSongs(
       id: playlist.id,
@@ -148,20 +154,24 @@ class PlaylistRepository {
 
   /// Delete playlist
   Future<void> deletePlaylist(String playlistId) async {
-    await (database.delete(database.playlistEntries)
-          ..where((e) => e.playlistId.equals(playlistId)))
-        .go();
-    await (database.delete(database.playlists)
-          ..where((p) => p.id.equals(playlistId)))
-        .go();
+    await database.transaction(() async {
+      await (database.delete(database.playlistEntries)
+            ..where((e) => e.playlistId.equals(playlistId)))
+          .go();
+      await (database.delete(database.playlists)
+            ..where((p) => p.id.equals(playlistId)))
+          .go();
+    });
   }
 
   /// Get playlist song count
   Future<int> getPlaylistSongCount(String playlistId) async {
-    final count = await (database.selectOnly(database.playlistEntries)
+    final countCol = database.playlistEntries.songId.count();
+    final row = await (database.selectOnly(database.playlistEntries)
+          ..addColumns([countCol])
           ..where(database.playlistEntries.playlistId.equals(playlistId)))
-        .get();
-    return count.length;
+        .getSingle();
+    return row.read(countCol) ?? 0;
   }
 
   /// Get playlists (legacy)
