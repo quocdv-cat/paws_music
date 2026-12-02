@@ -15,6 +15,8 @@ import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
@@ -39,6 +41,8 @@ class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        SecureSessionStore(applicationContext).register(flutterEngine)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -62,6 +66,17 @@ class MainActivity : AudioServiceActivity() {
                     }
 
                     "clearYouTubeCookies" -> {
+                        try {
+                            WebStorage.getInstance().deleteAllData()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            val tempWebView = WebView(this)
+                            tempWebView.clearCache(true)
+                            tempWebView.clearHistory()
+                            tempWebView.destroy()
+                        } catch (_: Exception) {
+                        }
                         val cm = CookieManager.getInstance()
                         cm.removeAllCookies {
                             cm.flush()
@@ -247,14 +262,7 @@ class MainActivity : AudioServiceActivity() {
     @Suppress("DEPRECATION")
     private fun extractSignatureSha256Digests(info: PackageInfo): Set<String> {
         val signatures: Array<Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo
-            if (signingInfo == null) {
-                null
-            } else if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo.signingCertificateHistory
-            }
+            info.signingInfo?.apkContentsSigners
         } else {
             info.signatures
         }
@@ -300,7 +308,7 @@ class MainActivity : AudioServiceActivity() {
             val apkDigests = extractSignatureSha256Digests(archiveInfo)
 
             val signatureCompatible = installedDigests.isNotEmpty() &&
-                apkDigests.any { installedDigests.contains(it) }
+                apkDigests == installedDigests
 
             val isValid = pkgMatches && signatureCompatible && apkVersionCode > 0
 

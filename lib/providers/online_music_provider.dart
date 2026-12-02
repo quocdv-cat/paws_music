@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/youtube/youtube_auth_service.dart';
@@ -24,6 +26,24 @@ final youtubeBackendProvider = Provider<YouTubeBackend>((ref) {
   return YouTubeBackend.instance;
 });
 
+class YtmAuthExpiredNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setExpired(bool expired) {
+    state = expired;
+  }
+
+  void clear() {
+    state = false;
+  }
+}
+
+final ytmAuthExpiredProvider =
+    NotifierProvider<YtmAuthExpiredNotifier, bool>(
+  YtmAuthExpiredNotifier.new,
+);
+
 class YtmSearchQueryNotifier extends Notifier<String> {
   @override
   String build() => '';
@@ -48,10 +68,37 @@ final ytmCategoryProvider =
   YtmCategoryNotifier.new,
 );
 
+typedef YouTubeAuthNotifier = YtmAccountNotifier;
+
 class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
+  StreamSubscription<YouTubeInnerTubeException>? _authExpiredSub;
+
   @override
   Future<YouTubeAccountSession?> build() {
-    return ref.read(youtubeBackendProvider).loadSession();
+    final backend = ref.read(youtubeBackendProvider);
+    _authExpiredSub?.cancel();
+    _authExpiredSub = backend.authExpiredStream.listen((_) {
+      if (!ref.mounted) return;
+      unawaited(markSessionExpired(clearBackendSession: false));
+    });
+    ref.onDispose(() {
+      _authExpiredSub?.cancel();
+      _authExpiredSub = null;
+    });
+    return backend.loadSession();
+  }
+
+  Future<void> markSessionExpired({bool clearBackendSession = true}) async {
+    final backend = ref.read(youtubeBackendProvider);
+    if (clearBackendSession) {
+      await backend.signOut();
+    } else {
+      backend.invalidateUserCache();
+    }
+    if (!ref.mounted) return;
+    ref.read(ytmAuthExpiredProvider.notifier).setExpired(true);
+    state = const AsyncData(null);
+    _invalidateAccountData();
   }
 
   Future<YouTubeAccountSession?> signInWithWebView() async {
@@ -59,7 +106,11 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     final session = await backend.signInWithWebView();
     if (session == null) return null;
 
+    if (ref.mounted) {
+      ref.read(ytmAuthExpiredProvider.notifier).clear();
+    }
     final enriched = await _enrichAccountProfile(backend, session);
+    if (enriched == null) return null;
     await backend.saveSession(enriched);
     if (!ref.mounted) return enriched;
     state = AsyncData(enriched);
@@ -79,7 +130,17 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
       dataSyncId: dataSyncId,
     );
 
+    if (ref.mounted) {
+      ref.read(ytmAuthExpiredProvider.notifier).clear();
+    }
     final enriched = await _enrichAccountProfile(backend, session);
+    if (enriched == null) {
+      throw const YouTubeInnerTubeException(
+        'YouTube Music session expired or unauthorized.',
+        statusCode: 401,
+        isAuthExpired: true,
+      );
+    }
     await backend.saveSession(enriched);
     if (!ref.mounted) return enriched;
     state = AsyncData(enriched);
@@ -94,6 +155,7 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     final backend = ref.read(youtubeBackendProvider);
     backend.invalidateUserCache();
     final enriched = await _enrichAccountProfile(backend, current);
+    if (enriched == null) return;
     await backend.saveSession(enriched);
     if (!ref.mounted) return;
     state = AsyncData(enriched);
@@ -102,11 +164,12 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
   Future<void> signOut() async {
     await ref.read(youtubeBackendProvider).signOut();
     if (!ref.mounted) return;
+    ref.read(ytmAuthExpiredProvider.notifier).clear();
     state = const AsyncData(null);
     _invalidateAccountData();
   }
 
-  Future<YouTubeAccountSession> _enrichAccountProfile(
+  Future<YouTubeAccountSession?> _enrichAccountProfile(
     YouTubeBackend backend,
     YouTubeAccountSession session,
   ) async {
@@ -118,6 +181,11 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
           accountHandle: profile.handle,
           avatarUrl: profile.avatarUrl,
         );
+      }
+    } on YouTubeInnerTubeException catch (e) {
+      if (e.isAuthExpired) {
+        await markSessionExpired();
+        return null;
       }
     } catch (_) {
       // Best-effort profile lookup; keep authenticated cookie session intact.
@@ -199,6 +267,10 @@ final ytmNewReleasesProvider = FutureProvider<List<Song>>((ref) async {
     try {
       final explore = await backend.getExploreFeed(session);
       if (explore.isNotEmpty) return explore;
+    } on YouTubeInnerTubeException catch (e) {
+      if (e.isAuthExpired) {
+        await ref.read(ytmAccountProvider.notifier).markSessionExpired();
+      }
     } catch (_) {}
   }
 
@@ -220,6 +292,10 @@ final ytmMusicVideosProvider = FutureProvider<List<Song>>((ref) async {
       final explore = await backend.getExploreFeed(session);
       if (explore.length > 8) {
         return explore.skip(6).toList();
+      }
+    } on YouTubeInnerTubeException catch (e) {
+      if (e.isAuthExpired) {
+        await ref.read(ytmAccountProvider.notifier).markSessionExpired();
       }
     } catch (_) {}
   }

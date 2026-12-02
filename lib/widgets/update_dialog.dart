@@ -41,7 +41,7 @@ class AppUpdateDialog extends ConsumerWidget {
     final strings = ref.watch(appStringsProvider);
     final theme = Theme.of(context);
 
-    final allowDismiss = !state.isMandatory || state.status == UpdateStatus.error;
+    final allowDismiss = !state.isMandatory;
     final manifest = state.availableUpdate;
 
     return PopScope(
@@ -321,10 +321,11 @@ class AppUpdateDialog extends ConsumerWidget {
 
       case UpdateStatus.error:
         return [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(strings.close),
-          ),
+          if (!state.isMandatory)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(strings.close),
+            ),
           if (state.canRetry)
             FilledButton(
               onPressed: () {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -77,6 +78,79 @@ abstract class YouTubeAuthBridge {
   Future<void> clearCookies();
 }
 
+abstract class YouTubeSecureStorage {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+class InMemoryYouTubeSecureStorage implements YouTubeSecureStorage {
+  final Map<String, String> _store = {};
+
+  @override
+  Future<String?> read(String key) async => _store[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    _store[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _store.remove(key);
+  }
+}
+
+class MethodChannelYouTubeSecureStorage implements YouTubeSecureStorage {
+  static const MethodChannel _channel =
+      MethodChannel('com.example.paws_music/secure_storage');
+
+  final Map<String, String> _testFallbackStore = {};
+
+  bool get _isFlutterTest => Platform.environment.containsKey('FLUTTER_TEST');
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      return await _channel.invokeMethod<String>('read', {'key': key});
+    } on MissingPluginException {
+      if (_isFlutterTest) {
+        return _testFallbackStore[key];
+      }
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    try {
+      await _channel.invokeMethod<bool>('write', {
+        'key': key,
+        'value': value,
+      });
+    } on MissingPluginException {
+      if (_isFlutterTest) {
+        _testFallbackStore[key] = value;
+        return;
+      }
+      throw UnsupportedError(
+        'Encrypted YouTube session storage is only available on Android.',
+      );
+    }
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    try {
+      await _channel.invokeMethod<bool>('delete', {'key': key});
+    } on MissingPluginException {
+      if (_isFlutterTest) {
+        _testFallbackStore.remove(key);
+      }
+    }
+  }
+}
+
 class MethodChannelYouTubeAuthBridge implements YouTubeAuthBridge {
   static const MethodChannel _channel =
       MethodChannel('com.example.paws_music/ytm_auth');
@@ -108,15 +182,21 @@ class MethodChannelYouTubeAuthBridge implements YouTubeAuthBridge {
 }
 
 class YouTubeAuthService {
-  YouTubeAuthService({YouTubeAuthBridge? bridge})
-      : _bridge = bridge ?? MethodChannelYouTubeAuthBridge();
+  YouTubeAuthService({
+    YouTubeAuthBridge? bridge,
+    YouTubeSecureStorage? secureStorage,
+  })  : _bridge = bridge ?? MethodChannelYouTubeAuthBridge(),
+        _secureStorage = secureStorage ?? MethodChannelYouTubeSecureStorage();
 
   static const String ytmOrigin = 'https://music.youtube.com';
   static const String _sessionPrefsKey = 'ytm_account_session_v1';
+  static const String _savedQueuePrefsKey = 'player_saved_queue';
+  static const String _savedIndexPrefsKey = 'player_saved_index';
   static const String _defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
   final YouTubeAuthBridge _bridge;
+  final YouTubeSecureStorage _secureStorage;
 
   /// Extracts SAPISID (or fallback __Secure-3PAPISID / __Secure-1PAPISID) from a Cookie header string.
   static String? extractSapisid(String cookie) {
@@ -191,13 +271,10 @@ class YouTubeAuthService {
     return headers;
   }
 
-  Future<YouTubeAccountSession?> loadSession() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_sessionPrefsKey);
-    if (raw == null || raw.isEmpty) return null;
-
+  YouTubeAccountSession? _parseValidSession(String raw) {
     try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
       final session = YouTubeAccountSession.fromJson(decoded);
       if (!session.isValid) return null;
       return session;
@@ -206,14 +283,93 @@ class YouTubeAuthService {
     }
   }
 
-  Future<void> saveSession(YouTubeAccountSession session) async {
+  Future<YouTubeAccountSession?> loadSession() async {
+    final secureRaw = await _secureStorage.read(_sessionPrefsKey);
+    if (secureRaw != null && secureRaw.isNotEmpty) {
+      final session = _parseValidSession(secureRaw);
+      if (session == null) {
+        await clearSession();
+        return null;
+      }
+      await _deleteLegacyPrefsKey();
+      return session;
+    }
+
+    // One-time migration from legacy plaintext SharedPreferences
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_sessionPrefsKey, jsonEncode(session.toJson()));
+    final legacyRaw = prefs.getString(_sessionPrefsKey);
+    if (legacyRaw == null || legacyRaw.isEmpty) return null;
+
+    await prefs.remove(_sessionPrefsKey);
+
+    final migratedSession = _parseValidSession(legacyRaw);
+    if (migratedSession == null) {
+      await clearSession();
+      return null;
+    }
+
+    await _secureStorage.write(
+      _sessionPrefsKey,
+      jsonEncode(migratedSession.toJson()),
+    );
+    return migratedSession;
+  }
+
+  Future<void> saveSession(YouTubeAccountSession session) async {
+    await _secureStorage.write(
+      _sessionPrefsKey,
+      jsonEncode(session.toJson()),
+    );
+    await _deleteLegacyPrefsKey();
   }
 
   Future<void> clearSession() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_sessionPrefsKey);
+    await _secureStorage.delete(_sessionPrefsKey);
+    await _deleteLegacyPrefsKey();
+  }
+
+  Future<void> _deleteLegacyPrefsKey() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(_sessionPrefsKey)) {
+        await prefs.remove(_sessionPrefsKey);
+      }
+    } catch (_) {
+      // Ignore SharedPreferences cleanup failures
+    }
+  }
+
+  Future<void> _clearSavedYtmQueue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_savedQueuePrefsKey);
+      if (raw == null || raw.isEmpty) return;
+
+      var hasYtmTrack = false;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map && item['filePath'] is String) {
+              final path = item['filePath'] as String;
+              if (path.startsWith('ytm://')) {
+                hasYtmTrack = true;
+                break;
+              }
+            }
+          }
+        }
+      } catch (_) {
+        hasYtmTrack = raw.contains('ytm://');
+      }
+
+      if (hasYtmTrack) {
+        await prefs.remove(_savedQueuePrefsKey);
+        await prefs.remove(_savedIndexPrefsKey);
+      }
+    } catch (_) {
+      // Best-effort cleanup
+    }
   }
 
   Future<YouTubeAccountSession?> signInWithWebView() async {
@@ -243,9 +399,12 @@ class YouTubeAuthService {
     String dataSyncId = '',
   }) async {
     final trimmed = rawCookie.trim();
+    if (trimmed.contains('\r') || trimmed.contains('\n')) {
+      throw const FormatException('Cookie must not contain newline characters.');
+    }
     if (extractSapisid(trimmed) == null) {
       throw const FormatException(
-        'Cookie must include SAPISID or __Secure-3PAPISID from music.youtube.com.',
+        'Cookie must include SAPISID, __Secure-3PAPISID, or __Secure-1PAPISID from music.youtube.com.',
       );
     }
 
@@ -262,5 +421,6 @@ class YouTubeAuthService {
   Future<void> signOut() async {
     await clearSession();
     await _bridge.clearCookies();
+    await _clearSavedYtmQueue();
   }
 }

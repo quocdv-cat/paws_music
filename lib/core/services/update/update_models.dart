@@ -1,3 +1,5 @@
+import 'dart:async';
+
 enum UpdateStatus {
   idle,
   checking,
@@ -30,6 +32,12 @@ enum UpdateErrorType {
   unknown,
 }
 
+typedef ManifestSignatureVerifier = FutureOr<bool> Function(
+  String rawBody,
+  UpdateManifest manifest,
+  Map<String, dynamic> rawJson,
+);
+
 class UpdateManifest {
   const UpdateManifest({
     required this.versionCode,
@@ -40,6 +48,7 @@ class UpdateManifest {
     required this.fileSize,
     required this.releaseDate,
     required this.changelog,
+    this.manifestSignature,
   });
 
   final int versionCode;
@@ -50,6 +59,15 @@ class UpdateManifest {
   final int fileSize;
   final String releaseDate;
   final List<String> changelog;
+  final String? manifestSignature;
+
+  static const Set<String> allowedHosts = {
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'raw.githubusercontent.com',
+    'api.github.com',
+  };
 
   static const Set<String> _blockedShorteners = {
     'bit.ly',
@@ -76,6 +94,7 @@ class UpdateManifest {
     final host = uri.host.toLowerCase();
     if (host.isEmpty) return false;
     if (_blockedShorteners.contains(host)) return false;
+    if (!allowedHosts.contains(host)) return false;
     return true;
   }
 
@@ -103,7 +122,9 @@ class UpdateManifest {
 
     final downloadUrl = (json['downloadUrl'] as String? ?? '').trim();
     if (!isValidUpdateUrl(downloadUrl)) {
-      throw const FormatException('Invalid or untrusted downloadUrl (HTTPS required)');
+      throw const FormatException(
+        'Invalid or untrusted downloadUrl (HTTPS GitHub host required)',
+      );
     }
 
     final sha256 = (json['sha256'] as String? ?? '').trim().toUpperCase();
@@ -128,6 +149,10 @@ class UpdateManifest {
             .toList()
         : <String>[];
 
+    final rawSig =
+        (json['manifestSignature'] as String? ?? json['signature'] as String?)
+            ?.trim();
+
     return UpdateManifest(
       versionCode: versionCode,
       versionName: versionName,
@@ -137,10 +162,11 @@ class UpdateManifest {
       fileSize: fileSize,
       releaseDate: releaseDate,
       changelog: changelog,
+      manifestSignature: (rawSig != null && rawSig.isNotEmpty) ? rawSig : null,
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toUnsignedJson() => {
         'versionCode': versionCode,
         'versionName': versionName,
         'minimumSupportedVersionCode': minimumSupportedVersionCode,
@@ -149,6 +175,11 @@ class UpdateManifest {
         'fileSize': fileSize,
         'releaseDate': releaseDate,
         'changelog': changelog,
+      };
+
+  Map<String, dynamic> toJson() => {
+        ...toUnsignedJson(),
+        if (manifestSignature != null) 'manifestSignature': manifestSignature,
       };
 }
 
