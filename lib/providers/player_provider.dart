@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/audio/audio_player_service.dart';
+import '../core/services/audio/native_audio_effects_service.dart';
 import '../models/song.dart';
 
 final audioPlayerServiceProvider = Provider<AudioPlayerService>((ref) => AudioPlayerService.instance);
@@ -58,5 +59,12 @@ final playbackSpeedProvider = StreamProvider.autoDispose<double>((ref) {
 final playbackPitchProvider = StreamProvider.autoDispose<double>((ref) {
   final svc = ref.watch(audioPlayerServiceProvider);
   return svc.stateStream.map((s) => s.pitch).distinct();
+});
+
+/// Fine-grained stream: Hardware DSP capabilities and support flags.
+final audioEffectsStatusProvider =
+    StreamProvider.autoDispose<AudioEffectsStatus>((ref) {
+  final svc = ref.watch(audioPlayerServiceProvider);
+  return svc.effectsStatusStream;
 });
 

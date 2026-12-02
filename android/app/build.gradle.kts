@@ -1,8 +1,36 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+val releaseStorePath = keystoreProperties.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("PAWS_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseStorePassword = keystoreProperties.getProperty("storePassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("PAWS_KEYSTORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("PAWS_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("PAWS_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystoreFile = releaseStorePath?.let { path ->
+    val f = file(path)
+    if (f.exists()) f else rootProject.file(path)
+}?.takeIf { it.exists() }
+
+val hasReleaseSigningConfig = releaseKeystoreFile != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.example.paws_music"
@@ -25,11 +53,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigningConfig) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigningConfig) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                logger.warn(
+                    "WARNING: Release signing keystore is not configured (missing android/key.properties or PAWS_KEYSTORE_* env vars). Falling back to debug signingConfig."
+                )
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

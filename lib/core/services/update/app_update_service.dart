@@ -53,6 +53,8 @@ class AppUpdateService {
     http.Client Function()? clientFactory,
     AndroidUpdateBridge? bridge,
     Future<Directory> Function()? cacheDirProvider,
+    this.signatureVerifier,
+    this.requireManifestSignature = false,
   })  : _clientFactory = clientFactory ?? http.Client.new,
         _bridge = bridge ?? MethodChannelAndroidUpdateBridge(),
         _cacheDirProvider = cacheDirProvider ?? getTemporaryDirectory;
@@ -62,15 +64,22 @@ class AppUpdateService {
 
   static const String _keyManifestUrl = 'app_update_manifest_url';
   static const String _keyLastCheckedAt = 'app_update_last_checked_at';
-  static const String _keyDismissedVersionCode = 'app_update_dismissed_version_code';
+  static const String _keyDismissedVersionCode =
+      'app_update_dismissed_version_code';
 
   static const int _extraStorageBufferBytes = 20 * 1024 * 1024; // 20 MB
+  static const int maxApkSizeBytes = 250 * 1024 * 1024; // 250 MB
+  static const int maxRedirects = 5;
 
   final http.Client Function() _clientFactory;
   final AndroidUpdateBridge _bridge;
   final Future<Directory> Function() _cacheDirProvider;
+  final ManifestSignatureVerifier? signatureVerifier;
+  final bool requireManifestSignature;
 
   http.Client? _activeDownloadClient;
+  File? _activePartFile;
+  File? _activeFinalApkFile;
   bool _cancelRequested = false;
 
   AndroidUpdateBridge get bridge => _bridge;
@@ -91,7 +100,7 @@ class AppUpdateService {
     if (!UpdateManifest.isValidUpdateUrl(trimmed)) {
       throw const AppUpdateException(
         UpdateErrorType.invalidDownloadUrl,
-        'Manifest URL must be a valid direct HTTPS link.',
+        'Manifest URL must be a valid direct HTTPS GitHub link.',
       );
     }
     final prefs = await SharedPreferences.getInstance();
@@ -136,26 +145,93 @@ class AppUpdateService {
     return (hasUpdate: hasUpdate, isMandatory: isMandatory);
   }
 
+  static bool _isRedirectStatus(int statusCode) {
+    return statusCode == HttpStatus.movedPermanently ||
+        statusCode == HttpStatus.found ||
+        statusCode == HttpStatus.seeOther ||
+        statusCode == HttpStatus.temporaryRedirect ||
+        statusCode == HttpStatus.permanentRedirect;
+  }
+
+  Future<http.StreamedResponse> _sendGetWithValidatedRedirects(
+    http.Client client,
+    Uri initialUri, {
+    Map<String, String> headers = const {},
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    var currentUri = initialUri;
+    var hops = 0;
+
+    while (true) {
+      if (!UpdateManifest.isValidUpdateUrl(currentUri.toString())) {
+        throw AppUpdateException(
+          UpdateErrorType.invalidDownloadUrl,
+          'URL is invalid or not an allowed HTTPS GitHub host: ${currentUri.host}',
+        );
+      }
+
+      final request = http.Request('GET', currentUri)
+        ..followRedirects = false
+        ..maxRedirects = 0
+        ..headers.addAll(headers);
+
+      final response = await client.send(request).timeout(timeout);
+      if (!_isRedirectStatus(response.statusCode)) {
+        return response;
+      }
+
+      await response.stream.drain<void>().catchError((_) {});
+
+      final location = response.headers['location']?.trim();
+      if (location == null || location.isEmpty) {
+        throw AppUpdateException(
+          UpdateErrorType.downloadFailed,
+          'Redirect response (${response.statusCode}) missing Location header.',
+        );
+      }
+
+      final nextUri = currentUri.resolve(location);
+      if (!UpdateManifest.isValidUpdateUrl(nextUri.toString())) {
+        throw AppUpdateException(
+          UpdateErrorType.invalidDownloadUrl,
+          'Redirect target URL is not allowed: ${nextUri.host}',
+        );
+      }
+
+      hops++;
+      if (hops > maxRedirects) {
+        throw const AppUpdateException(
+          UpdateErrorType.downloadFailed,
+          'Too many HTTP redirects while contacting update server.',
+        );
+      }
+
+      currentUri = nextUri;
+    }
+  }
+
   Future<UpdateManifest> fetchManifest({String? urlOverride}) async {
     final targetUrl = urlOverride ?? await getManifestUrl();
     if (!UpdateManifest.isValidUpdateUrl(targetUrl)) {
       throw const AppUpdateException(
         UpdateErrorType.invalidDownloadUrl,
-        'Update manifest URL is invalid or not HTTPS.',
+        'Update manifest URL is invalid or not an allowed HTTPS GitHub host.',
       );
     }
 
     final client = _clientFactory();
     try {
-      final response = await client
-          .get(
-            Uri.parse(targetUrl),
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-              'User-Agent': 'PawsMusic-Updater/1.0',
-            },
-          )
+      final streamed = await _sendGetWithValidatedRedirects(
+        client,
+        Uri.parse(targetUrl),
+        headers: const {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+          'User-Agent': 'PawsMusic-Updater/1.0',
+        },
+        timeout: const Duration(seconds: 12),
+      );
+      final response = await http.Response.fromStream(streamed)
           .timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 404) {
@@ -184,7 +260,29 @@ class AppUpdateService {
           'Manifest JSON root must be an object.',
         );
       }
-      return UpdateManifest.fromJson(decoded);
+
+      final manifest = UpdateManifest.fromJson(decoded);
+      final verifier = signatureVerifier;
+      if (verifier != null) {
+        final sigValid = await verifier(
+          response.body,
+          manifest,
+          decoded,
+        );
+        if (!sigValid) {
+          throw const AppUpdateException(
+            UpdateErrorType.invalidManifest,
+            'Manifest cryptographic signature verification failed.',
+          );
+        }
+      } else if (requireManifestSignature) {
+        throw const AppUpdateException(
+          UpdateErrorType.invalidManifest,
+          'Manifest signature verifier is required but not configured.',
+        );
+      }
+
+      return manifest;
     } on AppUpdateException {
       rethrow;
     } on SocketException {
@@ -196,6 +294,11 @@ class AppUpdateService {
       throw const AppUpdateException(
         UpdateErrorType.timeout,
         'Connection timed out while checking for updates.',
+      );
+    } on http.ClientException catch (e) {
+      throw AppUpdateException(
+        UpdateErrorType.serverUnreachable,
+        'Network client error while checking for updates: ${e.message}',
       );
     } on FormatException catch (e) {
       throw AppUpdateException(
@@ -251,10 +354,29 @@ class AppUpdateService {
     } catch (_) {}
   }
 
-  void cancelActiveDownload() {
+  Future<void> cleanupOldDownloads() => cleanupUpdateFiles();
+
+  Future<void> cancelDownload({String? verifiedApkPath}) async {
     _cancelRequested = true;
     _activeDownloadClient?.close();
     _activeDownloadClient = null;
+    final partFile = _activePartFile;
+    final finalApkFile = _activeFinalApkFile;
+    _activePartFile = null;
+    _activeFinalApkFile = null;
+    if (partFile != null) {
+      await _safeDelete(partFile);
+    }
+    if (finalApkFile != null) {
+      await _safeDelete(finalApkFile);
+    }
+    if (verifiedApkPath != null && verifiedApkPath.isNotEmpty) {
+      await _safeDelete(File(verifiedApkPath));
+    }
+  }
+
+  void cancelActiveDownload() {
+    unawaited(cancelDownload());
   }
 
   static Future<String> computeFileSha256(String filePath) async {
@@ -279,15 +401,25 @@ class AppUpdateService {
     if (!UpdateManifest.isValidUpdateUrl(manifest.downloadUrl)) {
       throw const AppUpdateException(
         UpdateErrorType.invalidDownloadUrl,
-        'Download URL is invalid or does not use HTTPS.',
+        'Download URL is invalid or not an allowed HTTPS GitHub host.',
+      );
+    }
+
+    if (manifest.fileSize <= 0 || manifest.fileSize > maxApkSizeBytes) {
+      throw const AppUpdateException(
+        UpdateErrorType.downloadFailed,
+        'Update APK size exceeds the maximum allowed limit (250 MB).',
       );
     }
 
     final updatesDir = await _getUpdatesDirectory();
 
-    // Check available storage before downloading
+    // Clean old cached updates BEFORE checking available storage
+    await cleanupOldDownloads();
+
+    // Fail-closed storage check
     final availableBytes = await _bridge.getAvailableStorageBytes(updatesDir.path);
-    if (availableBytes != null &&
+    if (availableBytes == null ||
         availableBytes < manifest.fileSize + _extraStorageBufferBytes) {
       throw const AppUpdateException(
         UpdateErrorType.insufficientStorage,
@@ -295,34 +427,49 @@ class AppUpdateService {
       );
     }
 
-    // Clean old cached updates so only one APK exists at a time
-    await cleanupUpdateFiles();
-
-    final partFile = File(p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk.part'));
-    final finalApkFile = File(p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk'));
+    final partFile = File(
+      p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk.part'),
+    );
+    final finalApkFile = File(
+      p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk'),
+    );
 
     _cancelRequested = false;
+    _activePartFile = partFile;
+    _activeFinalApkFile = finalApkFile;
     final client = _clientFactory();
     _activeDownloadClient = client;
 
     IOSink? fileSink;
     try {
-      final request = http.Request('GET', Uri.parse(manifest.downloadUrl))
-        ..headers['User-Agent'] = 'PawsMusic-Updater/1.0';
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 20));
+      final response = await _sendGetWithValidatedRedirects(
+        client,
+        Uri.parse(manifest.downloadUrl),
+        headers: const {'User-Agent': 'PawsMusic-Updater/1.0'},
+        timeout: const Duration(seconds: 20),
+      );
 
       if (response.statusCode != 200) {
+        await response.stream.drain<void>().catchError((_) {});
         throw AppUpdateException(
           UpdateErrorType.downloadFailed,
           'Download failed with HTTP ${response.statusCode}.',
         );
       }
 
-      final totalBytes = (response.contentLength != null && response.contentLength! > 0)
-          ? response.contentLength!
-          : manifest.fileSize;
+      if (response.contentLength != null &&
+          response.contentLength! > maxApkSizeBytes) {
+        await response.stream.drain<void>().catchError((_) {});
+        throw const AppUpdateException(
+          UpdateErrorType.downloadFailed,
+          'Download response exceeds the maximum allowed APK size (250 MB).',
+        );
+      }
+
+      final totalBytes =
+          (response.contentLength != null && response.contentLength! > 0)
+              ? response.contentLength!
+              : manifest.fileSize;
 
       fileSink = partFile.openWrite();
       var receivedBytes = 0;
@@ -336,6 +483,12 @@ class AppUpdateService {
           throw const AppUpdateException(
             UpdateErrorType.installCancelled,
             'Download cancelled by user.',
+          );
+        }
+        if (receivedBytes + chunk.length > maxApkSizeBytes) {
+          throw const AppUpdateException(
+            UpdateErrorType.downloadFailed,
+            'APK download exceeded the maximum allowed size limit (250 MB).',
           );
         }
         fileSink.add(chunk);
@@ -373,7 +526,8 @@ class AppUpdateService {
 
       final actualSize = await partFile.length();
       if (actualSize <= 0 ||
-          (manifest.fileSize > 0 && actualSize < (manifest.fileSize * 0.90).round())) {
+          (manifest.fileSize > 0 &&
+              actualSize < (manifest.fileSize * 0.90).round())) {
         await _safeDelete(partFile);
         throw const AppUpdateException(
           UpdateErrorType.downloadInterrupted,
@@ -381,12 +535,30 @@ class AppUpdateService {
         );
       }
 
+      if (Platform.isWindows && await finalApkFile.exists()) {
+        await finalApkFile.delete();
+      }
       await partFile.rename(finalApkFile.path);
+
+      if (_cancelRequested) {
+        await _safeDelete(finalApkFile);
+        throw const AppUpdateException(
+          UpdateErrorType.installCancelled,
+          'Download cancelled by user.',
+        );
+      }
 
       // Verification Phase
       onVerifying?.call();
 
       final actualSha256 = await computeFileSha256(finalApkFile.path);
+      if (_cancelRequested) {
+        await _safeDelete(finalApkFile);
+        throw const AppUpdateException(
+          UpdateErrorType.installCancelled,
+          'Download cancelled by user.',
+        );
+      }
       if (actualSha256.toUpperCase() != manifest.sha256.toUpperCase()) {
         await _safeDelete(finalApkFile);
         throw const AppUpdateException(
@@ -396,6 +568,13 @@ class AppUpdateService {
       }
 
       final pkgVerify = await _bridge.verifyApkPackage(finalApkFile.path);
+      if (_cancelRequested) {
+        await _safeDelete(finalApkFile);
+        throw const AppUpdateException(
+          UpdateErrorType.installCancelled,
+          'Download cancelled by user.',
+        );
+      }
       if (!pkgVerify.isValid ||
           !pkgVerify.packageNameMatches ||
           !pkgVerify.signatureCompatible) {
@@ -407,9 +586,10 @@ class AppUpdateService {
         );
       }
 
-      if (pkgVerify.versionCode != null &&
-          (pkgVerify.versionCode! <= currentVersion.versionCode ||
-              pkgVerify.versionCode! != manifest.versionCode)) {
+      // Fail-closed versionCode check
+      if (pkgVerify.versionCode == null ||
+          pkgVerify.versionCode! <= currentVersion.versionCode ||
+          pkgVerify.versionCode! != manifest.versionCode) {
         await _safeDelete(finalApkFile);
         throw AppUpdateException(
           UpdateErrorType.incompatibleApk,
@@ -421,10 +601,12 @@ class AppUpdateService {
     } on AppUpdateException {
       await _safeCloseSink(fileSink);
       await _safeDelete(partFile);
+      await _safeDelete(finalApkFile);
       rethrow;
     } on SocketException {
       await _safeCloseSink(fileSink);
       await _safeDelete(partFile);
+      await _safeDelete(finalApkFile);
       if (_cancelRequested) {
         throw const AppUpdateException(
           UpdateErrorType.installCancelled,
@@ -438,13 +620,29 @@ class AppUpdateService {
     } on TimeoutException {
       await _safeCloseSink(fileSink);
       await _safeDelete(partFile);
+      await _safeDelete(finalApkFile);
       throw const AppUpdateException(
         UpdateErrorType.timeout,
         'Download timed out.',
       );
+    } on http.ClientException catch (e) {
+      await _safeCloseSink(fileSink);
+      await _safeDelete(partFile);
+      await _safeDelete(finalApkFile);
+      if (_cancelRequested) {
+        throw const AppUpdateException(
+          UpdateErrorType.installCancelled,
+          'Download cancelled by user.',
+        );
+      }
+      throw AppUpdateException(
+        UpdateErrorType.downloadInterrupted,
+        'Network client error during download: ${e.message}',
+      );
     } catch (e) {
       await _safeCloseSink(fileSink);
       await _safeDelete(partFile);
+      await _safeDelete(finalApkFile);
       if (_cancelRequested) {
         throw const AppUpdateException(
           UpdateErrorType.installCancelled,
@@ -457,6 +655,8 @@ class AppUpdateService {
       );
     } finally {
       _activeDownloadClient = null;
+      _activePartFile = null;
+      _activeFinalApkFile = null;
       client.close();
     }
   }

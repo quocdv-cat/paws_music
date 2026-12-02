@@ -1,6 +1,7 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -21,7 +22,13 @@ class MusicLibraryException implements Exception {
 }
 
 class MusicLibraryService {
-  MusicLibraryService(this._songRepository);
+  MusicLibraryService(
+    this._songRepository, {
+    this._checkPermission,
+    this._nativeScanner,
+    this._fallbackScanner,
+    this._isAndroidOverride,
+  });
 
   static const Set<String> supportedFormats = {
     'mp3',
@@ -40,11 +47,45 @@ class MusicLibraryService {
 
   final SongRepository _songRepository;
   final OnAudioQuery _audioQuery = OnAudioQuery();
+  final Future<bool> Function()? _checkPermission;
+  final Future<List<dynamic>?> Function()? _nativeScanner;
+  final Future<List<SongModel>> Function()? _fallbackScanner;
+  final bool? _isAndroidOverride;
 
   String _trimOrEmpty(String? s) => s == null ? '' : s.trim();
 
+  static Future<Map<String, ({bool exists, int size})>> _batchStatFiles(
+    List<String> paths,
+  ) async {
+    if (paths.isEmpty) return const {};
+    final uniquePaths = paths.toSet().toList();
+    return Isolate.run(() {
+      final result = <String, ({bool exists, int size})>{};
+      for (final path in uniquePaths) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            var size = 0;
+            try {
+              size = file.lengthSync();
+            } catch (_) {}
+            result[path] = (exists: true, size: size);
+          } else {
+            result[path] = (exists: false, size: 0);
+          }
+        } catch (_) {
+          result[path] = (exists: false, size: 0);
+        }
+      }
+      return result;
+    });
+  }
+
   Future<bool> requestMediaPermission() async {
-    if (!Platform.isAndroid) return true;
+    if (_checkPermission != null) {
+      return _checkPermission();
+    }
+    if (!(_isAndroidOverride ?? Platform.isAndroid)) return true;
 
     if (await Permission.audio.isGranted || await Permission.storage.isGranted) {
       return true;
@@ -80,17 +121,21 @@ class MusicLibraryService {
       );
     }
 
-    if (Platform.isAndroid) {
+    final isAndroid = _isAndroidOverride ?? Platform.isAndroid;
+    if (isAndroid) {
       try {
-        final rawTracks =
-            await _mediaScannerChannel.invokeListMethod<dynamic>('scanDeviceAudio');
-        if (rawTracks != null) {
-          final songs = _mapNativeMediaStoreTracks(rawTracks);
+        final rawTracks = await (_nativeScanner != null
+            ? _nativeScanner()
+            : _mediaScannerChannel
+                .invokeListMethod<dynamic>('scanDeviceAudio'));
+        if (rawTracks != null && rawTracks.isNotEmpty) {
+          final songs = await _mapNativeMediaStoreTracks(rawTracks);
           if (songs.isNotEmpty) {
             await _songRepository.upsertSongs(songs);
+            return songs;
           }
-          return songs;
         }
+        // Empty native MediaStore results fall through to on_audio_query_pluse fallback.
       } on MissingPluginException {
         // Fallback to on_audio_query if native channel is unavailable
       } on PlatformException catch (e) {
@@ -99,16 +144,30 @@ class MusicLibraryService {
             e.message ?? 'Permission denied. Grant access to music files to scan your device.',
           );
         }
-        rethrow;
+        // Non-permission PlatformExceptions (e.g., SCAN_ERROR) fall back to on_audio_query_pluse.
       }
     }
 
-    final tracks = await _audioQuery.querySongs(
-      sortType: SongSortType.TITLE,
-      orderType: OrderType.ASC_OR_SMALLER,
-      uriType: UriType.EXTERNAL,
-      ignoreCase: true,
-    );
+    final tracks = await (_fallbackScanner != null
+        ? _fallbackScanner()
+        : _audioQuery.querySongs(
+            sortType: SongSortType.TITLE,
+            orderType: OrderType.ASC_OR_SMALLER,
+            uriType: UriType.EXTERNAL,
+            ignoreCase: true,
+          ));
+
+    final candidatePaths = <String>[];
+    for (final track in tracks) {
+      final dataPath = track.data;
+      if (dataPath.isEmpty) continue;
+      final extension = p.extension(dataPath).replaceFirst('.', '').toLowerCase();
+      if (supportedFormats.contains(extension)) {
+        candidatePaths.add(dataPath);
+      }
+    }
+
+    final fileStats = await _batchStatFiles(candidatePaths);
 
     final songs = <Song>[];
     for (final track in tracks) {
@@ -123,8 +182,8 @@ class MusicLibraryService {
           continue;
         }
 
-        final fileSystemEntity = File(dataPath);
-        if (!fileSystemEntity.existsSync()) {
+        final stat = fileStats[dataPath];
+        if (stat == null || !stat.exists) {
           continue;
         }
 
@@ -137,13 +196,6 @@ class MusicLibraryService {
         final artist = rawArtist.isEmpty || rawArtist == '<unknown>' ? 'Unknown Artist' : rawArtist;
         final album = rawAlbum.isEmpty || rawAlbum == '<unknown>' ? 'Unknown Album' : rawAlbum;
         final genre = rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
-
-        var size = 0;
-        try {
-          size = fileSystemEntity.lengthSync();
-        } catch (_) {
-          // Ignore size error if file is inaccessible
-        }
 
         songs.add(
           Song(
@@ -162,7 +214,7 @@ class MusicLibraryService {
             format: extension.toUpperCase(),
             bitrate: 0,
             sampleRate: 0,
-            fileSize: size,
+            fileSize: stat.size,
             artworkPath: null,
             dateAdded: DateTime.now(),
             lastPlayed: null,
@@ -183,7 +235,17 @@ class MusicLibraryService {
     return songs;
   }
 
-  List<Song> _mapNativeMediaStoreTracks(List<dynamic> rawTracks) {
+  Future<List<Song>> _mapNativeMediaStoreTracks(List<dynamic> rawTracks) async {
+    final candidatePaths = <String>[];
+    for (final entry in rawTracks) {
+      if (entry is! Map) continue;
+      final dataPath = _trimOrEmpty(entry['data'] as String?);
+      if (dataPath.isNotEmpty) {
+        candidatePaths.add(dataPath);
+      }
+    }
+    final fileStats = await _batchStatFiles(candidatePaths);
+
     final songs = <Song>[];
     for (final entry in rawTracks) {
       if (entry is! Map) continue;
@@ -209,7 +271,8 @@ class MusicLibraryService {
       }
       if (extension.isEmpty) extension = 'audio';
 
-      final hasReadableFile = dataPath.isNotEmpty && File(dataPath).existsSync();
+      final stat = dataPath.isNotEmpty ? fileStats[dataPath] : null;
+      final hasReadableFile = stat?.exists ?? false;
       final effectivePath = hasReadableFile
           ? dataPath
           : (contentUri.isNotEmpty ? contentUri : dataPath);
@@ -233,9 +296,7 @@ class MusicLibraryService {
 
       var size = (entry['size'] as num?)?.toInt() ?? 0;
       if (size == 0 && hasReadableFile) {
-        try {
-          size = File(dataPath).lengthSync();
-        } catch (_) {}
+        size = stat?.size ?? 0;
       }
 
       songs.add(
@@ -286,7 +347,7 @@ class MusicLibraryService {
       }
 
       final fileEntity = File(path);
-      if (!fileEntity.existsSync()) {
+      if (!await fileEntity.exists()) {
         throw MusicLibraryException('The selected file no longer exists.');
       }
 
@@ -299,6 +360,7 @@ class MusicLibraryService {
 
       final fileName = p.basename(path);
       final baseName = p.basenameWithoutExtension(fileName);
+      final fileSize = await fileEntity.length();
       importedSongs.add(
         Song(
           id: _songIdFromPath(path),
@@ -316,7 +378,7 @@ class MusicLibraryService {
           format: extension.toUpperCase(),
           bitrate: 0,
           sampleRate: 0,
-          fileSize: fileEntity.lengthSync(),
+          fileSize: fileSize,
           artworkPath: null,
           dateAdded: DateTime.now(),
           lastPlayed: null,
@@ -346,7 +408,14 @@ class MusicLibraryService {
     return 'song_${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
   }
 
-  Future<int> removeMissingSongs() => _songRepository.removeMissingSongs();
+  Future<int> removeMissingSongs({
+    Future<bool> Function()? checkStoragePermission,
+    bool force = false,
+  }) =>
+      _songRepository.removeMissingSongs(
+        checkStoragePermission: checkStoragePermission,
+        force: force,
+      );
 
   Future<int> deduplicateSongs() => _songRepository.deduplicateSongs();
 }

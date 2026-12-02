@@ -1782,7 +1782,7 @@ class _BottomModeTab extends StatelessWidget {
 
 /// Isolated widget for rendering playback scrubber and timestamps.
 /// Only this widget listens to 5Hz position ticks, keeping the rest of PlayerScreen static.
-class PlayerProgressBar extends ConsumerWidget {
+class PlayerProgressBar extends ConsumerStatefulWidget {
   const PlayerProgressBar({
     super.key,
     this.accentColor,
@@ -1793,18 +1793,27 @@ class PlayerProgressBar extends ConsumerWidget {
   final bool immersiveLight;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PlayerProgressBar> createState() => _PlayerProgressBarState();
+}
+
+class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
+  bool _isDragging = false;
+  double _dragValue = 0.0;
+
+  @override
+  Widget build(BuildContext context) {
     final progressAsync = ref.watch(playbackProgressProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final activeTrackColor = immersiveLight
+    final activeTrackColor = widget.immersiveLight
         ? Colors.white
-        : (accentColor ?? (isDark ? Colors.white : theme.colorScheme.primary));
-    final inactiveTrackColor = immersiveLight
+        : (widget.accentColor ??
+            (isDark ? Colors.white : theme.colorScheme.primary));
+    final inactiveTrackColor = widget.immersiveLight
         ? Colors.white.withValues(alpha: 0.24)
         : theme.colorScheme.onSurface.withValues(alpha: 0.14);
-    final timestampColor = immersiveLight
+    final timestampColor = widget.immersiveLight
         ? Colors.white.withValues(alpha: 0.74)
         : theme.colorScheme.onSurfaceVariant;
 
@@ -1816,6 +1825,12 @@ class PlayerProgressBar extends ConsumerWidget {
     final durMs =
         duration.inMilliseconds > 0 ? duration.inMilliseconds.toDouble() : 1.0;
 
+    final sliderValue =
+        (_isDragging ? _dragValue : posMs).clamp(0.0, durMs).toDouble();
+    final displayedPosition = _isDragging
+        ? Duration(milliseconds: sliderValue.round())
+        : position;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20.0),
       child: Column(
@@ -1823,22 +1838,40 @@ class PlayerProgressBar extends ConsumerWidget {
         children: [
           SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: immersiveLight ? 3.5 : 4,
+              trackHeight: widget.immersiveLight ? 3.5 : 4,
               activeTrackColor: activeTrackColor,
               inactiveTrackColor: inactiveTrackColor,
               thumbColor: activeTrackColor,
               overlayColor: activeTrackColor.withValues(alpha: 0.16),
               thumbShape: RoundSliderThumbShape(
-                enabledThumbRadius: immersiveLight ? 7.0 : 6.5,
+                enabledThumbRadius: widget.immersiveLight ? 7.0 : 6.5,
               ),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
               trackShape: const RoundedRectSliderTrackShape(),
             ),
             child: Slider(
-              value: posMs.clamp(0.0, durMs),
+              value: sliderValue,
               max: durMs,
-              onChanged: (v) =>
-                  playerSvc.seek(Duration(milliseconds: v.round())),
+              onChangeStart: (v) {
+                setState(() {
+                  _isDragging = true;
+                  _dragValue = v;
+                });
+              },
+              onChanged: (v) {
+                setState(() {
+                  _isDragging = true;
+                  _dragValue = v;
+                });
+              },
+              onChangeEnd: (v) {
+                final target = Duration(milliseconds: v.round());
+                setState(() {
+                  _isDragging = false;
+                  _dragValue = v;
+                });
+                playerSvc.seek(target);
+              },
             ),
           ),
           Padding(
@@ -1847,7 +1880,7 @@ class PlayerProgressBar extends ConsumerWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  _formatDuration(position),
+                  _formatDuration(displayedPosition),
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontFeatures: const [FontFeature.tabularFigures()],
                     fontWeight: FontWeight.w600,

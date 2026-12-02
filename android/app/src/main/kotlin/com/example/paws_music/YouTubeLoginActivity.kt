@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -31,6 +32,17 @@ class YouTubeLoginActivity : Activity() {
         private const val YTM_ORIGIN = "https://music.youtube.com"
         private const val LOGIN_URL =
             "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en"
+        private val ALLOWED_HOSTS = setOf(
+            "accounts.google.com",
+            "music.youtube.com",
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "myaccount.google.com",
+            "consent.google.com",
+            "consent.youtube.com",
+            "accounts.youtube.com"
+        )
     }
 
     private lateinit var webView: WebView
@@ -153,9 +165,12 @@ class YouTubeLoginActivity : Activity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                val url = request?.url?.toString() ?: return false
-                // Stay inside WebView for http/https navigations
-                return !(url.startsWith("https://") || url.startsWith("http://"))
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase() ?: ""
+                val host = uri.host?.lowercase() ?: ""
+                // Allow only trusted Google/YouTube HTTPS hosts inside the WebView
+                val allowed = scheme == "https" && ALLOWED_HOSTS.contains(host)
+                return !allowed
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -177,15 +192,32 @@ class YouTubeLoginActivity : Activity() {
         webView.loadUrl(LOGIN_URL)
     }
 
+    private fun hasSapisidCookie(cookieHeader: String): Boolean {
+        if (cookieHeader.isBlank()) return false
+        return cookieHeader.split(";").any { part ->
+            val eqIdx = part.indexOf('=')
+            if (eqIdx <= 0) return@any false
+            val name = part.substring(0, eqIdx).trim()
+            val value = part.substring(eqIdx + 1).trim()
+            value.isNotEmpty() && (
+                name == "SAPISID" ||
+                    name == "__Secure-3PAPISID" ||
+                    name == "__Secure-1PAPISID"
+                )
+        }
+    }
+
     private fun tryCompleteLogin(currentUrl: String?, forceToastOnMissing: Boolean) {
         if (completed) return
         val url = currentUrl ?: ""
-        val onYtm = url.startsWith(YTM_ORIGIN)
+        val parsedUri = if (url.isNotEmpty()) Uri.parse(url) else null
+        val onYtm = parsedUri?.scheme?.lowercase() == "https" &&
+            parsedUri.host?.lowercase() == "music.youtube.com"
         if (!onYtm && !forceToastOnMissing) return
 
         val cookieManager = CookieManager.getInstance()
         val cookie = cookieManager.getCookie(YTM_ORIGIN) ?: ""
-        val hasSapisid = cookie.contains("SAPISID=") || cookie.contains("__Secure-3PAPISID=")
+        val hasSapisid = hasSapisidCookie(cookie)
 
         if (!hasSapisid || !onYtm) {
             if (forceToastOnMissing) {

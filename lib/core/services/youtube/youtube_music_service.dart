@@ -61,6 +61,7 @@ class YouTubeMusicService {
 
   static const int _maxStreamCacheEntries = 64;
   static const int _maxQuickPicksCacheEntries = 24;
+  static const Duration streamCacheTtl = Duration(minutes: 15);
 
   static const String _visionOsUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
@@ -144,11 +145,26 @@ class YouTubeMusicService {
     _streamCache.remove(key);
     _streamCache[key] = _CachedStreamEntry(
       stream,
-      now.add(const Duration(minutes: 20)),
+      now.add(streamCacheTtl),
     );
     while (_streamCache.length > _maxStreamCacheEntries) {
       _streamCache.remove(_streamCache.keys.first);
     }
+  }
+
+  void invalidateStreamCache([String? videoId]) {
+    if (videoId == null) {
+      _streamCache.clear();
+      return;
+    }
+    _streamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
+  }
+
+  void clearCaches() {
+    _visitorData = null;
+    _visitorDataExpiresAt = null;
+    _streamCache.clear();
+    _quickPicksCache.clear();
   }
 
   Future<List<Song>> getQuickPicks(String category) async {
@@ -190,11 +206,18 @@ class YouTubeMusicService {
   Future<ResolvedAudioStream> resolveAudioStream(
     String videoId, {
     StreamQuality quality = StreamQuality.high,
+    bool forceRefresh = false,
   }) async {
     final cacheKey = '${videoId}_${quality.name}';
-    final cached = _streamCache[cacheKey];
-    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
-      return cached.stream;
+    if (forceRefresh) {
+      _streamCache.remove(cacheKey);
+    } else {
+      final cached = _streamCache[cacheKey];
+      if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+        _streamCache.remove(cacheKey);
+        _streamCache[cacheKey] = cached;
+        return cached.stream;
+      }
     }
 
     final skipProbe = Platform.environment.containsKey('FLUTTER_TEST');
@@ -479,6 +502,47 @@ class YouTubeMusicService {
     }
   }
 
+  Future<void> _safeCloseSink(IOSink? sink) async {
+    if (sink == null) return;
+    try {
+      await sink.close();
+    } catch (_) {}
+  }
+
+  Future<void> _safeDeleteFile(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<int> _finalizePartFile(
+    File partFile,
+    File targetFile, {
+    int expectedBytes = 0,
+  }) async {
+    if (!await partFile.exists()) {
+      throw const HttpException('Downloaded file is missing');
+    }
+    final actualSize = await partFile.length();
+    if (actualSize <= 0) {
+      await _safeDeleteFile(partFile);
+      throw const HttpException('Downloaded file is empty');
+    }
+    if (expectedBytes > 0 && actualSize != expectedBytes) {
+      await _safeDeleteFile(partFile);
+      throw HttpException(
+        'Downloaded file size mismatch: expected $expectedBytes bytes, got $actualSize',
+      );
+    }
+    if (Platform.isWindows && await targetFile.exists()) {
+      await targetFile.delete();
+    }
+    await partFile.rename(targetFile.path);
+    return actualSize;
+  }
+
   Future<Song> downloadTrackToLocal(
     Song ytmSong, {
     void Function(double progress)? onProgress,
@@ -504,17 +568,27 @@ class YouTubeMusicService {
         final ext = resolved.format.toLowerCase() == 'webm' ? 'webm' : 'm4a';
         final filePath = p.join(downloadsDir.path, '$videoId.$ext');
         final file = File(filePath);
+        final partFile = File('$filePath.part');
+        await _safeDeleteFile(partFile);
+
         final req = http.Request('GET', Uri.parse(resolved.url));
         req.headers.addAll(resolved.headers);
-        final resp = await _probeClient.send(req);
+        final resp = await _probeClient
+            .send(req)
+            .timeout(const Duration(seconds: 20));
         if (resp.statusCode == 200 || resp.statusCode == 206) {
-          final sink = file.openWrite();
-          final totalBytes = resolved.contentLength > 0
-              ? resolved.contentLength
-              : (resp.contentLength ?? 0);
+          IOSink? sink = partFile.openWrite();
+          final expectedBytes =
+              (resp.contentLength != null && resp.contentLength! > 0)
+                  ? resp.contentLength!
+                  : (resp.statusCode == 200 ? resolved.contentLength : 0);
+          final totalBytes = expectedBytes > 0
+              ? expectedBytes
+              : resolved.contentLength;
           var downloadedBytes = 0;
           try {
-            await for (final chunk in resp.stream) {
+            await for (final chunk
+                in resp.stream.timeout(const Duration(seconds: 30))) {
               sink.add(chunk);
               downloadedBytes += chunk.length;
               if (onProgress != null && totalBytes > 0) {
@@ -522,18 +596,27 @@ class YouTubeMusicService {
               }
             }
             await sink.flush();
-          } finally {
             await sink.close();
+            sink = null;
+            final actualSize = await _finalizePartFile(
+              partFile,
+              file,
+              expectedBytes: expectedBytes,
+            );
+            return ytmSong.copyWith(
+              id: 'local_ytm_$videoId',
+              filePath: filePath,
+              fileName: '$videoId.$ext',
+              format: ext.toUpperCase(),
+              bitrate: resolved.bitrateKbps,
+              fileSize: actualSize,
+              dateAdded: DateTime.now(),
+            );
+          } catch (_) {
+            await _safeCloseSink(sink);
+            await _safeDeleteFile(partFile);
+            rethrow;
           }
-          return ytmSong.copyWith(
-            id: 'local_ytm_$videoId',
-            filePath: filePath,
-            fileName: '$videoId.$ext',
-            format: ext.toUpperCase(),
-            bitrate: resolved.bitrateKbps,
-            fileSize: await file.length(),
-            dateAdded: DateTime.now(),
-          );
         }
         await resp.stream.drain<void>().catchError((_) {});
       }
@@ -541,7 +624,9 @@ class YouTubeMusicService {
       // Fall through to youtube_explode_dart download fallback
     }
 
-    final manifest = await _yt.videos.streamsClient.getManifest(videoId);
+    final manifest = await _yt.videos.streamsClient
+        .getManifest(videoId)
+        .timeout(const Duration(seconds: 20));
     final audioStreams = manifest.audioOnly.sortByBitrate();
     if (audioStreams.isEmpty) {
       throw StateError('No downloadable audio stream for $videoId');
@@ -551,13 +636,17 @@ class YouTubeMusicService {
     final ext = streamInfo.container.name.toLowerCase();
     final filePath = p.join(downloadsDir.path, '$videoId.$ext');
     final file = File(filePath);
-    final sink = file.openWrite();
+    final partFile = File('$filePath.part');
+    await _safeDeleteFile(partFile);
 
+    IOSink? sink = partFile.openWrite();
     final totalBytes = streamInfo.size.totalBytes;
     var downloadedBytes = 0;
 
     try {
-      final stream = _yt.videos.streamsClient.get(streamInfo);
+      final stream = _yt.videos.streamsClient
+          .get(streamInfo)
+          .timeout(const Duration(seconds: 30));
       await for (final chunk in stream) {
         sink.add(chunk);
         downloadedBytes += chunk.length;
@@ -566,19 +655,27 @@ class YouTubeMusicService {
         }
       }
       await sink.flush();
-    } finally {
       await sink.close();
+      sink = null;
+      final actualSize = await _finalizePartFile(
+        partFile,
+        file,
+        expectedBytes: totalBytes,
+      );
+      return ytmSong.copyWith(
+        id: 'local_ytm_$videoId',
+        filePath: filePath,
+        fileName: '$videoId.$ext',
+        format: ext.toUpperCase(),
+        bitrate: streamInfo.bitrate.kiloBitsPerSecond.round(),
+        fileSize: actualSize,
+        dateAdded: DateTime.now(),
+      );
+    } catch (_) {
+      await _safeCloseSink(sink);
+      await _safeDeleteFile(partFile);
+      rethrow;
     }
-
-    return ytmSong.copyWith(
-      id: 'local_ytm_$videoId',
-      filePath: filePath,
-      fileName: '$videoId.$ext',
-      format: ext.toUpperCase(),
-      bitrate: streamInfo.bitrate.kiloBitsPerSecond.round(),
-      fileSize: await file.length(),
-      dateAdded: DateTime.now(),
-    );
   }
 
   void dispose() {

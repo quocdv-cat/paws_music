@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -189,11 +190,12 @@ class UpdateNotifier extends Notifier<UpdateState> {
 
   void cancelDownload() {
     if (state.isMandatory) return;
-    _service.cancelActiveDownload();
+    unawaited(_service.cancelDownload(verifiedApkPath: state.verifiedApkPath));
     state = state.copyWith(
       status: UpdateStatus.updateCancelled,
       downloadedBytes: 0,
       bytesPerSecond: 0.0,
+      clearVerifiedApkPath: true,
       clearError: true,
     );
   }

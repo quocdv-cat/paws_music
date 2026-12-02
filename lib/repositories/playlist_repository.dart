@@ -50,9 +50,11 @@ class PlaylistRepository {
 
     final songIds = entries.map((e) => e.songId).toSet().toList();
     final songsById = <String, Song>{};
-    if (songIds.isNotEmpty) {
+    for (var i = 0; i < songIds.length; i += 400) {
+      final end = (i + 400).clamp(0, songIds.length);
+      final chunk = songIds.sublist(i, end);
       final songRows = await (database.select(database.musicSongs)
-            ..where((s) => s.id.isIn(songIds)))
+            ..where((s) => s.id.isIn(chunk)))
           .get();
       for (final row in songRows) {
         songsById[row.id] = Song.fromDriftRow(row);
@@ -75,28 +77,30 @@ class PlaylistRepository {
 
   /// Add song to playlist
   Future<void> addSongToPlaylist(String playlistId, String songId) async {
-    final exists = await (database.select(database.playlistEntries)
-          ..where((e) =>
-              e.playlistId.equals(playlistId) &
-              e.songId.equals(songId)))
-        .getSingleOrNull();
+    await database.transaction(() async {
+      final exists = await (database.select(database.playlistEntries)
+            ..where((e) =>
+                e.playlistId.equals(playlistId) &
+                e.songId.equals(songId)))
+          .getSingleOrNull();
 
-    if (exists != null) return; // Already in playlist
+      if (exists != null) return; // Already in playlist
 
-    final maxPos = database.playlistEntries.position.max();
-    final query = database.selectOnly(database.playlistEntries)
-      ..where(database.playlistEntries.playlistId.equals(playlistId))
-      ..addColumns([maxPos]);
-    final maxRow = await query.getSingleOrNull();
-    final maxPosition = maxRow?.read(maxPos) ?? -1;
+      final maxPos = database.playlistEntries.position.max();
+      final query = database.selectOnly(database.playlistEntries)
+        ..where(database.playlistEntries.playlistId.equals(playlistId))
+        ..addColumns([maxPos]);
+      final maxRow = await query.getSingleOrNull();
+      final maxPosition = maxRow?.read(maxPos) ?? -1;
 
-    await database.into(database.playlistEntries).insert(
-      PlaylistEntriesCompanion(
-        playlistId: Value(playlistId),
-        songId: Value(songId),
-        position: Value(maxPosition + 1),
-      ),
-    );
+      await database.into(database.playlistEntries).insert(
+            PlaylistEntriesCompanion(
+              playlistId: Value(playlistId),
+              songId: Value(songId),
+              position: Value(maxPosition + 1),
+            ),
+          );
+    });
   }
 
   /// Remove song from playlist
@@ -164,13 +168,19 @@ class PlaylistRepository {
     });
   }
 
-  /// Get playlist song count
+  /// Get playlist song count (inner-joined with music_songs to exclude orphaned entries)
   Future<int> getPlaylistSongCount(String playlistId) async {
     final countCol = database.playlistEntries.songId.count();
-    final row = await (database.selectOnly(database.playlistEntries)
-          ..addColumns([countCol])
-          ..where(database.playlistEntries.playlistId.equals(playlistId)))
-        .getSingle();
+    final query = database.selectOnly(database.playlistEntries)
+      ..addColumns([countCol])
+      ..join([
+        innerJoin(
+          database.musicSongs,
+          database.musicSongs.id.equalsExp(database.playlistEntries.songId),
+        ),
+      ])
+      ..where(database.playlistEntries.playlistId.equals(playlistId));
+    final row = await query.getSingle();
     return row.read(countCol) ?? 0;
   }
 

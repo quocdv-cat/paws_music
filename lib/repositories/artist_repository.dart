@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import '../core/services/database/app_database.dart';
 import '../models/song.dart';
 import 'album_repository.dart';
+import 'song_repository.dart';
 
 class ArtistInfo {
   const ArtistInfo({
@@ -37,30 +38,43 @@ class ArtistRepository {
 
   final AppDatabase database;
 
+  static String _normalizeArtistKey(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? 'Unknown Artist' : trimmed;
+  }
+
+  static String _normalizeAlbumKey(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? 'Unknown Album' : trimmed;
+  }
+
+  static ArtistInfo _buildArtistInfo(String name, List<MusicSong> songs) {
+    final distinctAlbums = songs.map((s) => _normalizeAlbumKey(s.album)).toSet();
+    final firstWithArtwork = songs
+        .where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty)
+        .firstOrNull;
+
+    return ArtistInfo(
+      name: name,
+      songCount: songs.length,
+      albumCount: distinctAlbums.length,
+      artworkPath: firstWithArtwork?.artworkPath ?? songs.first.artworkPath,
+    );
+  }
+
   Future<List<ArtistInfo>> getArtists() async {
     final rows = await database.select(database.musicSongs).get();
     final artistMap = <String, List<MusicSong>>{};
 
     for (final song in rows) {
-      final key = song.artist.trim().isEmpty ? 'Unknown Artist' : song.artist.trim();
+      final key = _normalizeArtistKey(song.artist);
       artistMap.putIfAbsent(key, () => []).add(song);
     }
 
-    final artists = <ArtistInfo>[];
-    for (final entry in artistMap.entries) {
-      final songs = entry.value;
-      final distinctAlbums = songs.map((s) => s.album.trim().isEmpty ? 'Unknown Album' : s.album.trim()).toSet();
-      final firstWithArtwork = songs.where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty).firstOrNull;
-
-      artists.add(
-        ArtistInfo(
-          name: entry.key,
-          songCount: songs.length,
-          albumCount: distinctAlbums.length,
-          artworkPath: firstWithArtwork?.artworkPath ?? songs.first.artworkPath,
-        ),
-      );
-    }
+    final artists = [
+      for (final entry in artistMap.entries)
+        _buildArtistInfo(entry.key, entry.value),
+    ];
 
     artists.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return artists;
@@ -68,43 +82,34 @@ class ArtistRepository {
 
   Future<List<ArtistInfo>> searchArtists(String query, {int limit = 20}) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return [];
+    if (trimmed.isEmpty || limit <= 0) return [];
 
-    final pattern = '%$trimmed%';
+    final pattern = SongRepository.escapeLikePattern(trimmed);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => tbl.artist.like(pattern))
-          ..limit(limit * 5))
+          ..where((tbl) => tbl.artist.like(pattern, escapeChar: r'\')))
         .get();
 
     final artistMap = <String, List<MusicSong>>{};
     for (final song in rows) {
-      final key = song.artist.trim().isEmpty ? 'Unknown Artist' : song.artist.trim();
+      final key = _normalizeArtistKey(song.artist);
       artistMap.putIfAbsent(key, () => []).add(song);
     }
 
-    final artists = <ArtistInfo>[];
-    for (final entry in artistMap.entries) {
-      final songs = entry.value;
-      final distinctAlbums = songs.map((s) => s.album.trim().isEmpty ? 'Unknown Album' : s.album.trim()).toSet();
-      final firstWithArtwork = songs.where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty).firstOrNull;
+    final artists = [
+      for (final entry in artistMap.entries)
+        _buildArtistInfo(entry.key, entry.value),
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
-      artists.add(
-        ArtistInfo(
-          name: entry.key,
-          songCount: songs.length,
-          albumCount: distinctAlbums.length,
-          artworkPath: firstWithArtwork?.artworkPath ?? songs.first.artworkPath,
-        ),
-      );
-      if (artists.length >= limit) break;
-    }
-
-    return artists;
+    return artists.take(limit).toList();
   }
 
   Future<ArtistDetails?> getArtistDetails(String artistName) async {
+    final normalizedName = _normalizeArtistKey(artistName);
     final allRows = await (database.select(database.musicSongs)
-          ..where((tbl) => tbl.artist.equals(artistName))
+          ..where((tbl) => normalizedName == 'Unknown Artist'
+              ? (tbl.artist.trim().equals('') |
+                  tbl.artist.trim().equals('Unknown Artist'))
+              : tbl.artist.trim().equals(normalizedName))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))
@@ -122,21 +127,23 @@ class ArtistRepository {
     // Group into albums
     final albumMap = <String, List<Song>>{};
     for (final song in allSongs) {
-      final key = song.album.trim().isEmpty ? 'Unknown Album' : song.album.trim();
+      final key = _normalizeAlbumKey(song.album);
       albumMap.putIfAbsent(key, () => []).add(song);
     }
 
     final albums = <AlbumInfo>[];
     for (final entry in albumMap.entries) {
       final songs = entry.value;
-      final firstWithArtwork = songs.where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty).firstOrNull;
+      final firstWithArtwork = songs
+          .where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty)
+          .firstOrNull;
       final year = songs.map((s) => s.year).where((y) => y > 0).firstOrNull ?? 0;
       final totalDuration = songs.fold<int>(0, (sum, s) => sum + s.duration);
 
       albums.add(
         AlbumInfo(
           name: entry.key,
-          artist: artistName,
+          artist: normalizedName,
           year: year,
           songCount: songs.length,
           totalDurationMs: totalDuration,
@@ -145,9 +152,11 @@ class ArtistRepository {
       );
     }
 
-    final firstWithArtwork = allSongs.where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty).firstOrNull;
+    final firstWithArtwork = allSongs
+        .where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty)
+        .firstOrNull;
     final info = ArtistInfo(
-      name: artistName,
+      name: normalizedName,
       songCount: allSongs.length,
       albumCount: albums.length,
       artworkPath: firstWithArtwork?.artworkPath ?? allSongs.first.artworkPath,

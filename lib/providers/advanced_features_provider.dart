@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/audio/equalizer_service.dart';
+import '../core/services/audio/native_audio_effects_service.dart';
 import '../models/song.dart';
 import '../repositories/history_repository.dart';
 import 'database_provider.dart';
@@ -18,7 +22,21 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
   @override
   Future<EqualizerState> build() async {
     final service = ref.watch(equalizerServiceProvider);
-    return service.loadState();
+    final loaded = await service.loadState();
+    return _withCapabilities(loaded);
+  }
+
+  EqualizerState _withCapabilities(EqualizerState eqState) {
+    final caps = NativeAudioEffectsService.instance.lastCapabilities;
+    if (!caps.hasProbedHardware) {
+      return eqState;
+    }
+    return eqState.copyWith(
+      isHardwareSupported: caps.isHardwareSupported,
+      bassBoostSupported: caps.bassBoostSupported,
+      virtualizerSupported: caps.virtualizerSupported,
+      reverbSupported: caps.reverbSupported,
+    );
   }
 
   Future<void> toggleEnabled() async {
@@ -43,7 +61,7 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
     final current = state.value ?? const EqualizerState();
     final newBands = List<double>.from(current.bands);
     if (index >= 0 && index < newBands.length) {
-      newBands[index] = gainDb;
+      newBands[index] = EqualizerState.clampBandGain(gainDb);
       final updated = current.copyWith(
         currentPreset: 'Custom',
         bands: newBands,
@@ -54,13 +72,22 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
 
   Future<void> setBassBoost(double value) async {
     final current = state.value ?? const EqualizerState();
-    final updated = current.copyWith(bassBoost: value.clamp(0.0, 1.0));
+    final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
+    final updated = current.copyWith(bassBoost: safe);
     await _save(updated);
   }
 
   Future<void> setVirtualizer(double value) async {
     final current = state.value ?? const EqualizerState();
-    final updated = current.copyWith(virtualizer: value.clamp(0.0, 1.0));
+    final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
+    final updated = current.copyWith(virtualizer: safe);
+    await _save(updated);
+  }
+
+  Future<void> setReverb(double value) async {
+    final current = state.value ?? const EqualizerState();
+    final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
+    final updated = current.copyWith(reverb: safe);
     await _save(updated);
   }
 
@@ -70,10 +97,17 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
   }
 
   Future<void> _save(EqualizerState newState) async {
+    state = AsyncValue.data(_withCapabilities(newState));
     final service = ref.read(equalizerServiceProvider);
     await service.saveState(newState);
     await ref.read(audioPlayerServiceProvider).applyEqualizerState(newState);
-    state = AsyncValue.data(newState);
+    final synced = _withCapabilities(newState);
+    if (synced.isHardwareSupported != state.value?.isHardwareSupported ||
+        synced.bassBoostSupported != state.value?.bassBoostSupported ||
+        synced.virtualizerSupported != state.value?.virtualizerSupported ||
+        synced.reverbSupported != state.value?.reverbSupported) {
+      state = AsyncValue.data(synced);
+    }
   }
 }
 
@@ -216,32 +250,118 @@ class AdvancedPlaybackSettings {
 }
 
 class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
+  static const _keySpeed = 'adv_playback_speed';
+  static const _keyPitch = 'adv_playback_pitch';
+  static const _keyGapless = 'adv_gapless_playback';
+  static const _keyCrossfade = 'adv_crossfade_seconds';
+  static const _keyVolumeNorm = 'adv_volume_normalization';
+
+  bool _hasUserMutation = false;
+  bool _disposed = false;
+
   @override
-  AdvancedPlaybackSettings build() => const AdvancedPlaybackSettings();
+  AdvancedPlaybackSettings build() {
+    _disposed = false;
+    _hasUserMutation = false;
+    ref.onDispose(() {
+      _disposed = true;
+    });
+    unawaited(_loadPersisted());
+    return const AdvancedPlaybackSettings();
+  }
+
+  Future<void> _loadPersisted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_disposed || _hasUserMutation) return;
+
+      final speed = (prefs.getDouble(_keySpeed) ?? 1.0).clamp(0.25, 3.0);
+      final pitch = (prefs.getDouble(_keyPitch) ?? 1.0).clamp(0.5, 2.0);
+      final gapless = prefs.getBool(_keyGapless) ?? true;
+      final crossfade = (prefs.getInt(_keyCrossfade) ?? 0).clamp(0, 12);
+      final volumeNorm = prefs.getBool(_keyVolumeNorm) ?? false;
+
+      final loaded = AdvancedPlaybackSettings(
+        playbackSpeed: speed,
+        pitch: pitch,
+        gaplessPlayback: gapless,
+        crossfadeSeconds: crossfade,
+        volumeNormalization: volumeNorm,
+      );
+      if (_disposed || _hasUserMutation) return;
+      state = loaded;
+
+      await ref.read(audioPlayerServiceProvider).applyAdvancedSettings(
+            crossfadeSeconds: crossfade,
+            volumeNormalization: volumeNorm,
+            playbackSpeed: speed,
+            pitch: pitch,
+            gaplessPlayback: gapless,
+          );
+    } catch (_) {}
+  }
+
+  Future<void> _persist(AdvancedPlaybackSettings settings) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_keySpeed, settings.playbackSpeed);
+      await prefs.setDouble(_keyPitch, settings.pitch);
+      await prefs.setBool(_keyGapless, settings.gaplessPlayback);
+      await prefs.setInt(_keyCrossfade, settings.crossfadeSeconds);
+      await prefs.setBool(_keyVolumeNorm, settings.volumeNormalization);
+    } catch (_) {}
+  }
 
   void setPlaybackSpeed(double speed) {
-    state = state.copyWith(playbackSpeed: speed);
-    ref.read(audioPlayerServiceProvider).setSpeed(speed);
+    _hasUserMutation = true;
+    final safeSpeed = speed.isFinite ? speed.clamp(0.25, 3.0).toDouble() : 1.0;
+    state = state.copyWith(playbackSpeed: safeSpeed);
+    unawaited(ref.read(audioPlayerServiceProvider).setSpeed(safeSpeed));
+    unawaited(_persist(state));
   }
 
   void setPitch(double pitch) {
-    state = state.copyWith(pitch: pitch);
-    ref.read(audioPlayerServiceProvider).setPitch(pitch);
+    _hasUserMutation = true;
+    final safePitch = pitch.isFinite ? pitch.clamp(0.5, 2.0).toDouble() : 1.0;
+    state = state.copyWith(pitch: safePitch);
+    unawaited(ref.read(audioPlayerServiceProvider).setPitch(safePitch));
+    unawaited(_persist(state));
   }
 
   void toggleGaplessPlayback() {
-    state = state.copyWith(gaplessPlayback: !state.gaplessPlayback);
+    _hasUserMutation = true;
+    final next = !state.gaplessPlayback;
+    state = state.copyWith(gaplessPlayback: next);
+    unawaited(
+      ref
+          .read(audioPlayerServiceProvider)
+          .applyAdvancedSettings(gaplessPlayback: next),
+    );
+    unawaited(_persist(state));
   }
 
   void setCrossfadeSeconds(int seconds) {
-    state = state.copyWith(crossfadeSeconds: seconds);
-    ref.read(audioPlayerServiceProvider).applyAdvancedSettings(crossfadeSeconds: seconds);
+    _hasUserMutation = true;
+    final clamped = seconds.clamp(0, 12);
+    state = state.copyWith(crossfadeSeconds: clamped);
+    unawaited(
+      ref
+          .read(audioPlayerServiceProvider)
+          .applyAdvancedSettings(crossfadeSeconds: clamped),
+    );
+    unawaited(_persist(state));
   }
 
   void toggleVolumeNormalization() {
+    _hasUserMutation = true;
     final next = !state.volumeNormalization;
     state = state.copyWith(volumeNormalization: next);
-    ref.read(audioPlayerServiceProvider).applyAdvancedSettings(volumeNormalization: next);
+    unawaited(
+      ref
+          .read(audioPlayerServiceProvider)
+          .applyAdvancedSettings(volumeNormalization: next),
+    );
+    unawaited(_persist(state));
   }
 }
 

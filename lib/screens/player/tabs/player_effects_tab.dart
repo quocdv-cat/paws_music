@@ -152,14 +152,18 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
     final isVi = (ref.watch(appLanguageProvider).value ??
             ref.watch(appStringsProvider).language) ==
         AppLanguage.vi;
-    final playerSvc = ref.read(audioPlayerServiceProvider);
+    final advNotifier = ref.read(advancedPlaybackSettingsProvider.notifier);
     final speed =
         (ref.watch(playbackSpeedProvider).asData?.value ?? 1.0).clamp(0.5, 2.0);
     final pitchRatio =
         (ref.watch(playbackPitchProvider).asData?.value ?? 1.0).clamp(0.5, 2.0);
     final pitchSemitones = _pitchRatioToSemitones(pitchRatio);
     final eqState = ref.watch(equalizerStateProvider).asData?.value;
-    final reverb = (eqState?.virtualizer ?? 0.0).clamp(0.0, 1.0);
+    final reverb = (eqState?.reverb ?? 0.0).clamp(0.0, 1.0);
+    final effectsStatus = ref.watch(audioEffectsStatusProvider).asData?.value;
+    final reverbSupported = (effectsStatus?.hasProbedHardware == true)
+        ? effectsStatus!.reverbSupported
+        : (eqState?.reverbSupported ?? true);
     final delayMs = ref.watch(lyricsDelayMsProvider).clamp(-3000, 3000);
     final sleepRemaining = ref.watch(sleepTimerRemainingProvider).asData?.value;
 
@@ -218,13 +222,13 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
                       onTap: () {
                         HapticFeedback.selectionClick();
                         final preset = _effectsPresets[i];
-                        playerSvc.setSpeed(preset.speed);
-                        playerSvc.setPitch(
+                        advNotifier.setPlaybackSpeed(preset.speed);
+                        advNotifier.setPitch(
                           _semitonesToPitchRatio(preset.pitchSemitones),
                         );
                         ref
                             .read(equalizerStateProvider.notifier)
-                            .setVirtualizer(preset.reverb);
+                            .setReverb(preset.reverb);
                       },
                     ),
                   ],
@@ -241,10 +245,10 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
               max: 2.0,
               divisions: 150,
               activeColor: activeTint,
-              onChanged: (v) => playerSvc.setSpeed(v),
+              onChanged: (v) => advNotifier.setPlaybackSpeed(v),
               onReset: () {
                 HapticFeedback.selectionClick();
-                playerSvc.setSpeed(1.0);
+                advNotifier.setPlaybackSpeed(1.0);
               },
             ),
             const SizedBox(height: 10),
@@ -257,16 +261,19 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
               max: 6.0,
               divisions: 120,
               activeColor: activeTint,
-              onChanged: (v) => playerSvc.setPitch(_semitonesToPitchRatio(v)),
+              onChanged: (v) =>
+                  advNotifier.setPitch(_semitonesToPitchRatio(v)),
               onReset: () {
                 HapticFeedback.selectionClick();
-                playerSvc.setPitch(1.0);
+                advNotifier.setPitch(1.0);
               },
             ),
             const SizedBox(height: 10),
             _EffectSliderRow(
               label: isVi ? 'ĐỘ VANG' : 'REVERB',
-              valueText: _formatReverb(reverb, isVi: isVi),
+              valueText: reverbSupported
+                  ? _formatReverb(reverb, isVi: isVi)
+                  : (isVi ? 'Không hỗ trợ' : 'Unsupported'),
               resetLabel: isVi ? 'Đặt lại' : 'Reset',
               value: reverb,
               min: 0.0,
@@ -280,11 +287,13 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
                   widget.onOpenEqualizer();
                 },
               ),
-              onChanged: (v) =>
-                  ref.read(equalizerStateProvider.notifier).setVirtualizer(v),
+              onChanged: reverbSupported
+                  ? (v) =>
+                      ref.read(equalizerStateProvider.notifier).setReverb(v)
+                  : null,
               onReset: () {
                 HapticFeedback.selectionClick();
-                ref.read(equalizerStateProvider.notifier).setVirtualizer(0.0);
+                ref.read(equalizerStateProvider.notifier).setReverb(0.0);
               },
             ),
             const SizedBox(height: 10),
@@ -518,7 +527,7 @@ class _EffectSliderRow extends StatelessWidget {
   final double max;
   final int divisions;
   final Color activeColor;
-  final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChanged;
   final VoidCallback onReset;
   final Widget? leadingAccessory;
 

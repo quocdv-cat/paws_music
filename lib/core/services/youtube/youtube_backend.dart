@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import '../../../models/song.dart';
 import 'youtube_auth_service.dart';
 import 'youtube_innertube_service.dart';
 import 'youtube_music_service.dart';
+import 'youtube_stream_proxy.dart';
 
 typedef StreamResolverFn = Future<ResolvedAudioStream> Function(
   String videoId, {
@@ -28,13 +31,14 @@ class YouTubeBackend {
     YouTubeInnerTubeService? innerTubeService,
     YouTubeMusicService? musicService,
     this.streamResolverOverride,
+    this.onAuthExpired,
   })  : _authService = authService ?? YouTubeAuthService(),
         _innerTubeService = innerTubeService ?? YouTubeInnerTubeService(),
         _musicService = musicService ?? YouTubeMusicService.instance;
 
   static final YouTubeBackend instance = YouTubeBackend();
 
-  static const Duration _streamTtl = Duration(minutes: 15);
+  static const Duration _streamTtl = YouTubeMusicService.streamCacheTtl;
   static const Duration _feedTtl = Duration(minutes: 5);
   static const Duration _relatedTtl = Duration(minutes: 10);
   static const int _maxStreamCacheEntries = 64;
@@ -45,9 +49,17 @@ class YouTubeBackend {
   final YouTubeInnerTubeService _innerTubeService;
   final YouTubeMusicService _musicService;
   final StreamResolverFn? streamResolverOverride;
+  void Function(YouTubeInnerTubeException error)? onAuthExpired;
+
+  final StreamController<YouTubeInnerTubeException> _authExpiredController =
+      StreamController<YouTubeInnerTubeException>.broadcast();
+
+  Stream<YouTubeInnerTubeException> get authExpiredStream =>
+      _authExpiredController.stream;
 
   final Map<String, _TtlEntry<ResolvedAudioStream>> _streamCache = {};
   final Map<String, Future<ResolvedAudioStream>> _inflightStreamResolves = {};
+  final Map<String, int> _streamResolveGen = {};
   final Map<String, _TtlEntry<List<Song>>> _songListCache = {};
   final Map<String, _TtlEntry<List<YtmPlaylistInfo>>> _playlistsCache = {};
 
@@ -76,6 +88,26 @@ class YouTubeBackend {
     cache[key] = _TtlEntry(value, DateTime.now().add(ttl));
     while (cache.length > maxEntries) {
       cache.remove(cache.keys.first);
+    }
+  }
+
+  Future<void> _handleAuthExpired(YouTubeInnerTubeException error) async {
+    await _authService.clearSession();
+    invalidateUserCache();
+    onAuthExpired?.call(error);
+    if (!_authExpiredController.isClosed) {
+      _authExpiredController.add(error);
+    }
+  }
+
+  Future<T> _runInnerTube<T>(Future<T> Function() action) async {
+    try {
+      return await action();
+    } on YouTubeInnerTubeException catch (e) {
+      if (e.isAuthExpired) {
+        await _handleAuthExpired(e);
+      }
+      rethrow;
     }
   }
 
@@ -109,10 +141,13 @@ class YouTubeBackend {
   Future<void> signOut() async {
     await _authService.signOut();
     invalidateUserCache();
+    invalidateStreamCache();
+    _musicService.clearCaches();
+    YouTubeStreamProxy.instance.clearAllStreams();
   }
 
   Future<YtmAccountProfile?> getAccountInfo(YouTubeAccountSession session) =>
-      _innerTubeService.getAccountInfo(session);
+      _runInnerTube(() => _innerTubeService.getAccountInfo(session));
 
   // ==================== Stream Resolution & Prefetch ====================
 
@@ -127,14 +162,22 @@ class YouTubeBackend {
     } else {
       final cached = _getBoundedTtl(_streamCache, key);
       if (cached != null) return cached;
+      final inflight = _inflightStreamResolves[key];
+      if (inflight != null) {
+        return inflight;
+      }
     }
 
-    final inflight = _inflightStreamResolves[key];
-    if (inflight != null && !forceRefresh) {
-      return inflight;
-    }
+    final gen = (_streamResolveGen[key] ?? 0) + 1;
+    _streamResolveGen[key] = gen;
 
-    final future = _fetchAndCacheStream(key, videoId, quality);
+    final future = _fetchAndCacheStream(
+      key,
+      videoId,
+      quality,
+      forceRefresh: forceRefresh,
+      resolveGen: gen,
+    );
     _inflightStreamResolves[key] = future;
     try {
       return await future;
@@ -148,20 +191,28 @@ class YouTubeBackend {
   Future<ResolvedAudioStream> _fetchAndCacheStream(
     String cacheKey,
     String videoId,
-    StreamQuality quality,
-  ) async {
+    StreamQuality quality, {
+    required bool forceRefresh,
+    required int resolveGen,
+  }) async {
     final resolver = streamResolverOverride;
     final resolved = resolver != null
         ? await resolver(videoId, quality: quality)
-        : await _musicService.resolveAudioStream(videoId, quality: quality);
+        : await _musicService.resolveAudioStream(
+            videoId,
+            quality: quality,
+            forceRefresh: forceRefresh,
+          );
 
-    _putBoundedTtl(
-      _streamCache,
-      cacheKey,
-      resolved,
-      _streamTtl,
-      _maxStreamCacheEntries,
-    );
+    if (_streamResolveGen[cacheKey] == resolveGen) {
+      _putBoundedTtl(
+        _streamCache,
+        cacheKey,
+        resolved,
+        _streamTtl,
+        _maxStreamCacheEntries,
+      );
+    }
     return resolved;
   }
 
@@ -183,9 +234,10 @@ class YouTubeBackend {
   void invalidateStreamCache([String? videoId]) {
     if (videoId == null) {
       _streamCache.clear();
-      return;
+    } else {
+      _streamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
     }
-    _streamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
+    _musicService.invalidateStreamCache(videoId);
   }
 
   // ==================== Feeds, Search & Library ====================
@@ -202,7 +254,9 @@ class YouTubeBackend {
         if (cached != null) return cached;
       }
       try {
-        final songs = await _innerTubeService.getPersonalizedHome(session);
+        final songs = await _runInnerTube(
+          () => _innerTubeService.getPersonalizedHome(session),
+        );
         if (songs.isNotEmpty) {
           _putBoundedTtl(
             _songListCache,
@@ -250,7 +304,9 @@ class YouTubeBackend {
       if (cached != null) return cached;
     }
 
-    final songs = await _innerTubeService.getPersonalizedHome(session);
+    final songs = await _runInnerTube(
+      () => _innerTubeService.getPersonalizedHome(session),
+    );
     _putBoundedTtl(
       _songListCache,
       key,
@@ -271,7 +327,9 @@ class YouTubeBackend {
       if (cached != null) return cached;
     }
 
-    final songs = await _innerTubeService.getExploreSongs(session);
+    final songs = await _runInnerTube(
+      () => _innerTubeService.getExploreSongs(session),
+    );
     _putBoundedTtl(
       _songListCache,
       key,
@@ -292,7 +350,9 @@ class YouTubeBackend {
       if (cached != null) return cached;
     }
 
-    final songs = await _innerTubeService.getLikedSongs(session);
+    final songs = await _runInnerTube(
+      () => _innerTubeService.getLikedSongs(session),
+    );
     _putBoundedTtl(
       _songListCache,
       key,
@@ -313,7 +373,9 @@ class YouTubeBackend {
       if (cached != null) return cached;
     }
 
-    final playlists = await _innerTubeService.getUserPlaylists(session);
+    final playlists = await _runInnerTube(
+      () => _innerTubeService.getUserPlaylists(session),
+    );
     _putBoundedTtl(
       _playlistsCache,
       key,
@@ -336,10 +398,12 @@ class YouTubeBackend {
       if (cached != null) return cached;
     }
 
-    final songs = await _innerTubeService.getPlaylistTracks(
-      session,
-      browseId,
-      playlistTitle: playlistTitle,
+    final songs = await _runInnerTube(
+      () => _innerTubeService.getPlaylistTracks(
+        session,
+        browseId,
+        playlistTitle: playlistTitle,
+      ),
     );
     _putBoundedTtl(
       _songListCache,

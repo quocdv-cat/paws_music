@@ -154,9 +154,12 @@ class PlaybackSettingsNotifier extends AsyncNotifier<PlaybackSettings> {
     final repo = ref.read(settingsRepositoryProvider);
     await repo.savePlaybackSettings(newSettings);
     await AudioPlayerService.instance.applyPlaybackSettings(
+      resumePlayback: newSettings.resumePlayback,
+      autoPlay: newSettings.autoPlay,
       rememberQueue: newSettings.rememberQueue,
       defaultShuffle: newSettings.defaultShuffle,
       defaultRepeat: newSettings.defaultRepeat,
+      enableNotification: newSettings.enableNotification,
     );
     state = AsyncValue.data(newSettings);
   }

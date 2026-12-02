@@ -14,6 +14,26 @@ class YouTubeStreamProxy {
   static final YouTubeStreamProxy instance = YouTubeStreamProxy();
 
   static const int maxRegisteredStreams = 16;
+  static const Duration _chunkReadTimeout = Duration(seconds: 20);
+
+  static final RegExp _sensitiveQueryParamRegex = RegExp(
+    r'([?&](?:sig|lsig|ip|expire|token)=)([^&\s]+)',
+    caseSensitive: false,
+  );
+
+  @visibleForTesting
+  static String redactSensitiveParams(String input) {
+    return input.replaceAllMapped(
+      _sensitiveQueryParamRegex,
+      (m) => '${m.group(1)}[REDACTED]',
+    );
+  }
+
+  void _logDebug(String message) {
+    if (kDebugMode) {
+      debugPrint(redactSensitiveParams(message));
+    }
+  }
 
   final int chunkSizeBytes;
 
@@ -26,6 +46,10 @@ class YouTubeStreamProxy {
   bool get isRunning => _server != null;
   int? get port => _server?.port;
   int get registeredStreamCount => _streams.length;
+
+  void clearAllStreams() {
+    _streams.clear();
+  }
 
   Future<void> ensureStarted() {
     if (_server != null) return Future.value();
@@ -42,7 +66,7 @@ class YouTubeStreamProxy {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server = server;
     unawaited(server.forEach(_handleRequest));
-    debugPrint('[YTM-Proxy] Listening on 127.0.0.1:${server.port}');
+    _logDebug('[YTM-Proxy] Listening on 127.0.0.1:${server.port}');
   }
 
   /// Registers [stream] under [key] and returns its loopback playback URI.
@@ -66,6 +90,7 @@ class YouTubeStreamProxy {
 
   Future<void> _handleRequest(HttpRequest request) async {
     final response = request.response;
+    var headersSent = false;
     try {
       final path = request.uri.path;
       if (!path.startsWith('/stream/')) {
@@ -127,7 +152,6 @@ class YouTubeStreamProxy {
       // upstream URL surfaces cleanly as HTTP 502 to ExoPlayer.
       var cursor = start;
       var activeChunkSize = chunkSizeBytes;
-      var headersSent = false;
       var clientDisconnected = false;
       unawaited(
         response.done.catchError((_) {
@@ -142,8 +166,12 @@ class YouTubeStreamProxy {
             (upRes.statusCode != HttpStatus.partialContent &&
                 upRes.statusCode != HttpStatus.ok)) {
           final status = upRes?.statusCode;
-          debugPrint('[YTM-Proxy] Upstream failed ($status) for $key [$cursor-$chunkEnd]');
-          await upRes?.drain<void>().catchError((_) {});
+          _logDebug(
+            '[YTM-Proxy] Upstream failed ($status) for $key [$cursor-$chunkEnd]',
+          );
+          if (upRes != null) {
+            await _abortResponseBody(upRes);
+          }
           if (status == HttpStatus.forbidden && activeChunkSize > 65536) {
             activeChunkSize = max(65536, activeChunkSize ~/ 2);
             continue;
@@ -152,7 +180,7 @@ class YouTubeStreamProxy {
             response.statusCode = HttpStatus.badGateway;
             await response.close();
           } else {
-            await response.close().catchError((_) {});
+            await _closeResponseSafely(response);
           }
           return;
         }
@@ -173,49 +201,96 @@ class YouTubeStreamProxy {
         var receivedInChunk = 0;
         final sub = upRes.listen(null);
         final completer = Completer<void>();
+        Timer? readTimer;
+
+        void resetReadTimer() {
+          readTimer?.cancel();
+          readTimer = Timer(_chunkReadTimeout, () {
+            if (!completer.isCompleted) {
+              completer.completeError(
+                TimeoutException(
+                  'Upstream stream chunk read timed out after ${_chunkReadTimeout.inSeconds}s',
+                ),
+              );
+            }
+          });
+        }
+
+        resetReadTimer();
 
         sub.onData((List<int> data) {
           if (clientDisconnected) {
+            readTimer?.cancel();
             sub.cancel();
             if (!completer.isCompleted) completer.complete();
             return;
           }
+          resetReadTimer();
           receivedInChunk += data.length;
           try {
             response.add(data);
           } catch (_) {
             clientDisconnected = true;
+            readTimer?.cancel();
             sub.cancel();
             if (!completer.isCompleted) completer.complete();
           }
         });
         sub.onError((Object e) {
+          readTimer?.cancel();
           if (!completer.isCompleted) completer.completeError(e);
         });
         sub.onDone(() {
+          readTimer?.cancel();
           if (!completer.isCompleted) completer.complete();
         });
 
         try {
           await completer.future;
+        } catch (e) {
+          _logDebug('[YTM-Proxy] Upstream chunk stream error: $e');
+          await _closeResponseSafely(response);
+          return;
         } finally {
-          await sub.cancel();
+          readTimer?.cancel();
+          await sub.cancel().catchError((_) {});
         }
         if (receivedInChunk == 0) break;
         cursor += receivedInChunk;
       }
 
-      await response.close().catchError((_) {});
+      await _closeResponseSafely(response);
     } on SocketException {
       // Client closed socket mid-stream (normal during seek/track switch).
     } on HttpException {
       // Client disconnected before response completed.
     } catch (e) {
-      debugPrint('[YTM-Proxy] Error serving request: $e');
+      _logDebug('[YTM-Proxy] Error serving request: $e');
+      if (!headersSent) {
+        try {
+          response.statusCode = HttpStatus.badGateway;
+        } catch (_) {}
+      }
+      await _closeResponseSafely(response);
+    }
+  }
+
+  Future<void> _closeResponseSafely(HttpResponse response) async {
+    try {
+      await response.close();
+    } catch (_) {
       try {
-        await response.close();
+        final socket = await response.detachSocket(writeHeaders: false);
+        socket.destroy();
       } catch (_) {}
     }
+  }
+
+  Future<void> _abortResponseBody(HttpClientResponse res) async {
+    try {
+      final sub = res.listen((_) {}, cancelOnError: true);
+      await sub.cancel();
+    } catch (_) {}
   }
 
   void _writeSuccessHeaders(
@@ -256,7 +331,7 @@ class YouTubeStreamProxy {
       if (probe.contentLength > 0) return probe.contentLength;
       return null;
     } finally {
-      await probe.drain<void>().catchError((_) {});
+      await _abortResponseBody(probe);
     }
   }
 
@@ -282,7 +357,7 @@ class YouTubeStreamProxy {
       req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       return await req.close().timeout(const Duration(seconds: 15));
     } catch (e) {
-      debugPrint('[YTM-Proxy] Upstream request error: $e');
+      _logDebug('[YTM-Proxy] Upstream request error: $e');
       return null;
     }
   }
@@ -321,7 +396,7 @@ class YouTubeStreamProxy {
   }
 
   Future<void> close() async {
-    _streams.clear();
+    clearAllStreams();
     _client?.close(force: true);
     _client = null;
     await _server?.close(force: true);
