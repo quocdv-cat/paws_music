@@ -354,7 +354,9 @@ class SettingsRepository {
 
     for (final row in rows) {
       final filePath = row.read(database.musicSongs.filePath);
-      if (filePath != null && filePath.isNotEmpty) {
+      if (filePath != null &&
+          filePath.isNotEmpty &&
+          !SongRepository.isRemoteOrContentUri(filePath)) {
         final file = File(filePath);
         final parentDir = file.parent.path;
         folderMap[parentDir] = (folderMap[parentDir] ?? 0) + 1;
@@ -370,39 +372,15 @@ class SettingsRepository {
     return list;
   }
 
-  Future<int> removeMissingSongs() async {
-    if (songRepository != null) {
-      return songRepository!.removeMissingSongs();
-    }
-
-    final query = database.selectOnly(database.musicSongs)
-      ..addColumns([database.musicSongs.id, database.musicSongs.filePath]);
-    final rows = await query.get();
-
-    final missingIds = <String>[];
-    for (final row in rows) {
-      final id = row.read(database.musicSongs.id);
-      final filePath = row.read(database.musicSongs.filePath);
-      if (id != null && filePath != null && filePath.isNotEmpty) {
-        final isRemote = filePath.startsWith('ytm://') ||
-            filePath.startsWith('content://') ||
-            filePath.startsWith('http://') ||
-            filePath.startsWith('https://');
-        if (!isRemote && !File(filePath).existsSync()) {
-          missingIds.add(id);
-        }
-      }
-    }
-
-    if (missingIds.isEmpty) return 0;
-
-    await database.batch((batch) {
-      for (final id in missingIds) {
-        batch.deleteWhere(database.musicSongs, (tbl) => tbl.id.equals(id));
-      }
-    });
-
-    return missingIds.length;
+  Future<int> removeMissingSongs({
+    Future<bool> Function()? checkStoragePermission,
+    bool force = false,
+  }) async {
+    final repo = songRepository ?? SongRepository(database);
+    return repo.removeMissingSongs(
+      checkStoragePermission: checkStoragePermission,
+      force: force,
+    );
   }
 
   Future<int> deduplicateSongs() async {

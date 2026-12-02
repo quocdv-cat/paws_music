@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/services/lyrics/lrc_parser.dart';
 import '../core/services/lyrics/lrclib_service.dart';
 import '../models/song.dart';
+import 'song_repository.dart';
 
 class LyricsRepository {
   LyricsRepository({LrcLibService? lrcLibService})
@@ -48,9 +49,7 @@ class LyricsRepository {
     Song song, {
     bool autoFetchOnline = false,
   }) async {
-    final isRemote = song.filePath.startsWith('http://') ||
-        song.filePath.startsWith('https://') ||
-        song.filePath.startsWith('ytm://');
+    final isRemote = SongRepository.isRemoteOrContentUri(song.filePath);
 
     // 1. Check same directory as local audio file (e.g., /Music/song.lrc or /Music/title.lrc)
     if (song.filePath.isNotEmpty && !isRemote) {

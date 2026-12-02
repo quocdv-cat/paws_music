@@ -1501,6 +1501,9 @@ class $PlaylistEntriesTable extends PlaylistEntries
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES playlists (id) ON DELETE CASCADE',
+    ),
   );
   static const VerificationMeta _songIdMeta = const VerificationMeta('songId');
   @override
@@ -1510,6 +1513,9 @@ class $PlaylistEntriesTable extends PlaylistEntries
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES music_songs (id) ON DELETE CASCADE',
+    ),
   );
   static const VerificationMeta _positionMeta = const VerificationMeta(
     'position',
@@ -1776,6 +1782,9 @@ class $RecentlyPlayedHistoryTable extends RecentlyPlayedHistory
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES music_songs (id) ON DELETE CASCADE',
+    ),
   );
   static const VerificationMeta _playedAtMeta = const VerificationMeta(
     'playedAt',
@@ -2020,6 +2029,9 @@ class $PlaybackPositionsTable extends PlaybackPositions
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES music_songs (id) ON DELETE CASCADE',
+    ),
   );
   static const VerificationMeta _positionMsMeta = const VerificationMeta(
     'positionMs',
@@ -2300,6 +2312,37 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     recentlyPlayedHistory,
     playbackPositions,
   ];
+  @override
+  StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'playlists',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('playlist_entries', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'music_songs',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('playlist_entries', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'music_songs',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('recently_played_history', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'music_songs',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('playback_positions', kind: UpdateKind.delete)],
+    ),
+  ]);
 }
 
 typedef $$MusicSongsTableCreateCompanionBuilder =
@@ -2352,6 +2395,77 @@ typedef $$MusicSongsTableUpdateCompanionBuilder =
       Value<bool> isFavorite,
       Value<int> rowid,
     });
+
+final class $$MusicSongsTableReferences
+    extends BaseReferences<_$AppDatabase, $MusicSongsTable, MusicSong> {
+  $$MusicSongsTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static MultiTypedResultKey<$PlaylistEntriesTable, List<PlaylistEntry>>
+  _playlistEntriesRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.playlistEntries,
+    aliasName: 'music_songs__id__playlist_entries__song_id',
+  );
+
+  $$PlaylistEntriesTableProcessedTableManager get playlistEntriesRefs {
+    final manager = $$PlaylistEntriesTableTableManager(
+      $_db,
+      $_db.playlistEntries,
+    ).filter((f) => f.songId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _playlistEntriesRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<
+    $RecentlyPlayedHistoryTable,
+    List<RecentlyPlayedHistoryData>
+  >
+  _recentlyPlayedHistoryRefsTable(_$AppDatabase db) =>
+      MultiTypedResultKey.fromTable(
+        db.recentlyPlayedHistory,
+        aliasName: 'music_songs__id__recently_played_history__song_id',
+      );
+
+  $$RecentlyPlayedHistoryTableProcessedTableManager
+  get recentlyPlayedHistoryRefs {
+    final manager = $$RecentlyPlayedHistoryTableTableManager(
+      $_db,
+      $_db.recentlyPlayedHistory,
+    ).filter((f) => f.songId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _recentlyPlayedHistoryRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$PlaybackPositionsTable, List<PlaybackPosition>>
+  _playbackPositionsRefsTable(_$AppDatabase db) =>
+      MultiTypedResultKey.fromTable(
+        db.playbackPositions,
+        aliasName: 'music_songs__id__playback_positions__song_id',
+      );
+
+  $$PlaybackPositionsTableProcessedTableManager get playbackPositionsRefs {
+    final manager = $$PlaybackPositionsTableTableManager(
+      $_db,
+      $_db.playbackPositions,
+    ).filter((f) => f.songId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _playbackPositionsRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+}
 
 class $$MusicSongsTableFilterComposer
     extends Composer<_$AppDatabase, $MusicSongsTable> {
@@ -2466,6 +2580,82 @@ class $$MusicSongsTableFilterComposer
     column: $table.isFavorite,
     builder: (column) => ColumnFilters(column),
   );
+
+  Expression<bool> playlistEntriesRefs(
+    Expression<bool> Function($$PlaylistEntriesTableFilterComposer f) f,
+  ) {
+    final $$PlaylistEntriesTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.playlistEntries,
+      getReferencedColumn: (t) => t.songId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistEntriesTableFilterComposer(
+            $db: $db,
+            $table: $db.playlistEntries,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> recentlyPlayedHistoryRefs(
+    Expression<bool> Function($$RecentlyPlayedHistoryTableFilterComposer f) f,
+  ) {
+    final $$RecentlyPlayedHistoryTableFilterComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.id,
+          referencedTable: $db.recentlyPlayedHistory,
+          getReferencedColumn: (t) => t.songId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => $$RecentlyPlayedHistoryTableFilterComposer(
+                $db: $db,
+                $table: $db.recentlyPlayedHistory,
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
+
+  Expression<bool> playbackPositionsRefs(
+    Expression<bool> Function($$PlaybackPositionsTableFilterComposer f) f,
+  ) {
+    final $$PlaybackPositionsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.playbackPositions,
+      getReferencedColumn: (t) => t.songId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaybackPositionsTableFilterComposer(
+            $db: $db,
+            $table: $db.playbackPositions,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$MusicSongsTableOrderingComposer
@@ -2668,6 +2858,83 @@ class $$MusicSongsTableAnnotationComposer
     column: $table.isFavorite,
     builder: (column) => column,
   );
+
+  Expression<T> playlistEntriesRefs<T extends Object>(
+    Expression<T> Function($$PlaylistEntriesTableAnnotationComposer a) f,
+  ) {
+    final $$PlaylistEntriesTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.playlistEntries,
+      getReferencedColumn: (t) => t.songId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistEntriesTableAnnotationComposer(
+            $db: $db,
+            $table: $db.playlistEntries,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<T> recentlyPlayedHistoryRefs<T extends Object>(
+    Expression<T> Function($$RecentlyPlayedHistoryTableAnnotationComposer a) f,
+  ) {
+    final $$RecentlyPlayedHistoryTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.id,
+          referencedTable: $db.recentlyPlayedHistory,
+          getReferencedColumn: (t) => t.songId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => $$RecentlyPlayedHistoryTableAnnotationComposer(
+                $db: $db,
+                $table: $db.recentlyPlayedHistory,
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
+
+  Expression<T> playbackPositionsRefs<T extends Object>(
+    Expression<T> Function($$PlaybackPositionsTableAnnotationComposer a) f,
+  ) {
+    final $$PlaybackPositionsTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.id,
+          referencedTable: $db.playbackPositions,
+          getReferencedColumn: (t) => t.songId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => $$PlaybackPositionsTableAnnotationComposer(
+                $db: $db,
+                $table: $db.playbackPositions,
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
 }
 
 class $$MusicSongsTableTableManager
@@ -2681,12 +2948,13 @@ class $$MusicSongsTableTableManager
           $$MusicSongsTableAnnotationComposer,
           $$MusicSongsTableCreateCompanionBuilder,
           $$MusicSongsTableUpdateCompanionBuilder,
-          (
-            MusicSong,
-            BaseReferences<_$AppDatabase, $MusicSongsTable, MusicSong>,
-          ),
+          (MusicSong, $$MusicSongsTableReferences),
           MusicSong,
-          PrefetchHooks Function()
+          PrefetchHooks Function({
+            bool playlistEntriesRefs,
+            bool recentlyPlayedHistoryRefs,
+            bool playbackPositionsRefs,
+          })
         > {
   $$MusicSongsTableTableManager(_$AppDatabase db, $MusicSongsTable table)
     : super(
@@ -2799,15 +3067,93 @@ class $$MusicSongsTableTableManager
               .map(
                 (e) => (
                   e.readTable<$MusicSongsTable, MusicSong>(table),
-                  BaseReferences<_$AppDatabase, $MusicSongsTable, MusicSong>(
-                    db,
-                    table,
-                    e,
-                  ),
+                  $$MusicSongsTableReferences(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback:
+              ({
+                playlistEntriesRefs = false,
+                recentlyPlayedHistoryRefs = false,
+                playbackPositionsRefs = false,
+              }) {
+                return PrefetchHooks(
+                  db: db,
+                  explicitlyWatchedTables: [
+                    if (playlistEntriesRefs) db.playlistEntries,
+                    if (recentlyPlayedHistoryRefs) db.recentlyPlayedHistory,
+                    if (playbackPositionsRefs) db.playbackPositions,
+                  ],
+                  addJoins: null,
+                  getPrefetchedDataCallback: (items) async {
+                    return [
+                      if (playlistEntriesRefs)
+                        await $_getPrefetchedData<
+                          MusicSong,
+                          $MusicSongsTable,
+                          PlaylistEntry
+                        >(
+                          currentTable: table,
+                          referencedTable: $$MusicSongsTableReferences
+                              ._playlistEntriesRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$MusicSongsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).playlistEntriesRefs,
+                          referencedItemsForCurrentItem:
+                              (item, referencedItems) => referencedItems.where(
+                                (e) => e.songId == item.id,
+                              ),
+                          typedResults: items,
+                        ),
+                      if (recentlyPlayedHistoryRefs)
+                        await $_getPrefetchedData<
+                          MusicSong,
+                          $MusicSongsTable,
+                          RecentlyPlayedHistoryData
+                        >(
+                          currentTable: table,
+                          referencedTable: $$MusicSongsTableReferences
+                              ._recentlyPlayedHistoryRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$MusicSongsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).recentlyPlayedHistoryRefs,
+                          referencedItemsForCurrentItem:
+                              (item, referencedItems) => referencedItems.where(
+                                (e) => e.songId == item.id,
+                              ),
+                          typedResults: items,
+                        ),
+                      if (playbackPositionsRefs)
+                        await $_getPrefetchedData<
+                          MusicSong,
+                          $MusicSongsTable,
+                          PlaybackPosition
+                        >(
+                          currentTable: table,
+                          referencedTable: $$MusicSongsTableReferences
+                              ._playbackPositionsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$MusicSongsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).playbackPositionsRefs,
+                          referencedItemsForCurrentItem:
+                              (item, referencedItems) => referencedItems.where(
+                                (e) => e.songId == item.id,
+                              ),
+                          typedResults: items,
+                        ),
+                    ];
+                  },
+                );
+              },
         ),
       );
 }
@@ -2822,9 +3168,13 @@ typedef $$MusicSongsTableProcessedTableManager =
       $$MusicSongsTableAnnotationComposer,
       $$MusicSongsTableCreateCompanionBuilder,
       $$MusicSongsTableUpdateCompanionBuilder,
-      (MusicSong, BaseReferences<_$AppDatabase, $MusicSongsTable, MusicSong>),
+      (MusicSong, $$MusicSongsTableReferences),
       MusicSong,
-      PrefetchHooks Function()
+      PrefetchHooks Function({
+        bool playlistEntriesRefs,
+        bool recentlyPlayedHistoryRefs,
+        bool playbackPositionsRefs,
+      })
     >;
 typedef $$PlaylistsTableCreateCompanionBuilder =
     PlaylistsCompanion Function({
@@ -2844,6 +3194,31 @@ typedef $$PlaylistsTableUpdateCompanionBuilder =
       Value<DateTime> createdAt,
       Value<int> rowid,
     });
+
+final class $$PlaylistsTableReferences
+    extends BaseReferences<_$AppDatabase, $PlaylistsTable, Playlist> {
+  $$PlaylistsTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static MultiTypedResultKey<$PlaylistEntriesTable, List<PlaylistEntry>>
+  _playlistEntriesRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.playlistEntries,
+    aliasName: 'playlists__id__playlist_entries__playlist_id',
+  );
+
+  $$PlaylistEntriesTableProcessedTableManager get playlistEntriesRefs {
+    final manager = $$PlaylistEntriesTableTableManager(
+      $_db,
+      $_db.playlistEntries,
+    ).filter((f) => f.playlistId.id.sqlEquals($_itemColumn<String>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(
+      _playlistEntriesRefsTable($_db),
+    );
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+}
 
 class $$PlaylistsTableFilterComposer
     extends Composer<_$AppDatabase, $PlaylistsTable> {
@@ -2878,6 +3253,31 @@ class $$PlaylistsTableFilterComposer
     column: $table.createdAt,
     builder: (column) => ColumnFilters(column),
   );
+
+  Expression<bool> playlistEntriesRefs(
+    Expression<bool> Function($$PlaylistEntriesTableFilterComposer f) f,
+  ) {
+    final $$PlaylistEntriesTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.playlistEntries,
+      getReferencedColumn: (t) => t.playlistId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistEntriesTableFilterComposer(
+            $db: $db,
+            $table: $db.playlistEntries,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$PlaylistsTableOrderingComposer
@@ -2940,6 +3340,31 @@ class $$PlaylistsTableAnnotationComposer
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  Expression<T> playlistEntriesRefs<T extends Object>(
+    Expression<T> Function($$PlaylistEntriesTableAnnotationComposer a) f,
+  ) {
+    final $$PlaylistEntriesTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.playlistEntries,
+      getReferencedColumn: (t) => t.playlistId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistEntriesTableAnnotationComposer(
+            $db: $db,
+            $table: $db.playlistEntries,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$PlaylistsTableTableManager
@@ -2953,9 +3378,9 @@ class $$PlaylistsTableTableManager
           $$PlaylistsTableAnnotationComposer,
           $$PlaylistsTableCreateCompanionBuilder,
           $$PlaylistsTableUpdateCompanionBuilder,
-          (Playlist, BaseReferences<_$AppDatabase, $PlaylistsTable, Playlist>),
+          (Playlist, $$PlaylistsTableReferences),
           Playlist,
-          PrefetchHooks Function()
+          PrefetchHooks Function({bool playlistEntriesRefs})
         > {
   $$PlaylistsTableTableManager(_$AppDatabase db, $PlaylistsTable table)
     : super(
@@ -3004,15 +3429,42 @@ class $$PlaylistsTableTableManager
               .map(
                 (e) => (
                   e.readTable<$PlaylistsTable, Playlist>(table),
-                  BaseReferences<_$AppDatabase, $PlaylistsTable, Playlist>(
-                    db,
-                    table,
-                    e,
-                  ),
+                  $$PlaylistsTableReferences(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback: ({playlistEntriesRefs = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [
+                if (playlistEntriesRefs) db.playlistEntries,
+              ],
+              addJoins: null,
+              getPrefetchedDataCallback: (items) async {
+                return [
+                  if (playlistEntriesRefs)
+                    await $_getPrefetchedData<
+                      Playlist,
+                      $PlaylistsTable,
+                      PlaylistEntry
+                    >(
+                      currentTable: table,
+                      referencedTable: $$PlaylistsTableReferences
+                          ._playlistEntriesRefsTable(db),
+                      managerFromTypedResult: (p0) =>
+                          $$PlaylistsTableReferences(
+                            db,
+                            table,
+                            p0,
+                          ).playlistEntriesRefs,
+                      referencedItemsForCurrentItem: (item, referencedItems) =>
+                          referencedItems.where((e) => e.playlistId == item.id),
+                      typedResults: items,
+                    ),
+                ];
+              },
+            );
+          },
         ),
       );
 }
@@ -3027,9 +3479,9 @@ typedef $$PlaylistsTableProcessedTableManager =
       $$PlaylistsTableAnnotationComposer,
       $$PlaylistsTableCreateCompanionBuilder,
       $$PlaylistsTableUpdateCompanionBuilder,
-      (Playlist, BaseReferences<_$AppDatabase, $PlaylistsTable, Playlist>),
+      (Playlist, $$PlaylistsTableReferences),
       Playlist,
-      PrefetchHooks Function()
+      PrefetchHooks Function({bool playlistEntriesRefs})
     >;
 typedef $$PlaylistEntriesTableCreateCompanionBuilder =
     PlaylistEntriesCompanion Function({
@@ -3046,6 +3498,50 @@ typedef $$PlaylistEntriesTableUpdateCompanionBuilder =
       Value<int> rowid,
     });
 
+final class $$PlaylistEntriesTableReferences
+    extends
+        BaseReferences<_$AppDatabase, $PlaylistEntriesTable, PlaylistEntry> {
+  $$PlaylistEntriesTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static $PlaylistsTable _playlistIdTable(_$AppDatabase db) =>
+      db.playlists.createAlias('playlist_entries__playlist_id__playlists__id');
+
+  $$PlaylistsTableProcessedTableManager get playlistId {
+    final $_column = $_itemColumn<String>('playlist_id')!;
+
+    final manager = $$PlaylistsTableTableManager(
+      $_db,
+      $_db.playlists,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_playlistIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+
+  static $MusicSongsTable _songIdTable(_$AppDatabase db) =>
+      db.musicSongs.createAlias('playlist_entries__song_id__music_songs__id');
+
+  $$MusicSongsTableProcessedTableManager get songId {
+    final $_column = $_itemColumn<String>('song_id')!;
+
+    final manager = $$MusicSongsTableTableManager(
+      $_db,
+      $_db.musicSongs,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_songIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
 class $$PlaylistEntriesTableFilterComposer
     extends Composer<_$AppDatabase, $PlaylistEntriesTable> {
   $$PlaylistEntriesTableFilterComposer({
@@ -3055,20 +3551,56 @@ class $$PlaylistEntriesTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  ColumnFilters<String> get playlistId => $composableBuilder(
-    column: $table.playlistId,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnFilters(column),
-  );
-
   ColumnFilters<int> get position => $composableBuilder(
     column: $table.position,
     builder: (column) => ColumnFilters(column),
   );
+
+  $$PlaylistsTableFilterComposer get playlistId {
+    final $$PlaylistsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.playlistId,
+      referencedTable: $db.playlists,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistsTableFilterComposer(
+            $db: $db,
+            $table: $db.playlists,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MusicSongsTableFilterComposer get songId {
+    final $$MusicSongsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableFilterComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaylistEntriesTableOrderingComposer
@@ -3080,20 +3612,56 @@ class $$PlaylistEntriesTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  ColumnOrderings<String> get playlistId => $composableBuilder(
-    column: $table.playlistId,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnOrderings(column),
-  );
-
   ColumnOrderings<int> get position => $composableBuilder(
     column: $table.position,
     builder: (column) => ColumnOrderings(column),
   );
+
+  $$PlaylistsTableOrderingComposer get playlistId {
+    final $$PlaylistsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.playlistId,
+      referencedTable: $db.playlists,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistsTableOrderingComposer(
+            $db: $db,
+            $table: $db.playlists,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MusicSongsTableOrderingComposer get songId {
+    final $$MusicSongsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableOrderingComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaylistEntriesTableAnnotationComposer
@@ -3105,16 +3673,54 @@ class $$PlaylistEntriesTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  GeneratedColumn<String> get playlistId => $composableBuilder(
-    column: $table.playlistId,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get songId =>
-      $composableBuilder(column: $table.songId, builder: (column) => column);
-
   GeneratedColumn<int> get position =>
       $composableBuilder(column: $table.position, builder: (column) => column);
+
+  $$PlaylistsTableAnnotationComposer get playlistId {
+    final $$PlaylistsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.playlistId,
+      referencedTable: $db.playlists,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$PlaylistsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.playlists,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MusicSongsTableAnnotationComposer get songId {
+    final $$MusicSongsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaylistEntriesTableTableManager
@@ -3128,12 +3734,9 @@ class $$PlaylistEntriesTableTableManager
           $$PlaylistEntriesTableAnnotationComposer,
           $$PlaylistEntriesTableCreateCompanionBuilder,
           $$PlaylistEntriesTableUpdateCompanionBuilder,
-          (
-            PlaylistEntry,
-            BaseReferences<_$AppDatabase, $PlaylistEntriesTable, PlaylistEntry>,
-          ),
+          (PlaylistEntry, $$PlaylistEntriesTableReferences),
           PlaylistEntry,
-          PrefetchHooks Function()
+          PrefetchHooks Function({bool playlistId, bool songId})
         > {
   $$PlaylistEntriesTableTableManager(
     _$AppDatabase db,
@@ -3176,15 +3779,68 @@ class $$PlaylistEntriesTableTableManager
               .map(
                 (e) => (
                   e.readTable<$PlaylistEntriesTable, PlaylistEntry>(table),
-                  BaseReferences<
-                    _$AppDatabase,
-                    $PlaylistEntriesTable,
-                    PlaylistEntry
-                  >(db, table, e),
+                  $$PlaylistEntriesTableReferences(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback: ({playlistId = false, songId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (playlistId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.playlistId,
+                                referencedTable:
+                                    $$PlaylistEntriesTableReferences
+                                        ._playlistIdTable(db),
+                                referencedColumn:
+                                    $$PlaylistEntriesTableReferences
+                                        ._playlistIdTable(db)
+                                        .id,
+                              )
+                              as T;
+                    }
+                    if (songId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.songId,
+                                referencedTable:
+                                    $$PlaylistEntriesTableReferences
+                                        ._songIdTable(db),
+                                referencedColumn:
+                                    $$PlaylistEntriesTableReferences
+                                        ._songIdTable(db)
+                                        .id,
+                              )
+                              as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
         ),
       );
 }
@@ -3199,12 +3855,9 @@ typedef $$PlaylistEntriesTableProcessedTableManager =
       $$PlaylistEntriesTableAnnotationComposer,
       $$PlaylistEntriesTableCreateCompanionBuilder,
       $$PlaylistEntriesTableUpdateCompanionBuilder,
-      (
-        PlaylistEntry,
-        BaseReferences<_$AppDatabase, $PlaylistEntriesTable, PlaylistEntry>,
-      ),
+      (PlaylistEntry, $$PlaylistEntriesTableReferences),
       PlaylistEntry,
-      PrefetchHooks Function()
+      PrefetchHooks Function({bool playlistId, bool songId})
     >;
 typedef $$RecentlyPlayedHistoryTableCreateCompanionBuilder =
     RecentlyPlayedHistoryCompanion Function({
@@ -3218,6 +3871,37 @@ typedef $$RecentlyPlayedHistoryTableUpdateCompanionBuilder =
       Value<String> songId,
       Value<DateTime> playedAt,
     });
+
+final class $$RecentlyPlayedHistoryTableReferences
+    extends
+        BaseReferences<
+          _$AppDatabase,
+          $RecentlyPlayedHistoryTable,
+          RecentlyPlayedHistoryData
+        > {
+  $$RecentlyPlayedHistoryTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static $MusicSongsTable _songIdTable(_$AppDatabase db) => db.musicSongs
+      .createAlias('recently_played_history__song_id__music_songs__id');
+
+  $$MusicSongsTableProcessedTableManager get songId {
+    final $_column = $_itemColumn<String>('song_id')!;
+
+    final manager = $$MusicSongsTableTableManager(
+      $_db,
+      $_db.musicSongs,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_songIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
 
 class $$RecentlyPlayedHistoryTableFilterComposer
     extends Composer<_$AppDatabase, $RecentlyPlayedHistoryTable> {
@@ -3233,15 +3917,33 @@ class $$RecentlyPlayedHistoryTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnFilters(column),
-  );
-
   ColumnFilters<DateTime> get playedAt => $composableBuilder(
     column: $table.playedAt,
     builder: (column) => ColumnFilters(column),
   );
+
+  $$MusicSongsTableFilterComposer get songId {
+    final $$MusicSongsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableFilterComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$RecentlyPlayedHistoryTableOrderingComposer
@@ -3258,15 +3960,33 @@ class $$RecentlyPlayedHistoryTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnOrderings(column),
-  );
-
   ColumnOrderings<DateTime> get playedAt => $composableBuilder(
     column: $table.playedAt,
     builder: (column) => ColumnOrderings(column),
   );
+
+  $$MusicSongsTableOrderingComposer get songId {
+    final $$MusicSongsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableOrderingComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$RecentlyPlayedHistoryTableAnnotationComposer
@@ -3281,11 +4001,31 @@ class $$RecentlyPlayedHistoryTableAnnotationComposer
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
-  GeneratedColumn<String> get songId =>
-      $composableBuilder(column: $table.songId, builder: (column) => column);
-
   GeneratedColumn<DateTime> get playedAt =>
       $composableBuilder(column: $table.playedAt, builder: (column) => column);
+
+  $$MusicSongsTableAnnotationComposer get songId {
+    final $$MusicSongsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$RecentlyPlayedHistoryTableTableManager
@@ -3299,16 +4039,9 @@ class $$RecentlyPlayedHistoryTableTableManager
           $$RecentlyPlayedHistoryTableAnnotationComposer,
           $$RecentlyPlayedHistoryTableCreateCompanionBuilder,
           $$RecentlyPlayedHistoryTableUpdateCompanionBuilder,
-          (
-            RecentlyPlayedHistoryData,
-            BaseReferences<
-              _$AppDatabase,
-              $RecentlyPlayedHistoryTable,
-              RecentlyPlayedHistoryData
-            >,
-          ),
+          (RecentlyPlayedHistoryData, $$RecentlyPlayedHistoryTableReferences),
           RecentlyPlayedHistoryData,
-          PrefetchHooks Function()
+          PrefetchHooks Function({bool songId})
         > {
   $$RecentlyPlayedHistoryTableTableManager(
     _$AppDatabase db,
@@ -3359,15 +4092,53 @@ class $$RecentlyPlayedHistoryTableTableManager
                     $RecentlyPlayedHistoryTable,
                     RecentlyPlayedHistoryData
                   >(table),
-                  BaseReferences<
-                    _$AppDatabase,
-                    $RecentlyPlayedHistoryTable,
-                    RecentlyPlayedHistoryData
-                  >(db, table, e),
+                  $$RecentlyPlayedHistoryTableReferences(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback: ({songId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (songId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.songId,
+                                referencedTable:
+                                    $$RecentlyPlayedHistoryTableReferences
+                                        ._songIdTable(db),
+                                referencedColumn:
+                                    $$RecentlyPlayedHistoryTableReferences
+                                        ._songIdTable(db)
+                                        .id,
+                              )
+                              as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
         ),
       );
 }
@@ -3382,16 +4153,9 @@ typedef $$RecentlyPlayedHistoryTableProcessedTableManager =
       $$RecentlyPlayedHistoryTableAnnotationComposer,
       $$RecentlyPlayedHistoryTableCreateCompanionBuilder,
       $$RecentlyPlayedHistoryTableUpdateCompanionBuilder,
-      (
-        RecentlyPlayedHistoryData,
-        BaseReferences<
-          _$AppDatabase,
-          $RecentlyPlayedHistoryTable,
-          RecentlyPlayedHistoryData
-        >,
-      ),
+      (RecentlyPlayedHistoryData, $$RecentlyPlayedHistoryTableReferences),
       RecentlyPlayedHistoryData,
-      PrefetchHooks Function()
+      PrefetchHooks Function({bool songId})
     >;
 typedef $$PlaybackPositionsTableCreateCompanionBuilder =
     PlaybackPositionsCompanion Function({
@@ -3408,6 +4172,37 @@ typedef $$PlaybackPositionsTableUpdateCompanionBuilder =
       Value<int> rowid,
     });
 
+final class $$PlaybackPositionsTableReferences
+    extends
+        BaseReferences<
+          _$AppDatabase,
+          $PlaybackPositionsTable,
+          PlaybackPosition
+        > {
+  $$PlaybackPositionsTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static $MusicSongsTable _songIdTable(_$AppDatabase db) =>
+      db.musicSongs.createAlias('playback_positions__song_id__music_songs__id');
+
+  $$MusicSongsTableProcessedTableManager get songId {
+    final $_column = $_itemColumn<String>('song_id')!;
+
+    final manager = $$MusicSongsTableTableManager(
+      $_db,
+      $_db.musicSongs,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_songIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
 class $$PlaybackPositionsTableFilterComposer
     extends Composer<_$AppDatabase, $PlaybackPositionsTable> {
   $$PlaybackPositionsTableFilterComposer({
@@ -3417,11 +4212,6 @@ class $$PlaybackPositionsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  ColumnFilters<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnFilters(column),
-  );
-
   ColumnFilters<int> get positionMs => $composableBuilder(
     column: $table.positionMs,
     builder: (column) => ColumnFilters(column),
@@ -3431,6 +4221,29 @@ class $$PlaybackPositionsTableFilterComposer
     column: $table.lastUpdated,
     builder: (column) => ColumnFilters(column),
   );
+
+  $$MusicSongsTableFilterComposer get songId {
+    final $$MusicSongsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableFilterComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaybackPositionsTableOrderingComposer
@@ -3442,11 +4255,6 @@ class $$PlaybackPositionsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  ColumnOrderings<String> get songId => $composableBuilder(
-    column: $table.songId,
-    builder: (column) => ColumnOrderings(column),
-  );
-
   ColumnOrderings<int> get positionMs => $composableBuilder(
     column: $table.positionMs,
     builder: (column) => ColumnOrderings(column),
@@ -3456,6 +4264,29 @@ class $$PlaybackPositionsTableOrderingComposer
     column: $table.lastUpdated,
     builder: (column) => ColumnOrderings(column),
   );
+
+  $$MusicSongsTableOrderingComposer get songId {
+    final $$MusicSongsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableOrderingComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaybackPositionsTableAnnotationComposer
@@ -3467,9 +4298,6 @@ class $$PlaybackPositionsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
-  GeneratedColumn<String> get songId =>
-      $composableBuilder(column: $table.songId, builder: (column) => column);
-
   GeneratedColumn<int> get positionMs => $composableBuilder(
     column: $table.positionMs,
     builder: (column) => column,
@@ -3479,6 +4307,29 @@ class $$PlaybackPositionsTableAnnotationComposer
     column: $table.lastUpdated,
     builder: (column) => column,
   );
+
+  $$MusicSongsTableAnnotationComposer get songId {
+    final $$MusicSongsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.songId,
+      referencedTable: $db.musicSongs,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MusicSongsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.musicSongs,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$PlaybackPositionsTableTableManager
@@ -3492,16 +4343,9 @@ class $$PlaybackPositionsTableTableManager
           $$PlaybackPositionsTableAnnotationComposer,
           $$PlaybackPositionsTableCreateCompanionBuilder,
           $$PlaybackPositionsTableUpdateCompanionBuilder,
-          (
-            PlaybackPosition,
-            BaseReferences<
-              _$AppDatabase,
-              $PlaybackPositionsTable,
-              PlaybackPosition
-            >,
-          ),
+          (PlaybackPosition, $$PlaybackPositionsTableReferences),
           PlaybackPosition,
-          PrefetchHooks Function()
+          PrefetchHooks Function({bool songId})
         > {
   $$PlaybackPositionsTableTableManager(
     _$AppDatabase db,
@@ -3547,15 +4391,53 @@ class $$PlaybackPositionsTableTableManager
               .map(
                 (e) => (
                   e.readTable<$PlaybackPositionsTable, PlaybackPosition>(table),
-                  BaseReferences<
-                    _$AppDatabase,
-                    $PlaybackPositionsTable,
-                    PlaybackPosition
-                  >(db, table, e),
+                  $$PlaybackPositionsTableReferences(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback: ({songId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (songId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.songId,
+                                referencedTable:
+                                    $$PlaybackPositionsTableReferences
+                                        ._songIdTable(db),
+                                referencedColumn:
+                                    $$PlaybackPositionsTableReferences
+                                        ._songIdTable(db)
+                                        .id,
+                              )
+                              as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
         ),
       );
 }
@@ -3570,16 +4452,9 @@ typedef $$PlaybackPositionsTableProcessedTableManager =
       $$PlaybackPositionsTableAnnotationComposer,
       $$PlaybackPositionsTableCreateCompanionBuilder,
       $$PlaybackPositionsTableUpdateCompanionBuilder,
-      (
-        PlaybackPosition,
-        BaseReferences<
-          _$AppDatabase,
-          $PlaybackPositionsTable,
-          PlaybackPosition
-        >,
-      ),
+      (PlaybackPosition, $$PlaybackPositionsTableReferences),
       PlaybackPosition,
-      PrefetchHooks Function()
+      PrefetchHooks Function({bool songId})
     >;
 
 class $AppDatabaseManager {

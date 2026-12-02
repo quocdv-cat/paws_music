@@ -7,15 +7,25 @@ class PlaybackPositionRepository {
 
   PlaybackPositionRepository(this._db);
 
-  /// Save playback position for a song
+  /// Save playback position for a song (skips if songId is not in music_songs)
   Future<void> savePosition(String songId, int positionMs) async {
-    await _db.into(_db.playbackPositions).insertOnConflictUpdate(
-      PlaybackPositionsCompanion(
-        songId: Value(songId),
-        positionMs: Value(positionMs),
-        lastUpdated: Value(DateTime.now()),
-      ),
-    );
+    await _db.transaction(() async {
+      final exists = await (_db.selectOnly(_db.musicSongs)
+            ..addColumns([_db.musicSongs.id])
+            ..where(_db.musicSongs.id.equals(songId)))
+          .getSingleOrNull();
+      if (exists == null) {
+        return;
+      }
+
+      await _db.into(_db.playbackPositions).insertOnConflictUpdate(
+            PlaybackPositionsCompanion(
+              songId: Value(songId),
+              positionMs: Value(positionMs),
+              lastUpdated: Value(DateTime.now()),
+            ),
+          );
+    });
   }
 
   /// Get playback position for a song
@@ -46,36 +56,35 @@ class PlaybackPositionRepository {
 
   /// Get recently played songs with positions (for "Continue Listening")
   Future<List<SongWithPosition>> getRecentlyPlayedWithPositions({int limit = 10}) async {
-    final rows = await (_db.select(_db.playbackPositions)
-          ..where((p) => p.positionMs.isBiggerThanValue(0))
-          ..orderBy([(t) => OrderingTerm(expression: t.lastUpdated, mode: OrderingMode.desc)])
-          ..limit(limit))
-        .get();
+    if (limit <= 0) return const [];
+    final query = _db.select(_db.playbackPositions).join([
+      innerJoin(
+        _db.musicSongs,
+        _db.musicSongs.id.equalsExp(_db.playbackPositions.songId),
+      ),
+    ])
+      ..where(_db.playbackPositions.positionMs.isBiggerThanValue(0))
+      ..orderBy([
+        OrderingTerm(
+          expression: _db.playbackPositions.lastUpdated,
+          mode: OrderingMode.desc,
+        ),
+      ])
+      ..limit(limit);
 
-    if (rows.isEmpty) return const [];
-    final songIds = rows.map((r) => r.songId).toSet().toList();
-    final songRows = await (_db.select(_db.musicSongs)
-          ..where((s) => s.id.isIn(songIds)))
-        .get();
-    final songsById = {for (final s in songRows) s.id: s};
-
-    final result = <SongWithPosition>[];
-    for (final row in rows) {
-      final song = songsById[row.songId];
-      if (song != null && row.positionMs > 0) {
-        result.add(
-          SongWithPosition(
-            songId: song.id,
-            title: song.title,
-            artist: song.artist,
-            duration: song.duration,
-            position: row.positionMs,
-            artworkPath: song.artworkPath,
-          ),
-        );
-      }
-    }
-    return result;
+    final rows = await query.get();
+    return rows.map((row) {
+      final pos = row.readTable(_db.playbackPositions);
+      final song = row.readTable(_db.musicSongs);
+      return SongWithPosition(
+        songId: song.id,
+        title: song.title,
+        artist: song.artist,
+        duration: song.duration,
+        position: pos.positionMs,
+        artworkPath: song.artworkPath,
+      );
+    }).toList();
   }
 }
 

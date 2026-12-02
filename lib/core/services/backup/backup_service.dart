@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:file_picker/file_picker.dart';
@@ -25,10 +26,51 @@ class BackupService {
 
   final AppDatabase _database;
 
+  static const int currentBackupVersion = 2;
+  static const int _maxBackupHistoryEntries = 500;
+  static const int _maxRetainedBackupFiles = 5;
+
+  static const List<String> _boolSettingKeys = [
+    'settings_pure_black',
+    'settings_glass_effect',
+    'settings_enable_lyrics_animation',
+    'settings_reduce_motion',
+    'settings_resume_playback',
+    'settings_auto_play',
+    'settings_remember_queue',
+    'settings_default_shuffle',
+    'settings_enable_notification',
+  ];
+
+  static const List<String> _doubleSettingKeys = [
+    'settings_glass_blur',
+    'settings_glass_opacity',
+    'settings_glow_intensity',
+    'settings_lyrics_animation_speed',
+    'settings_background_blur_intensity',
+  ];
+
+  static const List<String> _stringSettingKeys = [
+    'settings_theme_mode',
+    'settings_language',
+    'settings_default_repeat',
+  ];
+
+  static const List<String> _intSettingKeys = [
+    'lyrics_delay_ms',
+  ];
+
   Future<Map<String, dynamic>> buildBackupPayload() async {
     final songs = await _database.select(_database.musicSongs).get();
     final playlists = await _database.select(_database.playlists).get();
     final entries = await _database.select(_database.playlistEntries).get();
+    final positions = await _database.select(_database.playbackPositions).get();
+    final historyRows = await (_database.select(_database.recentlyPlayedHistory)
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.playedAt, mode: OrderingMode.desc),
+          ])
+          ..limit(_maxBackupHistoryEntries))
+        .get();
 
     final favoritePaths = songs
         .where((s) => s.isFavorite)
@@ -36,6 +78,20 @@ class BackupService {
         .toList();
 
     final songPathById = {for (final s in songs) s.id: s.filePath};
+
+    final songStats = songs
+        .where(
+          (s) => s.isFavorite || s.playCount > 0 || s.lastPlayed != null,
+        )
+        .map((s) => {
+              'filePath': s.filePath,
+              'playCount': s.playCount,
+              'isFavorite': s.isFavorite,
+              if (s.lastPlayed != null)
+                'lastPlayed': s.lastPlayed!.toIso8601String(),
+              'dateAdded': s.dateAdded.toIso8601String(),
+            })
+        .toList();
 
     final playlistMaps = playlists.map((pl) {
       final plEntries = entries
@@ -46,6 +102,8 @@ class BackupService {
         'id': pl.id,
         'name': pl.name,
         'description': pl.description,
+        if (pl.cover != null) 'cover': pl.cover,
+        'createdAt': pl.createdAt.toIso8601String(),
         'songPaths': plEntries
             .map((e) => songPathById[e.songId])
             .whereType<String>()
@@ -53,15 +111,60 @@ class BackupService {
       };
     }).toList();
 
+    final positionMaps = positions
+        .where((pos) => pos.positionMs > 0 && songPathById.containsKey(pos.songId))
+        .map((pos) => {
+              'filePath': songPathById[pos.songId]!,
+              'positionMs': pos.positionMs,
+              'lastUpdated': pos.lastUpdated.toIso8601String(),
+            })
+        .toList();
+
+    final historyMaps = historyRows
+        .where((h) => songPathById.containsKey(h.songId))
+        .map((h) => {
+              'filePath': songPathById[h.songId]!,
+              'playedAt': h.playedAt.toIso8601String(),
+            })
+        .toList();
+
     final prefs = await SharedPreferences.getInstance();
     final eqJson = prefs.getString('paws_equalizer_settings');
+    dynamic decodedEq;
+    if (eqJson != null) {
+      try {
+        decodedEq = jsonDecode(eqJson);
+      } catch (_) {}
+    }
+
+    final settingsMap = <String, dynamic>{};
+    for (final key in _boolSettingKeys) {
+      final v = prefs.getBool(key);
+      if (v != null) settingsMap[key] = v;
+    }
+    for (final key in _doubleSettingKeys) {
+      final v = prefs.getDouble(key);
+      if (v != null && v.isFinite) settingsMap[key] = v;
+    }
+    for (final key in _stringSettingKeys) {
+      final v = prefs.getString(key);
+      if (v != null) settingsMap[key] = v;
+    }
+    for (final key in _intSettingKeys) {
+      final v = prefs.getInt(key);
+      if (v != null) settingsMap[key] = v;
+    }
 
     return {
-      'version': 1,
+      'version': currentBackupVersion,
       'exportedAt': DateTime.now().toIso8601String(),
       'favorites': favoritePaths,
       'playlists': playlistMaps,
-      if (eqJson != null) 'equalizer': jsonDecode(eqJson),
+      'songStats': songStats,
+      'playbackPositions': positionMaps,
+      'history': historyMaps,
+      'equalizer': ?decodedEq,
+      if (settingsMap.isNotEmpty) 'settings': settingsMap,
     };
   }
 
@@ -75,6 +178,8 @@ class BackupService {
       flush: true,
     );
 
+    await _cleanupOldBackupFiles(dir, keepFile: file.path);
+
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
@@ -82,6 +187,31 @@ class BackupService {
       ),
     );
     return file;
+  }
+
+  Future<void> _cleanupOldBackupFiles(
+    Directory dir, {
+    required String keepFile,
+  }) async {
+    try {
+      final backupFiles = <({File file, DateTime modified})>[];
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File &&
+            p.basename(entity.path).startsWith('paws_music_backup_') &&
+            entity.path.endsWith('.json') &&
+            entity.path != keepFile) {
+          final stat = await entity.stat();
+          backupFiles.add((file: entity, modified: stat.modified));
+        }
+      }
+      if (backupFiles.length <= _maxRetainedBackupFiles - 1) return;
+      backupFiles.sort((a, b) => b.modified.compareTo(a.modified));
+      for (final old in backupFiles.skip(_maxRetainedBackupFiles - 1)) {
+        try {
+          await old.file.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   Future<BackupRestoreResult?> importBackupFromPicker() async {
@@ -110,14 +240,16 @@ class BackupService {
 
     var favoritesRestored = 0;
     var playlistsRestored = 0;
+    final restoredFavoriteIds = <String>{};
 
     await _database.transaction(() async {
+      // 1. Restore favorites list (v1 & v2)
       final favPaths = (data['favorites'] as List<dynamic>? ?? [])
           .whereType<String>()
           .map((e) => e.toLowerCase());
       for (final path in favPaths) {
         final song = songByPath[path];
-        if (song != null) {
+        if (song != null && restoredFavoriteIds.add(song.id)) {
           await (_database.update(_database.musicSongs)
                 ..where((t) => t.id.equals(song.id)))
               .write(const MusicSongsCompanion(isFavorite: Value(true)));
@@ -125,39 +257,165 @@ class BackupService {
         }
       }
 
+      // 2. Restore songStats (v2)
+      final songStats = data['songStats'] as List<dynamic>? ?? const [];
+      for (final statItem in songStats) {
+        if (statItem is! Map<String, dynamic>) continue;
+        final fp = statItem['filePath'] as String?;
+        if (fp == null || fp.isEmpty) continue;
+        final song = songByPath[fp.toLowerCase()];
+        if (song == null) continue;
+
+        final restoredPlayCount = (statItem['playCount'] as num?)?.toInt() ?? 0;
+        final restoredIsFavorite = statItem['isFavorite'] as bool? ?? false;
+        final restoredLastPlayed = statItem['lastPlayed'] is String
+            ? DateTime.tryParse(statItem['lastPlayed'] as String)
+            : null;
+
+        final mergedPlayCount = math.max(song.playCount, restoredPlayCount);
+        final mergedFavorite = song.isFavorite || restoredIsFavorite;
+        DateTime? mergedLastPlayed = song.lastPlayed;
+        if (restoredLastPlayed != null &&
+            (mergedLastPlayed == null ||
+                restoredLastPlayed.isAfter(mergedLastPlayed))) {
+          mergedLastPlayed = restoredLastPlayed;
+        }
+
+        await (_database.update(_database.musicSongs)
+              ..where((t) => t.id.equals(song.id)))
+            .write(
+          MusicSongsCompanion(
+            playCount: Value(mergedPlayCount),
+            isFavorite: Value(mergedFavorite),
+            lastPlayed: Value(mergedLastPlayed),
+          ),
+        );
+
+        if (restoredIsFavorite && restoredFavoriteIds.add(song.id)) {
+          favoritesRestored++;
+        }
+      }
+
+      // 3. Restore playlists and entries with collision-safe position offset
       final playlists = data['playlists'] as List<dynamic>? ?? [];
       for (final item in playlists) {
         if (item is! Map<String, dynamic>) continue;
         final id = item['id'] as String?;
         final name = item['name'] as String?;
-        if (id == null || name == null || name.trim().isEmpty) continue;
+        if (id == null || id.trim().isEmpty || name == null || name.trim().isEmpty) {
+          continue;
+        }
+
+        final createdAt = item['createdAt'] is String
+            ? DateTime.tryParse(item['createdAt'] as String)
+            : null;
 
         await _database.into(_database.playlists).insert(
               PlaylistsCompanion(
                 id: Value(id),
                 name: Value(name),
                 description: Value(item['description'] as String? ?? ''),
+                cover: item['cover'] is String
+                    ? Value(item['cover'] as String)
+                    : const Value.absent(),
+                createdAt: createdAt != null
+                    ? Value(createdAt)
+                    : const Value.absent(),
               ),
               mode: InsertMode.insertOrIgnore,
             );
 
+        // Compute nextPos from existing max(position) in this playlist so entries
+        // restored into a pre-populated playlist never collide on position 0.
+        final maxPosExpr = _database.playlistEntries.position.max();
+        final maxRow = await (_database.selectOnly(_database.playlistEntries)
+              ..where(_database.playlistEntries.playlistId.equals(id))
+              ..addColumns([maxPosExpr]))
+            .getSingleOrNull();
+        var nextPos = (maxRow?.read(maxPosExpr) ?? -1) + 1;
+
+        final existingEntryRows = await (_database.select(_database.playlistEntries)
+              ..where((e) => e.playlistId.equals(id)))
+            .get();
+        final existingSongIds = existingEntryRows.map((e) => e.songId).toSet();
+
         final songPaths = (item['songPaths'] as List<dynamic>? ?? [])
             .whereType<String>();
-        var pos = 0;
         for (final sp in songPaths) {
           final song = songByPath[sp.toLowerCase()];
-          if (song != null) {
+          if (song != null && existingSongIds.add(song.id)) {
             await _database.into(_database.playlistEntries).insert(
                   PlaylistEntriesCompanion(
                     playlistId: Value(id),
                     songId: Value(song.id),
-                    position: Value(pos++),
+                    position: Value(nextPos++),
                   ),
                   mode: InsertMode.insertOrIgnore,
                 );
           }
         }
         playlistsRestored++;
+      }
+
+      // 4. Restore playback positions (v2)
+      final posItems = data['playbackPositions'] as List<dynamic>? ?? const [];
+      for (final item in posItems) {
+        if (item is! Map<String, dynamic>) continue;
+        final fp = item['filePath'] as String?;
+        final positionMs = (item['positionMs'] as num?)?.toInt() ?? 0;
+        if (fp == null || fp.isEmpty || positionMs <= 0) continue;
+        final song = songByPath[fp.toLowerCase()];
+        if (song == null) continue;
+
+        final restoredUpdated = item['lastUpdated'] is String
+            ? DateTime.tryParse(item['lastUpdated'] as String)
+            : null;
+        final existing = await (_database.select(_database.playbackPositions)
+              ..where((p) => p.songId.equals(song.id)))
+            .getSingleOrNull();
+        if (existing != null &&
+            restoredUpdated != null &&
+            !restoredUpdated.isAfter(existing.lastUpdated)) {
+          continue;
+        }
+
+        await _database.into(_database.playbackPositions).insertOnConflictUpdate(
+              PlaybackPositionsCompanion(
+                songId: Value(song.id),
+                positionMs: Value(positionMs),
+                lastUpdated: Value(restoredUpdated ?? DateTime.now()),
+              ),
+            );
+      }
+
+      // 5. Restore history (v2)
+      final histItems = data['history'] as List<dynamic>? ?? const [];
+      if (histItems.isNotEmpty) {
+        final existingHistory =
+            await _database.select(_database.recentlyPlayedHistory).get();
+        final existingKeys = {
+          for (final h in existingHistory)
+            '${h.songId}:${h.playedAt.millisecondsSinceEpoch ~/ 1000}',
+        };
+        for (final item in histItems) {
+          if (item is! Map<String, dynamic>) continue;
+          final fp = item['filePath'] as String?;
+          final playedAt = item['playedAt'] is String
+              ? DateTime.tryParse(item['playedAt'] as String)
+              : null;
+          if (fp == null || fp.isEmpty || playedAt == null) continue;
+          final song = songByPath[fp.toLowerCase()];
+          if (song == null) continue;
+
+          final key = '${song.id}:${playedAt.millisecondsSinceEpoch ~/ 1000}';
+          if (!existingKeys.add(key)) continue;
+          await _database.into(_database.recentlyPlayedHistory).insert(
+                RecentlyPlayedHistoryCompanion(
+                  songId: Value(song.id),
+                  playedAt: Value(playedAt),
+                ),
+              );
+        }
       }
     });
 
@@ -167,6 +425,29 @@ class BackupService {
         'paws_equalizer_settings',
         jsonEncode(data['equalizer']),
       );
+    }
+
+    if (data['settings'] is Map<String, dynamic>) {
+      final settings = data['settings'] as Map<String, dynamic>;
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in _boolSettingKeys) {
+        final v = settings[key];
+        if (v is bool) await prefs.setBool(key, v);
+      }
+      for (final key in _doubleSettingKeys) {
+        final v = settings[key];
+        if (v is num && v.toDouble().isFinite) {
+          await prefs.setDouble(key, v.toDouble());
+        }
+      }
+      for (final key in _stringSettingKeys) {
+        final v = settings[key];
+        if (v is String) await prefs.setString(key, v);
+      }
+      for (final key in _intSettingKeys) {
+        final v = settings[key];
+        if (v is int) await prefs.setInt(key, v);
+      }
     }
 
     return BackupRestoreResult(
