@@ -164,7 +164,7 @@ class AudioEffectsManager {
         }
     }
 
-    private fun release() {
+    fun release() {
         try {
             bassBoost?.release()
         } catch (_: Throwable) {

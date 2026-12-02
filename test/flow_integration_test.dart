@@ -303,6 +303,9 @@ void main() {
 
     // FLOW: History tracking
     test('History: play events are recorded in database', () async {
+      await songRepo.upsertSongs([
+        createSampleSong('hist1', title: 'History Track', artist: 'History Artist'),
+      ]);
       final historyRepo = HistoryRepository(db);
 
       // Record play event

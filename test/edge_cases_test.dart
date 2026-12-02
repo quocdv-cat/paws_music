@@ -259,6 +259,7 @@ void main() {
 
   group('Edge Cases - State Persistence & Hardware Interruptions', () {
     test('App killed / Phone reboot: PlaybackPositionRepository persists position', () async {
+      await songRepo.upsertSongs([createSampleSong('persist_1')]);
       final posRepo = PlaybackPositionRepository(db);
 
       await posRepo.savePosition('persist_1', 45000);

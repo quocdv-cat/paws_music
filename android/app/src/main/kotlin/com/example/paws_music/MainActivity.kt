@@ -37,11 +37,13 @@ class MainActivity : AudioServiceActivity() {
 
     private var pendingYtmLoginResult: MethodChannel.Result? = null
     private val mediaScanExecutor = Executors.newSingleThreadExecutor()
+    private var audioEffectsManager: AudioEffectsManager? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
         SecureSessionStore(applicationContext).register(flutterEngine)
+        audioEffectsManager = AudioEffectsManager().also { it.register(flutterEngine) }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -459,6 +461,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        audioEffectsManager?.release()
+        audioEffectsManager = null
         mediaScanExecutor.shutdownNow()
         super.onDestroy()
     }

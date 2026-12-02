@@ -12,7 +12,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:just_audio/just_audio.dart';
 import 'package:paws_music/core/animation/app_motion.dart';
 import 'package:paws_music/core/animation/smooth_playback_position.dart';
 import 'package:paws_music/core/constants/app_constants.dart';
@@ -20,6 +19,7 @@ import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/routes/app_router.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/audio/equalizer_service.dart';
+import 'package:paws_music/core/services/audio/native_audio_effects_service.dart';
 import 'package:paws_music/core/services/audio/sleep_timer_service.dart';
 import 'package:paws_music/core/services/backup/backup_service.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
@@ -405,6 +405,20 @@ class _FakePlayerService implements AudioPlayerService {
   }
 
   @override
+  Future<void> applyAdvancedSettings({
+    int? crossfadeSeconds,
+    bool? volumeNormalization,
+    double? playbackSpeed,
+    double? pitch,
+    bool? gaplessPlayback,
+  }) async {
+    var next = _subject.value;
+    if (playbackSpeed != null) next = next.copyWith(speed: playbackSpeed);
+    if (pitch != null) next = next.copyWith(pitch: pitch);
+    _subject.add(next);
+  }
+
+  @override
   Future<void> applyEqualizerState(EqualizerState eqState) async {}
 
   @override
@@ -478,37 +492,49 @@ void main() {
     );
 
     test(
-      'BUG-PROOF: setQueue ignores active ShuffleMode.on and plays linearly',
+      'REGRESSION-FIX: setQueue respects active ShuffleMode.on keeping startIndex first and shuffling next order',
       () async {
-        final songs = [
-          _makeSong('s0'),
-          _makeSong('s1'),
-          _makeSong('s2'),
-          _makeSong('s3'),
-        ];
+        final songs = List.generate(10, (i) => _makeSong('s$i'));
 
-        // Activate ShuffleMode.on first
         await playerService.toggleShuffle();
         expect(playerService.currentState.shuffleMode, ShuffleMode.on);
 
-        // Expected: setQueue should randomize _shuffledOrder when ShuffleMode.on.
-        // Actual bug (audio_player_service.dart:377-378): setQueue copies _queue
-        // sequentially into _shuffledOrder without shuffling.
-        await playerService.setQueue(songs);
+        await playerService.setQueue(songs, startIndex: 0);
         expect(playerService.currentState.shuffleMode, ShuffleMode.on);
         expect(playerService.currentState.currentSong?.id, 's0');
 
-        await playerService.next();
-        expect(playerService.currentState.currentSong?.id, 's1');
-        await playerService.next();
-        expect(playerService.currentState.currentSong?.id, 's2');
-        await playerService.next();
-        expect(playerService.currentState.currentSong?.id, 's3');
+        final visited = <String>['s0'];
+        for (var i = 0; i < 9; i++) {
+          await playerService.next();
+          visited.add(playerService.currentState.currentSong!.id);
+        }
+
+        expect(visited.toSet(), songs.map((s) => s.id).toSet());
+        expect(
+          visited,
+          isNot(equals(List.generate(10, (i) => 's$i'))),
+        );
       },
     );
 
     test(
-      'BUG-PROOF: pause() fails to cancel _playRequestedWhileLoading and stop() interrupts load without clearing it',
+      'REGRESSION-FIX (C-01): setQueue loads multi-item windowed audio source when queue has >1 tracks',
+      () async {
+        final songs = [_makeSong('m0'), _makeSong('m1'), _makeSong('m2')];
+        await playerService.setQueue(songs, startIndex: 1);
+
+        final loadCalls = justAudioMock.callsFor('load');
+        expect(loadCalls, hasLength(1));
+        final args = loadCalls.last.args as Map<dynamic, dynamic>;
+        final audioSource = args['audioSource'] as Map<dynamic, dynamic>;
+        expect(audioSource['type'], 'concatenating');
+        final children = audioSource['children'] as List<dynamic>;
+        expect(children, hasLength(3));
+      },
+    );
+
+    test(
+      'REGRESSION-FIX: pause() and stop() cancel _playRequestedWhileLoading cleanly',
       () async {
         final loadCompleter = Completer<void>();
         justAudioMock.pendingLoadCompleter = loadCompleter;
@@ -517,24 +543,20 @@ void main() {
         final loadFuture = playerService.setQueue([s1]);
         await Future<void>.delayed(Duration.zero);
 
-        // Request play while _isLoadingSource == true
         await playerService.play();
         expect(justAudioMock.callsFor('play'), isEmpty);
 
-        // Expected: pause() while loading should cancel pending play.
-        // Actual bug (audio_player_service.dart:409-413): pause() does not
-        // clear _playRequestedWhileLoading, so play() fires once load completes.
+        // pause() cancels pending play request
         await playerService.pause();
         expect(justAudioMock.callsFor('play'), isEmpty);
 
         loadCompleter.complete();
         await loadFuture;
 
-        expect(justAudioMock.callsFor('play'), hasLength(1));
-        expect(playerService.currentState.isPlaying, isTrue);
+        expect(justAudioMock.callsFor('play'), isEmpty);
+        expect(playerService.currentState.isPlaying, isFalse);
 
-        // Also verify stop() while loading triggers just_audio Loading interrupted
-        // without clearing _playRequestedWhileLoading before _player.stop().
+        // stop() clears _playRequestedWhileLoading and bumps _loadGeneration
         final loadCompleter2 = Completer<void>();
         justAudioMock.pendingLoadCompleter = loadCompleter2;
         final loadFuture2 = playerService.setQueue([_makeSong('slow_track_2')]);
@@ -543,12 +565,13 @@ void main() {
         await playerService.stop();
         loadCompleter2.complete();
         await loadFuture2;
-        expect(playerService.currentState.lastError, contains('Loading interrupted'));
+        expect(playerService.currentState.isPlaying, isFalse);
+        expect(playerService.currentState.lastError, isNull);
       },
     );
 
     test(
-      'BUG-PROOF: clearQueue() fails to bump _loadGeneration so in-flight load repopulates currentSong',
+      'REGRESSION-FIX: clearQueue() bumps _loadGeneration so in-flight load cannot repopulate currentSong',
       () async {
         final loadCompleter = Completer<void>();
         justAudioMock.pendingLoadCompleter = loadCompleter;
@@ -557,10 +580,6 @@ void main() {
         final loadFuture = playerService.setQueue([s1]);
         await Future<void>.delayed(Duration.zero);
 
-        // Clear queue while _loadIndex is still waiting on platform load.
-        // Expected: clearQueue() increments _loadGeneration so stale load aborts.
-        // Actual bug (audio_player_service.dart:708-723): _loadGeneration stays
-        // unchanged, so completing load re-emits s1 as currentSong on an empty queue.
         await playerService.clearQueue();
         expect(playerService.currentState.queue, isEmpty);
         expect(playerService.currentState.currentSong, isNull);
@@ -569,7 +588,7 @@ void main() {
         await loadFuture;
 
         expect(playerService.currentState.queue, isEmpty);
-        expect(playerService.currentState.currentSong?.id, 'stale_after_clear');
+        expect(playerService.currentState.currentSong, isNull);
       },
     );
 
@@ -643,13 +662,14 @@ void main() {
     );
 
     test(
-      'BUG-PROOF: EqualizerNotifier unclamped band gain + virtualizer updates state with zero AndroidVirtualizer DSP',
+      'REGRESSION-FIX: EqualizerNotifier clamps band gains to [-10, 10] and dispatches native BassBoost/Virtualizer/Reverb DSP',
       () async {
-        final fakePlayer = _FakePlayerService();
         EqualizerState? appliedEq;
         final spyPlayer = _EqualizerSpyPlayerService(
           onApply: (eq) => appliedEq = eq,
         );
+        final spyEffects = _SpyAudioEffectsDelegate();
+        NativeAudioEffectsService.instance.setDelegateForTesting(spyEffects);
 
         final container = ProviderContainer(
           overrides: [
@@ -657,87 +677,57 @@ void main() {
           ],
         );
         addTearDown(() {
+          NativeAudioEffectsService.instance.setDelegateForTesting(null);
           container.dispose();
-          fakePlayer.dispose();
           spyPlayer.dispose();
         });
 
         await container.read(equalizerStateProvider.future);
         final notifier = container.read(equalizerStateProvider.notifier);
 
-        // setBassBoost / setVirtualizer clamp to [0.0, 1.0]
         await notifier.setBassBoost(2.5);
         await notifier.setVirtualizer(1.8);
+        await notifier.setReverb(1.5);
         var state = container.read(equalizerStateProvider).requireValue;
         expect(state.bassBoost, 1.0);
         expect(state.virtualizer, 1.0);
+        expect(state.reverb, 1.0);
 
-        // BUG-PROOF: setBandGain does NOT clamp to [-10.0, 10.0] in EqualizerNotifier
-        // (advanced_features_provider.dart:42-53)
         await notifier.setBandGain(0, 42.0);
+        await notifier.setBandGain(1, -99.0);
         state = container.read(equalizerStateProvider).requireValue;
-        expect(state.bands[0], 42.0);
-        expect(appliedEq?.bands[0], 42.0);
+        expect(state.bands[0], 10.0);
+        expect(state.bands[1], -10.0);
+        expect(appliedEq?.bands[0], 10.0);
+        expect(appliedEq?.bands[1], -10.0);
 
-        // BUG-PROOF: Virtualizer / 3D Audio saves to SharedPreferences and updates
-        // state, but AudioPlayerService.applyEqualizerState never dispatches any
-        // AndroidVirtualizer or PresetReverb effect (only AndroidEqualizer &
-        // AndroidLoudnessEnhancer exist in the pipeline).
-        await notifier.setVirtualizer(0.75);
-        final prefs = await SharedPreferences.getInstance();
-        final savedJson = jsonDecode(
-          prefs.getString('paws_equalizer_settings')!,
-        ) as Map<String, dynamic>;
-        expect(savedJson['virtualizer'], 0.75);
-
-        // Verify hardware pipeline effects directly using AudioPipeline channels
-        final eq = AndroidEqualizer();
-        final enhancer = AndroidLoudnessEnhancer();
-        final pipelinePlayer = AudioPlayer(
-          audioPipeline: AudioPipeline(androidAudioEffects: [eq, enhancer]),
-        );
-        addTearDown(pipelinePlayer.dispose);
-
-        await pipelinePlayer.setAudioSource(
-          AudioSource.uri(Uri.file('/storage/music/eq_probe.mp3')),
-        );
-        await eq.setEnabled(true);
-        final params = await eq.parameters.timeout(const Duration(seconds: 2));
-        final clampedBand0 = state.bands[0].clamp(
-          params.minDecibels,
-          params.maxDecibels,
-        );
-        await params.bands[0].setGain(clampedBand0);
-        await enhancer.setEnabled(true);
-        await enhancer.setTargetGain(state.bassBoost * 10.0);
-
-        expect(
-          justAudioMock
-              .callsFor('androidEqualizerBandSetGain')
-              .last
-              .args['gain'],
-          10.0,
-        );
-        expect(
-          justAudioMock
-              .callsFor('androidLoudnessEnhancerSetTargetGain')
-              .last
-              .args['targetGain'],
-          10.0,
-        );
-        expect(
-          justAudioMock.recordedCalls.where(
-            (c) =>
-                c.method.toLowerCase().contains('virtualizer') ||
-                c.method.toLowerCase().contains('reverb'),
+        // Verify real AudioPlayerService dispatches BassBoost/Virtualizer/Reverb to native AudioEffectsManager
+        // rather than misusing AndroidLoudnessEnhancer for BassBoost.
+        justAudioMock.clearCalls();
+        await AudioPlayerService.instance.applyEqualizerState(
+          const EqualizerState(
+            enabled: true,
+            bands: [10.0, 0.0, 0.0, 0.0, 0.0],
+            bassBoost: 0.8,
+            virtualizer: 0.75,
+            reverb: 0.5,
           ),
-          isEmpty,
+        );
+
+        expect(spyEffects.calls, hasLength(1));
+        expect(spyEffects.calls.single.enabled, isTrue);
+        expect(spyEffects.calls.single.bassBoost, closeTo(0.8, 0.001));
+        expect(spyEffects.calls.single.virtualizer, closeTo(0.75, 0.001));
+        expect(spyEffects.calls.single.reverbPreset, greaterThan(0));
+        expect(
+          justAudioMock.callsFor('androidLoudnessEnhancerSetTargetGain').lastOrNull?.args['targetGain'] ?? 0.0,
+          0.0,
         );
       },
     );
 
     testWidgets(
-      'BUG-PROOF: PlayerEffectsTab updates player speed/pitch while desyncing advancedPlaybackSettingsProvider',
+      'REGRESSION-FIX: PlayerEffectsTab syncs speed/pitch through advancedPlaybackSettingsProvider and updates reverb',
       (tester) async {
         final fakePlayer = _FakePlayerService();
         addTearDown(fakePlayer.dispose);
@@ -769,23 +759,19 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Tap "Slowed + Reverb" preset pill
         await tester.tap(find.text('Slowed + Reverb'));
         await tester.pumpAndSettle();
 
-        // Player service speed & equalizer virtualizer changed
         expect(fakePlayer.currentState.speed, closeTo(0.85, 0.001));
         expect(fakePlayer.currentState.pitch, lessThan(1.0));
         expect(
-          capturedRef.read(equalizerStateProvider).requireValue.virtualizer,
+          capturedRef.read(equalizerStateProvider).requireValue.reverb,
           closeTo(0.45, 0.001),
         );
 
-        // BUG-PROOF: PlayerEffectsTab writes directly to audioPlayerServiceProvider
-        // instead of advancedPlaybackSettingsProvider, leaving settings desynced at 1.0.
         final adv = capturedRef.read(advancedPlaybackSettingsProvider);
-        expect(adv.playbackSpeed, 1.0);
-        expect(adv.pitch, 1.0);
+        expect(adv.playbackSpeed, closeTo(0.85, 0.001));
+        expect(adv.pitch, lessThan(1.0));
       },
     );
   });
@@ -822,7 +808,7 @@ void main() {
     });
 
     test(
-      'BUG-PROOF: resumePlayback/autoPlay/enableNotification persist only while rememberQueue/defaultShuffle/defaultRepeat apply to player',
+      'REGRESSION-FIX: autoPlay=false suppresses auto-play in playQueue and rememberQueue/defaultShuffle/defaultRepeat/enableNotification sync cleanly',
       () async {
         final container = ProviderContainer(
           overrides: [
@@ -830,7 +816,16 @@ void main() {
             settingsRepositoryProvider.overrideWithValue(settingsRepo),
           ],
         );
-        addTearDown(container.dispose);
+        addTearDown(() async {
+          container.dispose();
+          await playerService.applyPlaybackSettings(
+            rememberQueue: true,
+            defaultShuffle: false,
+            defaultRepeat: 'off',
+            autoPlay: true,
+            enableNotification: true,
+          );
+        });
 
         final initial = await container.read(playbackSettingsProvider.future);
         expect(initial.resumePlayback, isTrue);
@@ -842,29 +837,25 @@ void main() {
 
         final notifier = container.read(playbackSettingsProvider.notifier);
 
-        // Save a queue in SharedPreferences so rememberQueue=false clearing can be verified
         await playerService.setQueue([_makeSong('q1'), _makeSong('q2')]);
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getString('player_saved_queue'), isNotNull);
 
-        // Toggle persistence-only flags (resumePlayback, autoPlay, enableNotification)
         await notifier.toggleResumePlayback();
         await notifier.toggleAutoPlay();
         await notifier.toggleEnableNotification();
 
-        final persistedAfterDeadToggles =
-            await settingsRepo.getPlaybackSettings();
-        expect(persistedAfterDeadToggles.resumePlayback, isFalse);
-        expect(persistedAfterDeadToggles.autoPlay, isFalse);
-        expect(persistedAfterDeadToggles.enableNotification, isFalse);
+        final persisted = await settingsRepo.getPlaybackSettings();
+        expect(persisted.resumePlayback, isFalse);
+        expect(persisted.autoPlay, isFalse);
+        expect(persisted.enableNotification, isFalse);
 
-        // BUG-PROOF: autoPlay == false does NOT prevent playQueue() from starting playback,
-        // and resumePlayback/enableNotification have zero runtime bindings in AudioPlayerService.
+        // autoPlay == false prevents playQueue() from starting playback automatically
         justAudioMock.clearCalls();
         await playerService.playQueue([_makeSong('auto_play_check')]);
-        expect(justAudioMock.callsFor('play'), hasLength(1));
+        expect(justAudioMock.callsFor('play'), isEmpty);
 
-        // Enforced settings: rememberQueue=false clears saved queue; defaultShuffle & defaultRepeat mutate AudioPlayerService
+        // rememberQueue=false clears saved queue; defaultShuffle & defaultRepeat mutate player
         await notifier.toggleRememberQueue();
         expect(prefs.getString('player_saved_queue'), isNull);
         expect(prefs.getInt('player_saved_index'), isNull);
@@ -910,7 +901,7 @@ void main() {
     });
 
     test(
-      'BUG-PROOF: MusicLibraryService.scanDevice fallback behavior and Platform.isAndroid gate',
+      'REGRESSION-FIX: MusicLibraryService.scanDevice falls back to on_audio_query on empty [] or SCAN_ERROR',
       () async {
         final validAudio = File('${tempDir.path}/valid_track.mp3')
           ..writeAsBytesSync([1, 2, 3, 4]);
@@ -920,13 +911,16 @@ void main() {
 
         var mediaScannerCalled = 0;
         var audioQueryCalled = 0;
+        var throwScanError = false;
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
           const MethodChannel('com.example.paws_music/media_scanner'),
           (call) async {
             mediaScannerCalled++;
-            // On Android, returning [] causes early return at music_library_service.dart:87-93
+            if (throwScanError) {
+              throw PlatformException(code: 'SCAN_ERROR', message: 'boom');
+            }
             return <dynamic>[];
           },
         );
@@ -976,44 +970,35 @@ void main() {
           },
         );
 
-        final service = MusicLibraryService(songRepo);
+        // Case 1: Native MediaStore returns empty [] -> falls back to on_audio_query
+        final service = MusicLibraryService(
+          songRepo,
+          checkPermission: () async => true,
+          isAndroidOverride: true,
+        );
         final scanned = await service.scanDevice();
 
-        if (Platform.isAndroid) {
-          // BUG-PROOF (Android): native MediaStore returning [] skips on_audio_query fallback.
-          expect(mediaScannerCalled, 1);
-          expect(audioQueryCalled, 0);
-          expect(scanned, isEmpty);
-        } else {
-          // On non-Android test hosts (Windows/Linux/macOS), Platform.isAndroid is false,
-          // so scanDevice skips media_scanner and invokes on_audio_query directly.
-          expect(mediaScannerCalled, 0);
-          expect(audioQueryCalled, 1);
-          expect(scanned, hasLength(1));
-          expect(scanned.first.title, 'valid_track');
-          expect(scanned.first.artist, 'Unknown Artist');
-          expect(scanned.first.album, 'Unknown Album');
-          expect(scanned.first.genre, 'Unknown Genre');
-          final stored = await songRepo.getAllSongs();
-          expect(stored, hasLength(1));
-        }
+        expect(mediaScannerCalled, 1);
+        expect(audioQueryCalled, 1);
+        expect(scanned, hasLength(1));
+        expect(scanned.first.title, 'valid_track');
+        expect(scanned.first.artist, 'Unknown Artist');
+        expect(scanned.first.album, 'Unknown Album');
+        expect(scanned.first.genre, 'Unknown Genre');
+        final stored = await songRepo.getAllSongs();
+        expect(stored, hasLength(1));
 
-        // Also verify MissingPluginException fallback contract on media_scanner channel
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-          const MethodChannel('com.example.paws_music/media_scanner'),
-          null,
-        );
-        await expectLater(
-          const MethodChannel('com.example.paws_music/media_scanner')
-              .invokeListMethod<dynamic>('scanDeviceAudio'),
-          throwsA(isA<MissingPluginException>()),
-        );
+        // Case 2: Native MediaStore throws SCAN_ERROR -> also falls back to on_audio_query
+        throwScanError = true;
+        final scannedAfterError = await service.scanDevice();
+        expect(mediaScannerCalled, 2);
+        expect(audioQueryCalled, 2);
+        expect(scannedAfterError, hasLength(1));
       },
     );
 
     test(
-      'BUG-PROOF: SongRepository.upsertSongs overwrites user metadata (isFavorite, playCount, lastPlayed, custom tags)',
+      'REGRESSION-FIX: SongRepository.upsertSongs preserves user metadata (isFavorite, playCount, lastPlayed, custom tags)',
       () async {
         final initial = _makeSong(
           'rescan_1',
@@ -1037,14 +1022,6 @@ void main() {
           ),
         );
 
-        final beforeRescan = await songRepo.getSongById('rescan_1');
-        expect(beforeRescan!.isFavorite, isTrue);
-        expect(beforeRescan.playCount, 7);
-        expect(beforeRescan.lastPlayed, isNotNull);
-        expect(beforeRescan.title, 'User Edited Title');
-
-        // Expected: rescanning should preserve isFavorite, playCount, lastPlayed, and user edits.
-        // Actual bug (song_repository.dart:65): InsertMode.insertOrReplace replaces the entire row.
         final rescanned = _makeSong(
           'rescan_1',
           title: 'Scanned Title',
@@ -1056,10 +1033,12 @@ void main() {
         await songRepo.upsertSongs([rescanned]);
 
         final afterRescan = await songRepo.getSongById('rescan_1');
-        expect(afterRescan!.isFavorite, isFalse);
-        expect(afterRescan.playCount, 0);
-        expect(afterRescan.lastPlayed, isNull);
-        expect(afterRescan.title, 'Scanned Title');
+        expect(afterRescan!.isFavorite, isTrue);
+        expect(afterRescan.playCount, 7);
+        expect(afterRescan.lastPlayed, playedAt);
+        expect(afterRescan.title, 'User Edited Title');
+        expect(afterRescan.artist, 'User Edited Artist');
+        expect(afterRescan.album, 'User Edited Album');
       },
     );
 
@@ -1102,7 +1081,7 @@ void main() {
     });
 
     test(
-      'BUG-PROOF: YouTubeInnerTubeService sets isAuthExpired=true on 401/403 while backend/providers swallow it',
+      'REGRESSION-FIX: YouTubeInnerTubeService 401/403 emits authExpired, marks ytmAuthExpiredProvider, and clears invalid session',
       () async {
         const syntheticSession = YouTubeAccountSession(
           cookie: 'SAPISID=synthetic_sapisid_value; SID=synthetic_sid_value',
@@ -1127,10 +1106,9 @@ void main() {
           );
         }
 
-        // BUG-PROOF: YouTubeBackend.getHomeFeed(category: 'For You') and
-        // YtmAccountNotifier._enrichAccountProfile swallow 401/403 exceptions
-        // without invalidating the session.
-        final authService = YouTubeAuthService();
+        final authService = YouTubeAuthService(
+          secureStorage: InMemoryYouTubeSecureStorage(),
+        );
         await authService.saveSession(syntheticSession);
 
         final failingInnerTube = YouTubeInnerTubeService(
@@ -1158,20 +1136,21 @@ void main() {
 
         final loadedSession = await container.read(ytmAccountProvider.future);
         expect(loadedSession?.isValid, isTrue);
+        expect(container.read(ytmAuthExpiredProvider), isFalse);
 
         await container.read(ytmAccountProvider.notifier).refreshProfile();
-        // Session remains marked valid despite 401 from InnerTube
-        expect(
-          container.read(ytmAccountProvider).asData?.value?.isValid,
-          isTrue,
-        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(container.read(ytmAuthExpiredProvider), isTrue);
+        expect(container.read(ytmAccountProvider).asData?.value, isNull);
       },
     );
 
     test(
-      'BUG-PROOF: YouTubeAuthService.loadSession persists plaintext cookie and does not purge corrupt/invalid JSON',
+      'REGRESSION-FIX: YouTubeAuthService stores cookies in secure storage (not SharedPreferences), migrates legacy plaintext, and purges corrupt JSON',
       () async {
-        final authService = YouTubeAuthService();
+        final secureStorage = InMemoryYouTubeSecureStorage();
+        final authService = YouTubeAuthService(secureStorage: secureStorage);
         const syntheticSession = YouTubeAccountSession(
           cookie: 'SAPISID=synthetic_cookie_token; SID=synthetic_sid',
           visitorData: 'synthetic_vd',
@@ -1180,29 +1159,45 @@ void main() {
 
         await authService.saveSession(syntheticSession);
         final prefs = await SharedPreferences.getInstance();
-        final rawStored = prefs.getString('ytm_account_session_v1');
-        // BUG-PROOF: cookie is stored in plaintext SharedPreferences JSON
-        expect(rawStored, contains('SAPISID=synthetic_cookie_token'));
+        expect(prefs.getString('ytm_account_session_v1'), isNull);
+        expect(
+          await secureStorage.read('ytm_account_session_v1'),
+          contains('SAPISID=synthetic_cookie_token'),
+        );
 
         final loaded = await authService.loadSession();
         expect(loaded, isNotNull);
         expect(loaded!.cookie, syntheticSession.cookie);
 
-        // Corrupt JSON returns null without deleting key
-        await prefs.setString('ytm_account_session_v1', '{invalid_json');
-        expect(await authService.loadSession(), isNull);
-        expect(prefs.getString('ytm_account_session_v1'), '{invalid_json');
+        // Migrate legacy plaintext SharedPreferences entry & remove plaintext key
+        await authService.clearSession();
+        await prefs.setString(
+          'ytm_account_session_v1',
+          jsonEncode(syntheticSession.toJson()),
+        );
+        final migrated = await authService.loadSession();
+        expect(migrated?.cookie, syntheticSession.cookie);
+        expect(prefs.getString('ytm_account_session_v1'), isNull);
+        expect(
+          await secureStorage.read('ytm_account_session_v1'),
+          isNotNull,
+        );
 
-        // Valid JSON missing SAPISID returns null without deleting key
-        final missingSapisid = jsonEncode({'cookie': 'SID=only_sid'});
-        await prefs.setString('ytm_account_session_v1', missingSapisid);
+        // Corrupt JSON is purged cleanly
+        await secureStorage.write('ytm_account_session_v1', '{invalid_json');
         expect(await authService.loadSession(), isNull);
-        expect(prefs.getString('ytm_account_session_v1'), missingSapisid);
+        expect(await secureStorage.read('ytm_account_session_v1'), isNull);
+
+        // Valid JSON missing SAPISID is purged cleanly
+        final missingSapisid = jsonEncode({'cookie': 'SID=only_sid'});
+        await secureStorage.write('ytm_account_session_v1', missingSapisid);
+        expect(await authService.loadSession(), isNull);
+        expect(await secureStorage.read('ytm_account_session_v1'), isNull);
       },
     );
 
     test(
-      'BUG-PROOF: Dual-cache TTL isolation causes YouTubeBackend.resolveStream(forceRefresh: true) to return stale 20m YouTubeMusicService cache',
+      'REGRESSION-FIX: YouTubeBackend.resolveStream(forceRefresh: true) bypasses YouTubeMusicService cache and fetches fresh URL',
       () async {
         var playerCalls = 0;
         final mockClient = MockClient((request) async {
@@ -1246,16 +1241,12 @@ void main() {
         expect(first.url, 'https://cdn.example.com/stream_v1.m4a');
         expect(playerCalls, 1);
 
-        // Expected: forceRefresh: true should fetch a fresh stream URL (stream_v2.m4a).
-        // Actual bug (youtube_backend.dart:125-156 & youtube_music_service.dart:190-198):
-        // YouTubeBackend only clears its 15m cache, while YouTubeMusicService returns
-        // the cached 20m entry without a forceRefresh parameter.
         final forced = await backend.resolveStream(
           'vid_dual_cache',
           forceRefresh: true,
         );
-        expect(forced.url, 'https://cdn.example.com/stream_v1.m4a');
-        expect(playerCalls, 1);
+        expect(forced.url, 'https://cdn.example.com/stream_v2.m4a');
+        expect(playerCalls, 2);
       },
     );
   });
@@ -1416,7 +1407,7 @@ void main() {
     );
 
     test(
-      'BUG-PROOF: null storage check and null verified versionCode fail open',
+      'REGRESSION-FIX: AppUpdateService fails closed on null storage check and null verified versionCode, and pins GitHub URLs',
       () async {
         final manifest = makeManifest();
         const currentVersion = AppVersionInfo(
@@ -1425,10 +1416,20 @@ void main() {
           versionCode: 10,
         );
 
-        // BUG-PROOF: getAvailableStorageBytes returning null fails open
-        // (app_update_service.dart:290), and pkgVerify.versionCode == null
-        // also fails open (app_update_service.dart:410).
-        final failOpenSvc = AppUpdateService(
+        // GitHub host pinning
+        expect(
+          UpdateManifest.isValidUpdateUrl(
+            'https://github.com/quocdv-cat/paws_music/releases/download/v1.7.0/app.apk',
+          ),
+          isTrue,
+        );
+        expect(
+          UpdateManifest.isValidUpdateUrl('https://evil.example.com/app.apk'),
+          isFalse,
+        );
+
+        // Case 1: availableBytes == null fails closed -> insufficientStorage
+        final nullStorageSvc = AppUpdateService(
           clientFactory: () => MockClient.streaming(
             (_, _) async => http.StreamedResponse(
               Stream.value(sampleBytes),
@@ -1438,6 +1439,36 @@ void main() {
           ),
           bridge: _FakeAndroidUpdateBridge(
             availableBytes: null,
+          ),
+          cacheDirProvider: () async => tempDir,
+        );
+
+        await expectLater(
+          nullStorageSvc.downloadAndVerifyApk(
+            manifest: manifest,
+            currentVersion: currentVersion,
+            onProgress: (_, _, _) {},
+          ),
+          throwsA(
+            isA<AppUpdateException>().having(
+              (e) => e.type,
+              'type',
+              UpdateErrorType.insufficientStorage,
+            ),
+          ),
+        );
+
+        // Case 2: pkgVerify.versionCode == null fails closed -> incompatibleApk
+        final nullVersionSvc = AppUpdateService(
+          clientFactory: () => MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              Stream.value(sampleBytes),
+              200,
+              contentLength: sampleBytes.length,
+            ),
+          ),
+          bridge: _FakeAndroidUpdateBridge(
+            availableBytes: 500 * 1024 * 1024,
             verificationResult: const ApkVerificationResult(
               isValid: true,
               packageName: 'com.example.paws_music',
@@ -1450,17 +1481,29 @@ void main() {
           cacheDirProvider: () async => tempDir,
         );
 
-        final path = await failOpenSvc.downloadAndVerifyApk(
-          manifest: manifest,
-          currentVersion: currentVersion,
-          onProgress: (_, _, _) {},
+        await expectLater(
+          nullVersionSvc.downloadAndVerifyApk(
+            manifest: manifest,
+            currentVersion: currentVersion,
+            onProgress: (_, _, _) {},
+          ),
+          throwsA(
+            isA<AppUpdateException>().having(
+              (e) => e.type,
+              'type',
+              UpdateErrorType.incompatibleApk,
+            ),
+          ),
         );
-        expect(File(path).existsSync(), isTrue);
+        expect(
+          File('${tempDir.path}/updates/paws_music_v11.apk').existsSync(),
+          isFalse,
+        );
       },
     );
 
     testWidgets(
-      'BUG-PROOF: AppUpdateDialog allows dismissing a mandatory update on UpdateStatus.error',
+      'REGRESSION-FIX: AppUpdateDialog blocks dismissing a mandatory update on UpdateStatus.error',
       (tester) async {
         final mandatoryState = UpdateState(
           status: UpdateStatus.error,
@@ -1498,14 +1541,8 @@ void main() {
 
         expect(find.byType(AppUpdateDialog), findsOneWidget);
         expect(find.text('Required Update'), findsOneWidget);
-
-        // BUG-PROOF (update_dialog.dart:44, 322-327): Close button is rendered
-        // even when isMandatory == true and pops the mandatory dialog.
-        expect(find.text('Close'), findsOneWidget);
-        await tester.tap(find.text('Close'));
-        await tester.pumpAndSettle();
-
-        expect(find.byType(AppUpdateDialog), findsNothing);
+        expect(find.text('Close'), findsNothing);
+        expect(find.text('Retry'), findsOneWidget);
       },
     );
   });
@@ -1552,7 +1589,7 @@ void main() {
     );
 
     testWidgets(
-      'BUG-PROOF: SmoothPlaybackPositionScope carries over previous track non-zero position on track change',
+      'REGRESSION-FIX: SmoothPlaybackPositionScope resets position to Duration.zero on track change',
       (tester) async {
         final songA = _makeSong('track_a', duration: 180000);
         final songB = _makeSong('track_b', duration: 200000);
@@ -1585,8 +1622,6 @@ void main() {
         await tester.pump();
         expect(capturedController.value, const Duration(seconds: 45));
 
-        // Emit track change to songB BEFORE position resets to Duration.zero
-        // (matches AudioPlayerService._loadIndex line 846-853).
         fakePlayer.emit(
           fakePlayer.currentState.copyWith(
             currentSong: songB,
@@ -1595,16 +1630,13 @@ void main() {
         );
         await tester.pump();
 
-        // BUG-PROOF (smooth_playback_position.dart:321-324):
-        // SmoothPlaybackPositionScope reads stale 45s from playbackProgressProvider
-        // and snaps Track B to 45s instead of Duration.zero.
         expect(capturedController.trackId, 'track_b');
-        expect(capturedController.value, const Duration(seconds: 45));
+        expect(capturedController.value, Duration.zero);
       },
     );
 
     testWidgets(
-      'BUG-PROOF: Duplicate Hero tag collision between SongListTile and MiniPlayer inside AppShell',
+      'REGRESSION-FIX: Zero duplicate Hero tag collision between SongListTile and MiniPlayer inside AppShell',
       (tester) async {
         final sharedSong = _makeSong('hero_dup_1', isFavorite: true);
         final fakePlayer = _FakePlayerService(
@@ -1658,30 +1690,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Both FavoritesScreen's SongListTile and AppShell's MiniPlayer declare
-        // Hero(tag: 'artwork-hero_dup_1') in the same route subtree.
+        // Only MiniPlayer holds Hero(tag: 'artwork-hero_dup_1')
         final matchingHeroes = tester
             .widgetList<Hero>(find.byType(Hero))
             .where((h) => h.tag == 'artwork-hero_dup_1')
             .toList();
-        expect(matchingHeroes, hasLength(2));
+        expect(matchingHeroes, hasLength(1));
 
-        // Pushing PlayerScreen triggers Flutter's duplicate Hero tag FlutterError.
+        // Pushing PlayerScreen succeeds with zero Hero collisions
         router.push(AppRoutes.player);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 
-        final err = tester.takeException();
-        expect(err, isA<FlutterError>());
-        expect(
-          err.toString(),
-          contains('multiple heroes that share the same tag'),
-        );
+        expect(tester.takeException(), isNull);
       },
     );
 
     testWidgets(
-      'Reduce Motion toggle drives AppMotion & GlassContainer while ShimmerSkeleton/AudioVisualizerBars ignore it (BUG-PROOF)',
+      'REGRESSION-FIX: Reduce Motion toggle drives AppMotion, GlassContainer, ShimmerSkeleton, and AudioVisualizerBars',
       (tester) async {
         bool? shouldReduce;
 
@@ -1720,7 +1746,6 @@ void main() {
 
         expect(shouldReduce, isTrue);
 
-        // GlassContainer collapses animated container duration to Duration.zero
         final animatedContainer = tester.widget<AnimatedContainer>(
           find.descendant(
             of: find.byType(GlassContainer),
@@ -1728,10 +1753,7 @@ void main() {
           ),
         );
         expect(animatedContainer.duration, Duration.zero);
-
-        // BUG-PROOF: ShimmerSkeleton & AudioVisualizerBars ignore reduceMotion
-        // and continue scheduling ticker frames unconditionally.
-        expect(tester.binding.transientCallbackCount, greaterThan(0));
+        expect(tester.binding.transientCallbackCount, 0);
       },
     );
   });
@@ -1760,9 +1782,8 @@ void main() {
     });
 
     test(
-      'BUG-PROOF: Missing CASCADE deletes leave orphaned PlaylistEntries, RecentlyPlayedHistory, and PlaybackPositions rows',
+      'REGRESSION-FIX: Deleting song cascades across PlaylistEntries, RecentlyPlayedHistory, and PlaybackPositions',
       () async {
-        // Confirm PRAGMA foreign_keys = ON is set on connection
         final fkRow =
             await db.customSelect('PRAGMA foreign_keys;').getSingle();
         expect(fkRow.data.values.first, 1);
@@ -1777,11 +1798,8 @@ void main() {
         await historyRepo.recordPlayedSong('db_s1');
         await positionRepo.savePosition('db_s1', 35000);
 
-        // Delete db_s1 from music_songs
         await songRepo.deleteSong('db_s1');
 
-        // BUG-PROOF (app_database.dart:72-100): Tables lack .references(..., onDelete: KeyAction.cascade),
-        // leaving orphaned rows in all 3 child tables and causing count mismatch.
         final orphanEntries = await (db.select(db.playlistEntries)
               ..where((t) => t.songId.equals('db_s1')))
             .get();
@@ -1792,27 +1810,113 @@ void main() {
               ..where((t) => t.songId.equals('db_s1')))
             .get();
 
-        expect(orphanEntries, hasLength(1));
-        expect(orphanHistory, hasLength(1));
-        expect(orphanPositions, hasLength(1));
+        expect(orphanEntries, isEmpty);
+        expect(orphanHistory, isEmpty);
+        expect(orphanPositions, isEmpty);
 
-        // Visible UI discrepancy: raw count == 2 while resolved playlist songs == 1
         final rawCount = await playlistRepo.getPlaylistSongCount(playlistId);
         final withSongs = await playlistRepo.getPlaylistWithSongs(playlistId);
-        expect(rawCount, 2);
+        expect(rawCount, 1);
         expect(withSongs!.songs, hasLength(1));
         expect(withSongs.songs.single.id, 'db_s2');
       },
     );
 
     test(
-      'BUG-PROOF: HistoryRepository.getRecentlyPlayedSongs applies LIMIT before deduplication on repeated plays',
+      'REGRESSION-FIX (H-19): AppDatabase v2->v3 migration cleans orphaned child rows and enables CASCADE delete',
+      () async {
+        final migratedDb = AppDatabase.forTesting(
+          NativeDatabase.memory(
+            setup: (rawDb) {
+              rawDb.execute('''
+                CREATE TABLE music_songs (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  title TEXT NOT NULL,
+                  artist TEXT NOT NULL DEFAULT 'Unknown Artist',
+                  album TEXT NOT NULL DEFAULT 'Unknown Album',
+                  album_artist TEXT NOT NULL DEFAULT 'Unknown Artist',
+                  genre TEXT NOT NULL DEFAULT 'Unknown Genre',
+                  year INTEGER NOT NULL DEFAULT 0,
+                  track_number INTEGER NOT NULL DEFAULT 0,
+                  disc_number INTEGER NOT NULL DEFAULT 0,
+                  duration INTEGER NOT NULL DEFAULT 0,
+                  file_path TEXT NOT NULL,
+                  file_name TEXT NOT NULL,
+                  format TEXT NOT NULL DEFAULT 'UNKNOWN',
+                  bitrate INTEGER NOT NULL DEFAULT 0,
+                  sample_rate INTEGER NOT NULL DEFAULT 0,
+                  file_size INTEGER NOT NULL DEFAULT 0,
+                  artwork_path TEXT,
+                  date_added INTEGER NOT NULL DEFAULT 0,
+                  last_played INTEGER,
+                  play_count INTEGER NOT NULL DEFAULT 0,
+                  is_favorite INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE playlists (
+                  id TEXT NOT NULL PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  description TEXT NOT NULL DEFAULT '',
+                  cover TEXT,
+                  created_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE playlist_entries (
+                  playlist_id TEXT NOT NULL,
+                  song_id TEXT NOT NULL,
+                  position INTEGER NOT NULL DEFAULT 0,
+                  PRIMARY KEY (playlist_id, song_id)
+                );
+                CREATE TABLE recently_played_history (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                  song_id TEXT NOT NULL,
+                  played_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE playback_positions (
+                  song_id TEXT NOT NULL PRIMARY KEY,
+                  position_ms INTEGER NOT NULL DEFAULT 0,
+                  last_updated INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO music_songs (id, title, file_path, file_name)
+                  VALUES ('valid_v2', 'Valid V2', '/v2.mp3', 'v2.mp3');
+                INSERT INTO playlists (id, name) VALUES ('pl_v2', 'V2 Mix');
+                INSERT INTO playlist_entries (playlist_id, song_id, position)
+                  VALUES ('pl_v2', 'valid_v2', 0), ('pl_v2', 'orphan_v2', 1);
+                INSERT INTO recently_played_history (song_id, played_at)
+                  VALUES ('valid_v2', 100), ('orphan_v2', 200);
+                INSERT INTO playback_positions (song_id, position_ms, last_updated)
+                  VALUES ('valid_v2', 5000, 100), ('orphan_v2', 9000, 200);
+                PRAGMA user_version = 2;
+              ''');
+            },
+          ),
+        );
+        addTearDown(migratedDb.close);
+
+        // Trigger migration & check valid vs orphaned rows
+        final entriesAfter = await migratedDb.select(migratedDb.playlistEntries).get();
+        final historyAfter = await migratedDb.select(migratedDb.recentlyPlayedHistory).get();
+        final positionsAfter = await migratedDb.select(migratedDb.playbackPositions).get();
+
+        expect(entriesAfter.map((e) => e.songId).toList(), ['valid_v2']);
+        expect(historyAfter.map((e) => e.songId).toList(), ['valid_v2']);
+        expect(positionsAfter.map((e) => e.songId).toList(), ['valid_v2']);
+
+        // Confirm ON DELETE CASCADE works on upgraded v3 tables
+        await (migratedDb.delete(migratedDb.musicSongs)
+              ..where((t) => t.id.equals('valid_v2')))
+            .go();
+        expect(await migratedDb.select(migratedDb.playlistEntries).get(), isEmpty);
+        expect(await migratedDb.select(migratedDb.recentlyPlayedHistory).get(), isEmpty);
+        expect(await migratedDb.select(migratedDb.playbackPositions).get(), isEmpty);
+      },
+    );
+
+    test(
+      'REGRESSION-FIX: HistoryRepository.getRecentlyPlayedSongs deduplicates before applying LIMIT',
       () async {
         final s1 = _makeSong('hist_1');
         final s2 = _makeSong('hist_2');
         await songRepo.upsertSongs([s1, s2]);
 
-        // Insert older play for hist_2, followed by 5 newer plays of hist_1
         await db.into(db.recentlyPlayedHistory).insert(
               RecentlyPlayedHistoryCompanion(
                 songId: const Value('hist_2'),
@@ -1828,12 +1932,9 @@ void main() {
               );
         }
 
-        // BUG-PROOF (history_repository.dart:55-74): LIMIT 5 runs on raw history
-        // rows before deduplicating songId, returning only 1 song instead of 2.
         final recent = await historyRepo.getRecentlyPlayedSongs(limit: 5);
-        expect(recent.map((s) => s.id).toList(), ['hist_1']);
+        expect(recent.map((s) => s.id).toList(), ['hist_1', 'hist_2']);
 
-        // By contrast, getUniqueRecentlyPlayedSongs fetches limit * 10 rows first
         final uniqueRecent = await historyRepo.getUniqueRecentlyPlayedSongs(
           limit: 5,
         );
@@ -1842,7 +1943,7 @@ void main() {
     );
 
     test(
-      'BUG-PROOF: BackupService.restoreFromJsonString collides on position 0 when restoring into pre-populated playlist',
+      'REGRESSION-FIX: BackupService.restoreFromJsonString offsets positions cleanly on pre-populated playlist',
       () async {
         final sA = _makeSong('bk_a', filePath: '/music/bk_a.mp3');
         final sB = _makeSong('bk_b', filePath: '/music/bk_b.mp3');
@@ -1875,17 +1976,62 @@ void main() {
         expect(result.favoritesRestored, 1);
         expect(result.playlistsRestored, 1);
 
-        // BUG-PROOF (backup_service.dart:146-157): InsertMode.insertOrIgnore uses
-        // pos = 0..n without offsetting existing max(position), resulting in two
-        // entries both claiming position == 0 in pl_existing.
         final entries = await (db.select(db.playlistEntries)
               ..where((t) => t.playlistId.equals('pl_existing')))
             .get();
+        entries.sort((a, b) => a.position.compareTo(b.position));
         expect(entries, hasLength(2));
-        expect(entries.every((e) => e.position == 0), isTrue);
+        expect(entries.map((e) => e.songId).toList(), ['bk_a', 'bk_b']);
+        expect(entries.map((e) => e.position).toList(), [0, 1]);
       },
     );
   });
+}
+
+class _SpyAudioEffectsDelegate implements NativeAudioEffectsDelegate {
+  final List<
+      ({
+        bool enabled,
+        double bassBoost,
+        double virtualizer,
+        int reverbPreset,
+      })> calls = [];
+
+  @override
+  Future<AudioEffectsCapabilities> attachSession(int audioSessionId) async {
+    return const AudioEffectsCapabilities(
+      bassBoostSupported: true,
+      virtualizerSupported: true,
+      reverbSupported: true,
+      isHardwareSupported: true,
+      hasProbedHardware: true,
+    );
+  }
+
+  @override
+  Future<AudioEffectsCapabilities> setEffects({
+    required bool enabled,
+    required double bassBoost,
+    required double virtualizer,
+    required int reverbPreset,
+  }) async {
+    calls.add((
+      enabled: enabled,
+      bassBoost: bassBoost,
+      virtualizer: virtualizer,
+      reverbPreset: reverbPreset,
+    ));
+    return const AudioEffectsCapabilities(
+      bassBoostSupported: true,
+      virtualizerSupported: true,
+      reverbSupported: true,
+      isHardwareSupported: true,
+      hasProbedHardware: true,
+    );
+  }
+
+  @override
+  Future<void> release() async {}
 }
 
 class _EqualizerSpyPlayerService implements AudioPlayerService {
