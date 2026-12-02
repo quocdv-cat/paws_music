@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/services/audio/equalizer_service.dart';
 import '../../providers/advanced_features_provider.dart';
+import '../../providers/player_provider.dart';
 
 class EqualizerScreen extends ConsumerWidget {
   const EqualizerScreen({super.key});
@@ -23,6 +24,7 @@ class EqualizerScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final eqStateAsync = ref.watch(equalizerStateProvider);
+    final effectsStatus = ref.watch(audioEffectsStatusProvider).asData?.value;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cardColor =
@@ -79,12 +81,59 @@ class EqualizerScreen extends ConsumerWidget {
                   final activeColor = eqState.enabled
                       ? theme.colorScheme.primary
                       : theme.disabledColor;
+                  final eqSupported =
+                      effectsStatus?.equalizerSupported ?? eqState.isHardwareSupported;
+                  final bassSupported = (effectsStatus?.hasProbedHardware == true)
+                      ? effectsStatus!.bassBoostSupported
+                      : eqState.bassBoostSupported;
+                  final virtSupported = (effectsStatus?.hasProbedHardware == true)
+                      ? effectsStatus!.virtualizerSupported
+                      : eqState.virtualizerSupported;
+                  final anyUnsupported = !eqSupported ||
+                      ((effectsStatus?.hasProbedHardware == true) &&
+                          (!bassSupported || !virtSupported));
 
                   return SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                      if (anyUnsupported) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.errorContainer
+                                .withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: theme.colorScheme.error
+                                  .withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 18,
+                                color: theme.colorScheme.error,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Some hardware DSP effects are not supported on this audio output or device.',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       // 1. Master Equalizer Switch Card
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -387,7 +436,9 @@ class EqualizerScreen extends ConsumerWidget {
                               icon: Icons.speaker_rounded,
                               title: 'Bass Boost',
                               value: eqState.bassBoost,
-                              enabled: eqState.enabled,
+                              enabled: eqState.enabled && bassSupported,
+                              unsupportedLabel:
+                                  bassSupported ? null : 'Not supported on device',
                               accentColor: activeColor,
                               onChanged: (val) {
                                 ref
@@ -400,7 +451,9 @@ class EqualizerScreen extends ConsumerWidget {
                               icon: Icons.surround_sound_rounded,
                               title: 'Virtualizer / 3D Audio',
                               value: eqState.virtualizer,
-                              enabled: eqState.enabled,
+                              enabled: eqState.enabled && virtSupported,
+                              unsupportedLabel:
+                                  virtSupported ? null : 'Not supported on device',
                               accentColor: activeColor,
                               onChanged: (val) {
                                 ref
@@ -539,6 +592,7 @@ class _EnhancementSliderRow extends StatelessWidget {
     required this.enabled,
     required this.accentColor,
     required this.onChanged,
+    this.unsupportedLabel,
   });
 
   final IconData icon;
@@ -547,6 +601,7 @@ class _EnhancementSliderRow extends StatelessWidget {
   final bool enabled;
   final Color accentColor;
   final ValueChanged<double> onChanged;
+  final String? unsupportedLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -569,11 +624,24 @@ class _EnhancementSliderRow extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                title,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (unsupportedLabel != null)
+                    Text(
+                      unsupportedLabel!,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                ],
               ),
             ),
             Container(

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 
 import '../../../repositories/history_repository.dart';
 import '../../../repositories/playback_position_repository.dart';
@@ -40,12 +42,26 @@ class PlaybackTracker {
   void _onStateChanged(PlayerStateModel state) {
     final song = state.currentSong;
 
-    // Always track latest position
-    _lastKnownPositionMs = state.position.inMilliseconds;
-
     if (song == null) {
+      _lastKnownPositionMs = 0;
       _stopPositionTimer();
       _currentTrackingSongId = null;
+      return;
+    }
+
+    if (song.id != _currentTrackingSongId) {
+      _currentTrackingSongId = song.id;
+      _lastKnownPositionMs = state.position.inMilliseconds;
+    } else {
+      // Always track latest position
+      _lastKnownPositionMs = state.position.inMilliseconds;
+    }
+
+    // Clear saved resume position when track completes naturally
+    if (state.processingState == ProcessingState.completed) {
+      _stopPositionTimer();
+      _lastKnownPositionMs = 0;
+      unawaited(_clearPositionSafely(song.id));
       return;
     }
 
@@ -53,7 +69,7 @@ class PlaybackTracker {
     if (song.id != _lastRecordedSongId && state.isPlaying) {
       _lastRecordedSongId = song.id;
       _currentTrackingSongId = song.id;
-      _recordSongPlayed(song.id);
+      unawaited(_recordSongPlayed(song.id));
     }
 
     // Started playing (resume) — start periodic position saving
@@ -64,32 +80,41 @@ class PlaybackTracker {
 
     // Paused — save position immediately, stop timer
     if (!state.isPlaying && _positionSaveTimer != null) {
-      _saveCurrentPosition();
+      unawaited(_saveCurrentPosition());
       _stopPositionTimer();
     }
+  }
+
+  Future<bool> _songExistsInDatabase(String songId) async {
+    final song = await (database.select(database.musicSongs)
+          ..where((s) => s.id.equals(songId)))
+        .getSingleOrNull();
+    return song != null;
   }
 
   Future<void> _recordSongPlayed(String songId) async {
     if (_disposed) return;
     try {
-      // Record in history
-      await historyRepository.recordPlayedSong(songId);
-      if (_disposed) return;
+      await database.transaction(() async {
+        final song = await (database.select(database.musicSongs)
+              ..where((s) => s.id.equals(songId)))
+            .getSingleOrNull();
+        // Online ytm_* tracks not stored in music_songs must not insert FK rows.
+        if (_disposed || song == null) return;
 
-      // Increment play count
-      final song = await (database.select(database.musicSongs)
-            ..where((s) => s.id.equals(songId)))
-          .getSingleOrNull();
-      if (_disposed) return;
-      if (song != null) {
+        await historyRepository.recordPlayedSong(songId);
+        if (_disposed) return;
+
         await (database.update(database.musicSongs)
               ..where((s) => s.id.equals(songId)))
-            .write(MusicSongsCompanion(
-          playCount: Value(song.playCount + 1),
-        ));
-      }
-    } catch (_) {
-      // Don't crash the player if tracking fails
+            .write(
+          MusicSongsCompanion(
+            playCount: Value(song.playCount + 1),
+          ),
+        );
+      });
+    } catch (e) {
+      debugPrint('[PlaybackTracker] Failed to record song played: $e');
     }
   }
 
@@ -98,7 +123,7 @@ class PlaybackTracker {
     if (_disposed) return;
     _positionSaveTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => _saveCurrentPosition(),
+      (_) => unawaited(_saveCurrentPosition()),
     );
   }
 
@@ -113,10 +138,21 @@ class PlaybackTracker {
     if (songId == null || _lastKnownPositionMs <= 0) return;
 
     try {
-      await playbackPositionRepository.savePosition(songId, _lastKnownPositionMs);
-    } catch (_) {
-      // Don't crash the player if saving position fails
+      if (!await _songExistsInDatabase(songId) || _disposed) return;
+      await playbackPositionRepository.savePosition(
+        songId,
+        _lastKnownPositionMs,
+      );
+    } catch (e) {
+      debugPrint('[PlaybackTracker] Failed to save playback position: $e');
     }
+  }
+
+  Future<void> _clearPositionSafely(String songId) async {
+    if (_disposed) return;
+    try {
+      await playbackPositionRepository.clearPosition(songId);
+    } catch (_) {}
   }
 
   void dispose() {
