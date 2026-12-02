@@ -244,6 +244,7 @@ class _SmoothPlaybackPositionScopeState
     extends ConsumerState<SmoothPlaybackPositionScope>
     with SingleTickerProviderStateMixin {
   late final SmoothPlaybackPositionController _controller;
+  String? _lastSongId;
 
   @override
   void initState() {
@@ -257,6 +258,7 @@ class _SmoothPlaybackPositionScopeState
     final isBuffering = processingState == ProcessingState.buffering ||
         processingState == ProcessingState.loading;
 
+    _lastSongId = song?.id;
     _controller = SmoothPlaybackPositionController(
       vsync: this,
       initialPosition: progress?.position ?? Duration.zero,
@@ -313,20 +315,39 @@ class _SmoothPlaybackPositionScopeState
     ref.listen(currentSongProvider, (prev, next) {
       final song = next.asData?.value;
       if (song == null) {
+        _lastSongId = null;
         _controller.reset();
         return;
       }
-      final prevId = prev?.asData?.value?.id;
-      if (prevId != song.id) {
-        final progress = ref.read(playbackProgressProvider).asData?.value;
-        _controller.sync(
-          trackId: song.id,
-          position: progress?.position ?? Duration.zero,
-          duration: progress?.duration ??
-              (song.duration > 0
-                  ? Duration(milliseconds: song.duration)
-                  : Duration.zero),
-        );
+      final newSongId = song.id;
+      if (newSongId != _lastSongId) {
+        final hadPreviousSong = _lastSongId != null;
+        _lastSongId = newSongId;
+        final songDuration = song.duration > 0
+            ? Duration(milliseconds: song.duration)
+            : Duration.zero;
+        if (hadPreviousSong) {
+          // On track change, never carry over the previous track's non-zero
+          // position before playbackProgressProvider emits the reset position.
+          final progress = ref.read(playbackProgressProvider).asData?.value;
+          final rawPosition = progress?.position;
+          final resetPosition =
+              (rawPosition != null && rawPosition <= const Duration(milliseconds: 250))
+                  ? rawPosition
+                  : Duration.zero;
+          _controller.sync(
+            trackId: newSongId,
+            position: resetPosition,
+            duration: songDuration,
+          );
+        } else {
+          final progress = ref.read(playbackProgressProvider).asData?.value;
+          _controller.sync(
+            trackId: newSongId,
+            position: progress?.position ?? Duration.zero,
+            duration: progress?.duration ?? songDuration,
+          );
+        }
       }
     });
 

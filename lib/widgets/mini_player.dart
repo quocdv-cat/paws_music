@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../core/animation/app_motion.dart';
 import '../core/constants/app_constants.dart';
 import '../models/song.dart';
 import '../providers/player_provider.dart';
+import '../providers/settings_provider.dart';
 import 'animated_play_pause_button.dart';
 import 'artwork_image.dart';
 import 'glass_container.dart';
@@ -20,7 +22,10 @@ class MiniPlayer extends ConsumerWidget {
     final currentSong = ref.watch(
       currentSongProvider.select((async) => async.asData?.value),
     );
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final appearance = ref.watch(
+      appearanceSettingsProvider.select((async) => async.asData?.value),
+    );
+    final disableAnimations = AppMotion.shouldReduceMotion(context, appearance);
 
     return AnimatedSwitcher(
       duration:
@@ -85,7 +90,10 @@ class _MiniPlayerContent extends ConsumerWidget {
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final appearance = ref.watch(
+      appearanceSettingsProvider.select((async) => async.asData?.value),
+    );
+    final disableAnimations = AppMotion.shouldReduceMotion(context, appearance);
 
     return Semantics(
       label: 'Mini player: ${song.title} by ${song.artist}',
@@ -112,6 +120,7 @@ class _MiniPlayerContent extends ConsumerWidget {
           },
           child: _TactilePressScale(
             pressedScale: 0.985,
+            reduceMotion: disableAnimations,
             child: GlassContainer(
               borderRadius: BorderRadius.circular(28),
               tintColor: isDark
@@ -244,6 +253,7 @@ class _MiniPlayerContent extends ConsumerWidget {
                             ),
                             _TactilePressScale(
                               pressedScale: 0.88,
+                              reduceMotion: disableAnimations,
                               child: IconButton(
                                 icon: const Icon(Icons.skip_next_rounded),
                                 iconSize: 26,
@@ -275,7 +285,9 @@ class _MiniPlayerContent extends ConsumerWidget {
                           ],
                         ),
                       ),
-                      _MiniPlayerProgressLine(isBuffering: isBuffering),
+                      RepaintBoundary(
+                        child: _MiniPlayerProgressLine(isBuffering: isBuffering),
+                      ),
                     ],
                   ),
                 ),
@@ -292,10 +304,12 @@ class _TactilePressScale extends StatefulWidget {
   const _TactilePressScale({
     required this.child,
     this.pressedScale = 0.92,
+    this.reduceMotion = false,
   });
 
   final Widget child;
   final double pressedScale;
+  final bool reduceMotion;
 
   @override
   State<_TactilePressScale> createState() => _TactilePressScaleState();
@@ -311,7 +325,8 @@ class _TactilePressScaleState extends State<_TactilePressScale> {
 
   @override
   Widget build(BuildContext context) {
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final disableAnimations =
+        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) => _setPressed(true),
@@ -337,7 +352,10 @@ class _MiniPlayerProgressLine extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final primaryColor = Theme.of(context).colorScheme.primary;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final appearance = ref.watch(
+      appearanceSettingsProvider.select((async) => async.asData?.value),
+    );
+    final disableAnimations = AppMotion.shouldReduceMotion(context, appearance);
 
     if (isBuffering) {
       return LinearProgressIndicator(

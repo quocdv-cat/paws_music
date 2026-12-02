@@ -1,6 +1,37 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/animation/app_motion.dart';
+import '../providers/settings_provider.dart';
+
+Widget _buildWithReduceMotion(
+  BuildContext context,
+  Widget Function(BuildContext context, bool reduceMotion) builder,
+) {
+  var hasScope = false;
+  try {
+    ProviderScope.containerOf(context, listen: false);
+    hasScope = true;
+  } catch (_) {
+    hasScope = false;
+  }
+
+  if (hasScope) {
+    return Consumer(
+      builder: (context, ref, _) {
+        final appearance = ref.watch(
+          appearanceSettingsProvider.select((s) => s.asData?.value),
+        );
+        final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+        return builder(context, reduceMotion);
+      },
+    );
+  }
+
+  return builder(context, AppMotion.shouldReduceMotion(context));
+}
 
 /// A performance-optimized widget for rendering artwork images.
 ///
@@ -34,8 +65,14 @@ class ArtworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return _buildWithReduceMotion(
+      context,
+      (context, disableAnimations) => _buildImage(context, disableAnimations),
+    );
+  }
+
+  Widget _buildImage(BuildContext context, bool disableAnimations) {
     final theme = Theme.of(context);
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
 
     final targetCacheWidth = effectiveWidth.isFinite
@@ -192,45 +229,49 @@ class AnimatedArtworkSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final effectiveKey = artworkKey ?? ValueKey<String?>(artworkPath);
+    return _buildWithReduceMotion(
+      context,
+      (context, disableAnimations) {
+        final effectiveKey = artworkKey ?? ValueKey<String?>(artworkPath);
 
-    final content = child != null
-        ? KeyedSubtree(key: effectiveKey, child: child!)
-        : ArtworkImage(
-            key: effectiveKey,
-            artworkPath: artworkPath,
-            size: size,
-            width: width,
-            height: height,
-            fit: fit,
-            borderRadius: borderRadius,
-            placeholder: placeholder,
-            iconSize: iconSize,
-          );
+        final content = child != null
+            ? KeyedSubtree(key: effectiveKey, child: child!)
+            : ArtworkImage(
+                key: effectiveKey,
+                artworkPath: artworkPath,
+                size: size,
+                width: width,
+                height: height,
+                fit: fit,
+                borderRadius: borderRadius,
+                placeholder: placeholder,
+                iconSize: iconSize,
+              );
 
-    return AnimatedSwitcher(
-      duration: disableAnimations ? Duration.zero : duration,
-      reverseDuration: disableAnimations ? Duration.zero : duration,
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, animation) {
-        if (disableAnimations) return child;
-        final scaleAnimation = Tween<double>(
-          begin: transitionScale,
-          end: 1.0,
-        ).animate(
-          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-        );
-        return FadeTransition(
-          opacity: animation,
-          child: ScaleTransition(
-            scale: scaleAnimation,
-            child: child,
-          ),
+        return AnimatedSwitcher(
+          duration: disableAnimations ? Duration.zero : duration,
+          reverseDuration: disableAnimations ? Duration.zero : duration,
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            if (disableAnimations) return child;
+            final scaleAnimation = Tween<double>(
+              begin: transitionScale,
+              end: 1.0,
+            ).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+            );
+            return FadeTransition(
+              opacity: animation,
+              child: ScaleTransition(
+                scale: scaleAnimation,
+                child: child,
+              ),
+            );
+          },
+          child: content,
         );
       },
-      child: content,
     );
   }
 }

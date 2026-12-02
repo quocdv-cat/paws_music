@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/animation/app_motion.dart';
 import '../../core/animation/smooth_playback_position.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
@@ -52,7 +53,12 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final appearance = ref.watch(appearanceSettingsProvider).value;
     final usePureBlack = (appearance?.usePureBlack ?? false) && isDark;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final backgroundBlurSigma = AppMotion.resolveBackgroundBlur(
+      appearance?.backgroundBlurIntensity ?? 1.0,
+      baseBlur: 34.0,
+      reduceMotion: reduceMotion,
+    );
     final isVi = strings.language == AppLanguage.vi;
 
     return Scaffold(
@@ -122,15 +128,25 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                   ),
                 ),
                 Positioned.fill(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 34.0, sigmaY: 34.0),
-                    child: Container(
-                      color: isDark
-                          ? Colors.black.withValues(alpha: 0.62)
-                          : theme.scaffoldBackgroundColor
-                              .withValues(alpha: 0.72),
-                    ),
-                  ),
+                  child: backgroundBlurSigma > 0.0
+                      ? BackdropFilter(
+                          filter: ImageFilter.blur(
+                            sigmaX: backgroundBlurSigma,
+                            sigmaY: backgroundBlurSigma,
+                          ),
+                          child: Container(
+                            color: isDark
+                                ? Colors.black.withValues(alpha: 0.62)
+                                : theme.scaffoldBackgroundColor
+                                    .withValues(alpha: 0.72),
+                          ),
+                        )
+                      : Container(
+                          color: isDark
+                              ? Colors.black.withValues(alpha: 0.72)
+                              : theme.scaffoldBackgroundColor
+                                  .withValues(alpha: 0.82),
+                        ),
                 ),
               ],
 
@@ -178,8 +194,13 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                                       ? Duration(milliseconds: song.duration)
                                       : null,
                                   accentColor: theme.colorScheme.primary,
-                                  enableAnimation: true,
+                                  enableAnimation:
+                                      appearance?.enableLyricsAnimation ?? true,
                                   reduceMotion: reduceMotion,
+                                  glowIntensity: appearance?.glowIntensity ??
+                                      AppMotion.defaultGlowIntensity,
+                                  animationSpeed:
+                                      appearance?.lyricsAnimationSpeed ?? 1.0,
                                   immersiveLightText: isDark,
                                   padding: EdgeInsets.fromLTRB(
                                     22,

@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/animation/app_motion.dart';
+import '../providers/settings_provider.dart';
+import '../repositories/settings_repository.dart';
 
 class AnimatedFavoriteButton extends StatefulWidget {
   const AnimatedFavoriteButton({
@@ -31,9 +36,15 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
     ratio: 0.52,
   );
 
+  static const Duration _pendingTapSuppressWindow = Duration(seconds: 2);
+
   late final AnimationController _controller;
+  ProviderContainer? _subscribedContainer;
+  ProviderSubscription<AsyncValue<AppearanceSettings>>? _appearanceSub;
+  AppearanceSettings? _appearance;
   bool _disableAnimations = false;
-  bool _suppressNextUpdateSpring = false;
+  bool? _pendingTapTarget;
+  DateTime? _pendingTapAt;
 
   @override
   void initState() {
@@ -47,7 +58,37 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    ProviderContainer? container;
+    try {
+      container = ProviderScope.containerOf(context, listen: false);
+    } catch (_) {
+      container = null;
+    }
+
+    if (!identical(container, _subscribedContainer)) {
+      _appearanceSub?.close();
+      _appearanceSub = null;
+      _subscribedContainer = container;
+      if (container != null) {
+        _appearance = container.read(appearanceSettingsProvider).asData?.value;
+        _appearanceSub = container.listen<AsyncValue<AppearanceSettings>>(
+          appearanceSettingsProvider,
+          (_, next) {
+            final nextAppearance = next.asData?.value;
+            if (!mounted || nextAppearance == _appearance) return;
+            _appearance = nextAppearance;
+            _syncReduceMotion();
+          },
+        );
+      } else {
+        _appearance = null;
+      }
+    }
+    _syncReduceMotion();
+  }
+
+  void _syncReduceMotion() {
+    _disableAnimations = AppMotion.shouldReduceMotion(context, _appearance);
     if (_disableAnimations && _controller.value != 1.0) {
       _controller.value = 1.0;
     }
@@ -74,10 +115,21 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
   void didUpdateWidget(covariant AnimatedFavoriteButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isFavorite != widget.isFavorite) {
-      if (_suppressNextUpdateSpring) {
-        _suppressNextUpdateSpring = false;
+      final pendingTarget = _pendingTapTarget;
+      final pendingAt = _pendingTapAt;
+      final withinWindow = pendingAt != null &&
+          DateTime.now().difference(pendingAt) <= _pendingTapSuppressWindow;
+      if (pendingTarget != null &&
+          withinWindow &&
+          widget.isFavorite == pendingTarget) {
+        // The tap handler already animated this toggle; skip duplicate bounce
+        // even when async persistence takes longer than one frame (>16ms).
+        _pendingTapTarget = null;
+        _pendingTapAt = null;
         return;
       }
+      _pendingTapTarget = null;
+      _pendingTapAt = null;
       _triggerSpring(
         from: 0.82,
         velocity: widget.isFavorite ? 4.2 : 1.6,
@@ -87,6 +139,9 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
 
   @override
   void dispose() {
+    _appearanceSub?.close();
+    _appearanceSub = null;
+    _subscribedContainer = null;
     _controller.dispose();
     super.dispose();
   }
@@ -106,11 +161,9 @@ class _AnimatedFavoriteButtonState extends State<AnimatedFavoriteButton>
   }
 
   void _handleTap() {
-    _suppressNextUpdateSpring = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _suppressNextUpdateSpring = false;
-    });
     final willBeFavorite = !widget.isFavorite;
+    _pendingTapTarget = willBeFavorite;
+    _pendingTapAt = DateTime.now();
     _triggerSpring(
       from: _controller.value.clamp(0.78, 1.0),
       velocity: willBeFavorite ? 4.2 : 1.8,

@@ -5,12 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/animation/app_motion.dart';
 import '../../core/services/update/update_models.dart';
 import '../../providers/update_provider.dart';
+import '../../repositories/settings_repository.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/mini_player.dart';
 import '../../widgets/update_dialog.dart';
-import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 
 import '../../screens/albums/album_screen.dart';
@@ -35,12 +36,23 @@ import '../../screens/statistics/statistics_screen.dart';
 import '../constants/app_constants.dart';
 
 class AppRouter {
+  static bool _shouldReduceMotion(BuildContext context) {
+    AppearanceSettings? appearance;
+    try {
+      final container = ProviderScope.containerOf(context, listen: false);
+      appearance = container.read(appearanceSettingsProvider).asData?.value;
+    } catch (_) {
+      // Allow router page helpers to be tested without a ProviderScope ancestor.
+    }
+    return AppMotion.shouldReduceMotion(context, appearance);
+  }
+
   static CustomTransitionPage<void> buildSlideFadePage({
     required BuildContext context,
     required GoRouterState state,
     required Widget child,
   }) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = _shouldReduceMotion(context);
     return CustomTransitionPage<void>(
       key: state.pageKey,
       transitionDuration:
@@ -49,7 +61,7 @@ class AppRouter {
           reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
       child: child,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        if (MediaQuery.disableAnimationsOf(context)) return child;
+        if (_shouldReduceMotion(context)) return child;
         final curved = CurvedAnimation(
           parent: animation,
           curve: Curves.easeOutCubic,
@@ -80,7 +92,7 @@ class AppRouter {
     required GoRouterState state,
     required Widget child,
   }) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = _shouldReduceMotion(context);
     return CustomTransitionPage<void>(
       key: state.pageKey,
       transitionDuration:
@@ -89,7 +101,7 @@ class AppRouter {
           reduceMotion ? Duration.zero : const Duration(milliseconds: 250),
       child: child,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        if (MediaQuery.disableAnimationsOf(context)) return child;
+        if (_shouldReduceMotion(context)) return child;
         final curved = CurvedAnimation(
           parent: animation,
           curve: Curves.easeOutCubic,
@@ -127,7 +139,7 @@ class AppRouter {
     required GoRouterState state,
     required Widget child,
   }) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = _shouldReduceMotion(context);
     return CustomTransitionPage<void>(
       key: state.pageKey,
       transitionDuration:
@@ -136,7 +148,7 @@ class AppRouter {
           reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
       child: child,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        if (MediaQuery.disableAnimationsOf(context)) return child;
+        if (_shouldReduceMotion(context)) return child;
         final fade = CurvedAnimation(
           parent: animation,
           curve: Curves.easeOutCubic,
@@ -369,9 +381,11 @@ class _AppShellState extends ConsumerState<AppShell>
   @override
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
-    final hasCurrentSong = ref.watch(hasCurrentSongProvider).asData?.value ?? false;
     final strings = ref.watch(appStringsProvider);
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final appearance = ref.watch(
+      appearanceSettingsProvider.select((s) => s.asData?.value),
+    );
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
 
     ref.listen<UpdateState>(updateStateProvider, (previous, next) {
       if (next.isMandatory &&
@@ -416,26 +430,11 @@ class _AppShellState extends ConsumerState<AppShell>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AnimatedSwitcher(
-                    duration: disableAnimations
-                        ? Duration.zero
-                        : const Duration(milliseconds: 260),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) => disableAnimations
-                        ? child
-                        : SizeTransition(
-                            sizeFactor: animation,
-                            axisAlignment: -1.0,
-                            child: child,
-                          ),
-                    child: hasCurrentSong
-                        ? const MiniPlayer(key: ValueKey('mini_player'))
-                        : const SizedBox.shrink(key: ValueKey('mini_player_empty')),
-                  ),
+                  const MiniPlayer(),
                   _FloatingPillNavBar(
                     selectedIndex: selectedIndex,
                     labels: labels,
+                    reduceMotion: reduceMotion,
                     onDestinationSelected: (index) {
                       HapticFeedback.selectionClick();
                       final destination = appNavigationItems[index];
@@ -457,11 +456,13 @@ class _FloatingPillNavBar extends StatelessWidget {
     required this.selectedIndex,
     required this.labels,
     required this.onDestinationSelected,
+    this.reduceMotion = false,
   });
 
   final int selectedIndex;
   final List<String> labels;
   final ValueChanged<int> onDestinationSelected;
+  final bool reduceMotion;
 
   @override
   Widget build(BuildContext context) {
@@ -490,6 +491,7 @@ class _FloatingPillNavBar extends StatelessWidget {
                       icon: appNavigationItems[i].icon,
                       selectedIcon: appNavigationItems[i].selectedIcon,
                       selected: i == selectedIndex,
+                      reduceMotion: reduceMotion,
                       onTap: () => onDestinationSelected(i),
                     ),
                   ),
@@ -510,6 +512,7 @@ class _FloatingNavItem extends StatelessWidget {
     required this.selectedIcon,
     required this.selected,
     required this.onTap,
+    this.reduceMotion = false,
   });
 
   final String label;
@@ -517,13 +520,15 @@ class _FloatingNavItem extends StatelessWidget {
   final IconData selectedIcon;
   final bool selected;
   final VoidCallback onTap;
+  final bool reduceMotion;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final activeColor = colorScheme.onSurface;
     final inactiveColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final disableAnimations =
+        reduceMotion || MediaQuery.disableAnimationsOf(context);
 
     return Semantics(
       label: label,

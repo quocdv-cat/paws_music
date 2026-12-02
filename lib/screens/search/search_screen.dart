@@ -592,18 +592,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             padding: const EdgeInsets.only(bottom: 8),
             child: _SquareResultCard(
               isDark: isDark,
-              leading: CircleAvatar(
-                radius: 24,
+              leading: _buildArtistAvatar(
+                context: context,
+                artworkPath: artist.artworkPath,
                 backgroundColor: isDark
                     ? const Color(0xFF22222C)
                     : theme.colorScheme.primaryContainer,
-                backgroundImage:
-                    artist.artworkPath != null && artist.artworkPath!.isNotEmpty
-                        ? FileImage(File(artist.artworkPath!))
-                        : null,
-                child: artist.artworkPath == null || artist.artworkPath!.isEmpty
-                    ? const Icon(Icons.person_rounded)
-                    : null,
               ),
               title: artist.name,
               subtitle:
@@ -779,6 +773,32 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           },
         );
       },
+    );
+  }
+
+  Widget _buildArtistAvatar({
+    required BuildContext context,
+    required String? artworkPath,
+    required Color backgroundColor,
+  }) {
+    final trimmed = artworkPath?.trim();
+    ImageProvider? imageProvider;
+    if (trimmed != null && trimmed.isNotEmpty) {
+      final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+      final cachePx = (48 * pixelRatio).round().clamp(64, 256);
+      final ImageProvider baseProvider =
+          (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+              ? NetworkImage(trimmed)
+              : FileImage(File(trimmed));
+      imageProvider = ResizeImage(baseProvider, width: cachePx, height: cachePx);
+    }
+
+    return CircleAvatar(
+      radius: 24,
+      backgroundColor: backgroundColor,
+      backgroundImage: imageProvider,
+      onBackgroundImageError: imageProvider != null ? (_, _) {} : null,
+      child: imageProvider == null ? const Icon(Icons.person_rounded) : null,
     );
   }
 

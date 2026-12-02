@@ -372,189 +372,202 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 185),
-          children: [
-            // Top count eyebrow + LIBRARY title + 3 circular action buttons
-            Text(
-              '$totalCollectionCount ${strings.itemsCountWord}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    strings.libraryHeaderUpper,
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.6,
+        child: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Top count eyebrow + LIBRARY title + 3 circular action buttons
+                    Text(
+                      '$totalCollectionCount ${strings.itemsCountWord}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ),
-                _CircleIconButton(
-                  icon: Icons.bar_chart_rounded,
-                  tooltip: 'Listening Statistics',
-                  onTap: () => context.push(AppRoutes.statistics),
-                ),
-                const SizedBox(width: 8),
-                _CircleIconButton(
-                  icon: Icons.add_rounded,
-                  tooltip: 'Add or Scan Music',
-                  onTap: () => _showAddActionSheet(strings),
-                ),
-                const SizedBox(width: 8),
-                _CircleIconButton(
-                  icon: _isGridView
-                      ? Icons.format_list_bulleted_rounded
-                      : Icons.grid_view_rounded,
-                  tooltip: _isGridView ? 'List View' : 'Grid View',
-                  onTap: () => setState(() => _isGridView = !_isGridView),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            // Filter pills row + circular Sort button
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 38,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
+                    const SizedBox(height: 4),
+                    Row(
                       children: [
-                        for (final entry in <( _LibraryFilter, String)>[
-                          (_LibraryFilter.all, strings.filterAll),
-                          (_LibraryFilter.playlists, strings.filterPlaylists),
-                          (_LibraryFilter.artists, strings.filterArtists),
-                          (_LibraryFilter.albums, strings.filterAlbums),
-                          (_LibraryFilter.songs, strings.filterSongs),
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(entry.$2),
-                              selected: _selectedFilter == entry.$1,
-                              showCheckmark: false,
-                              backgroundColor: isDark
-                                  ? const Color(0xFF1A1A22)
-                                  : theme.colorScheme.surfaceContainerHigh,
-                              selectedColor: theme.colorScheme.onSurface,
-                              labelStyle: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                color: _selectedFilter == entry.$1
-                                    ? theme.colorScheme.surface
-                                    : theme.colorScheme.onSurface,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              side: BorderSide.none,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _selectedFilter = entry.$1);
-                              },
+                        Expanded(
+                          child: Text(
+                            strings.libraryHeaderUpper,
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
                             ),
                           ),
+                        ),
+                        _CircleIconButton(
+                          icon: Icons.bar_chart_rounded,
+                          tooltip: 'Listening Statistics',
+                          onTap: () => context.push(AppRoutes.statistics),
+                        ),
+                        const SizedBox(width: 8),
+                        _CircleIconButton(
+                          icon: Icons.add_rounded,
+                          tooltip: 'Add or Scan Music',
+                          onTap: () => _showAddActionSheet(strings),
+                        ),
+                        const SizedBox(width: 8),
+                        _CircleIconButton(
+                          icon: _isGridView
+                              ? Icons.format_list_bulleted_rounded
+                              : Icons.grid_view_rounded,
+                          tooltip: _isGridView ? 'List View' : 'Grid View',
+                          onTap: () => setState(() => _isGridView = !_isGridView),
+                        ),
                       ],
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _CircleIconButton(
-                  icon: Icons.swap_vert_rounded,
-                  tooltip: 'Sort',
-                  onTap: _showSortSheet,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
+                    const SizedBox(height: 14),
 
-            // Inline Pill Search Bar
-            Container(
-              height: 44,
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1A1A22)
-                    : theme.colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: TextField(
-                controller: _searchController,
-                onChanged: (v) => setState(() => _searchQuery = v),
-                decoration: InputDecoration(
-                  hintText: strings.searchInLibrary,
-                  hintStyle: TextStyle(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 14,
-                  ),
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    size: 20,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
-                ),
-              ),
-            ),
+                    // Filter pills row + circular Sort button
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(
+                            height: 38,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              children: [
+                                for (final entry in <(_LibraryFilter, String)>[
+                                  (_LibraryFilter.all, strings.filterAll),
+                                  (_LibraryFilter.playlists, strings.filterPlaylists),
+                                  (_LibraryFilter.artists, strings.filterArtists),
+                                  (_LibraryFilter.albums, strings.filterAlbums),
+                                  (_LibraryFilter.songs, strings.filterSongs),
+                                ])
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: ChoiceChip(
+                                      label: Text(entry.$2),
+                                      selected: _selectedFilter == entry.$1,
+                                      showCheckmark: false,
+                                      backgroundColor: isDark
+                                          ? const Color(0xFF1A1A22)
+                                          : theme.colorScheme.surfaceContainerHigh,
+                                      selectedColor: theme.colorScheme.onSurface,
+                                      labelStyle: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: _selectedFilter == entry.$1
+                                            ? theme.colorScheme.surface
+                                            : theme.colorScheme.onSurface,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      side: BorderSide.none,
+                                      onSelected: (_) {
+                                        HapticFeedback.selectionClick();
+                                        setState(() => _selectedFilter = entry.$1);
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _CircleIconButton(
+                          icon: Icons.swap_vert_rounded,
+                          tooltip: 'Sort',
+                          onTap: _showSortSheet,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
 
-            if (_isScanning) ...[
-              const SizedBox(height: 10),
-              const LinearProgressIndicator(),
-            ],
-            if (_errorMessage != null) ...[
-              const SizedBox(height: 10),
-              Card(
-                color: theme.colorScheme.errorContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        color: theme.colorScheme.onErrorContainer,
+                    // Inline Pill Search Bar
+                    Container(
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF1A1A22)
+                            : theme.colorScheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(22),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          _errorMessage!,
-                          style: TextStyle(
-                            color: theme.colorScheme.onErrorContainer,
+                      child: TextField(
+                        controller: _searchController,
+                        onChanged: (v) => setState(() => _searchQuery = v),
+                        decoration: InputDecoration(
+                          hintText: strings.searchInLibrary,
+                          hintStyle: TextStyle(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            fontSize: 14,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close_rounded, size: 18),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() => _searchQuery = '');
+                                  },
+                                )
+                              : null,
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                        ),
+                      ),
+                    ),
+
+                    if (_isScanning) ...[
+                      const SizedBox(height: 10),
+                      const LinearProgressIndicator(),
+                    ],
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Card(
+                        color: theme.colorScheme.errorContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.error_outline,
+                                color: theme.colorScheme.onErrorContainer,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  _errorMessage!,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
               ),
-            ],
+            ),
 
-            // Content per filter
+            // Content per filter (lazy slivers)
             if (_selectedFilter == _LibraryFilter.all ||
                 _selectedFilter == _LibraryFilter.playlists) ...[
-              if (_selectedFilter == _LibraryFilter.all) ...[
-                _buildFollowedArtistsSection(
-                  strings: strings,
-                  localArtists: localArtists,
-                  ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
-                  queryLower: queryLower,
+              if (_selectedFilter == _LibraryFilter.all)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverToBoxAdapter(
+                    child: _buildFollowedArtistsSection(
+                      strings: strings,
+                      localArtists: localArtists,
+                      ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
+                      queryLower: queryLower,
+                    ),
+                  ),
                 ),
-              ],
-              const SizedBox(height: 18),
-              _buildCollectionsSection(
+              const SliverToBoxAdapter(child: SizedBox(height: 18)),
+              _buildCollectionsSliver(
                 strings: strings,
                 localSongsCount: localSongs.length,
                 downloadedCount: downloadedSongs.length,
@@ -564,20 +577,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 queryLower: queryLower,
                 includeDeviceCards: _selectedFilter == _LibraryFilter.all,
               ),
-            ] else if (_selectedFilter == _LibraryFilter.artists) ...[
-              const SizedBox(height: 16),
-              _buildArtistsFilterView(
+            ] else if (_selectedFilter == _LibraryFilter.artists)
+              _buildArtistsFilterSliver(
                 localArtists: localArtists,
                 ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
                 queryLower: queryLower,
+              )
+            else if (_selectedFilter == _LibraryFilter.albums)
+              _buildAlbumsFilterSliver(localAlbums, queryLower)
+            else if (_selectedFilter == _LibraryFilter.songs)
+              _buildSongsFilterSliver(
+                localSongs,
+                queryLower,
+                songsAsync.isLoading,
               ),
-            ] else if (_selectedFilter == _LibraryFilter.albums) ...[
-              const SizedBox(height: 16),
-              _buildAlbumsFilterView(localAlbums, queryLower),
-            ] else if (_selectedFilter == _LibraryFilter.songs) ...[
-              const SizedBox(height: 12),
-              _buildSongsFilterView(localSongs, queryLower, songsAsync.isLoading),
-            ],
           ],
         ),
       ),
@@ -698,7 +711,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Widget _buildCollectionsSection({
+  Widget _buildSquareCardGridSliver(List<_LibrarySquareCardData> cards) {
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final itemWidth = ((constraints.crossAxisExtent - 14) / 2)
+            .clamp(80.0, double.infinity);
+        final textScaleHeight = MediaQuery.textScalerOf(context).scale(46);
+        final mainAxisExtent = itemWidth + 10 + textScaleHeight;
+        return SliverGrid.builder(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 18,
+            mainAxisExtent: mainAxisExtent,
+          ),
+          itemCount: cards.length,
+          itemBuilder: (context, index) =>
+              _LibraryBigSquareCard(data: cards[index]),
+        );
+      },
+    );
+  }
+
+  Widget _buildCollectionsSliver({
     required AppStrings strings,
     required int localSongsCount,
     required int downloadedCount,
@@ -789,68 +824,60 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     if (cards.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 32),
-        child: EmptyStateView.playlists(onAction: _showCreatePlaylistDialog),
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 32, 16, 185),
+        sliver: SliverToBoxAdapter(
+          child: EmptyStateView.playlists(onAction: _showCreatePlaylistDialog),
+        ),
       );
     }
 
     if (!_isGridView) {
-      return Column(
-        children: cards.map((c) {
-          return ListTile(
-            contentPadding: const EdgeInsets.symmetric(vertical: 4),
-            leading: c.artworkPath != null
-                ? ArtworkImage(
-                    artworkPath: c.artworkPath,
-                    size: 54,
-                    borderRadius: BorderRadius.circular(14),
-                  )
-                : Container(
-                    width: 54,
-                    height: 54,
-                    decoration: BoxDecoration(
-                      color: c.cardColor,
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 185),
+        sliver: SliverList.builder(
+          itemCount: cards.length,
+          itemBuilder: (context, index) {
+            final c = cards[index];
+            return ListTile(
+              contentPadding: const EdgeInsets.symmetric(vertical: 4),
+              leading: c.artworkPath != null
+                  ? ArtworkImage(
+                      artworkPath: c.artworkPath,
+                      size: 54,
                       borderRadius: BorderRadius.circular(14),
+                    )
+                  : Container(
+                      width: 54,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        color: c.cardColor,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(c.icon, color: c.iconColor, size: 28),
                     ),
-                    child: Icon(c.icon, color: c.iconColor, size: 28),
-                  ),
-            title: Text(
-              c.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            subtitle: c.subtitle != null ? Text(c.subtitle!) : null,
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: c.onTap,
-          );
-        }).toList(),
+              title: Text(
+                c.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: c.subtitle != null ? Text(c.subtitle!) : null,
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: c.onTap,
+            );
+          },
+        ),
       );
     }
 
-    return Column(
-      children: [
-        for (var i = 0; i < cards.length; i += 2) ...[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _LibraryBigSquareCard(data: cards[i])),
-              const SizedBox(width: 14),
-              Expanded(
-                child: i + 1 < cards.length
-                    ? _LibraryBigSquareCard(data: cards[i + 1])
-                    : const SizedBox.shrink(),
-              ),
-            ],
-          ),
-          if (i + 2 < cards.length) const SizedBox(height: 18),
-        ],
-      ],
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 185),
+      sliver: _buildSquareCardGridSliver(cards),
     );
   }
 
-  Widget _buildArtistsFilterView({
+  Widget _buildArtistsFilterSliver({
     required List<ArtistInfo> localArtists,
     required List<Song> ytmSongs,
     required String queryLower,
@@ -900,32 +927,42 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     if (items.isEmpty) {
-      return EmptyStateView(
-        icon: Icons.person_outline_rounded,
-        title: 'No Artists Found',
-        message: 'Scan your device or sign in to YouTube Music to see artists.',
-        actionLabel: 'Scan Device',
-        onAction: _scanDevice,
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 185),
+        sliver: SliverToBoxAdapter(
+          child: EmptyStateView(
+            icon: Icons.person_outline_rounded,
+            title: 'No Artists Found',
+            message: 'Scan your device or sign in to YouTube Music to see artists.',
+            actionLabel: 'Scan Device',
+            onAction: _scanDevice,
+          ),
+        ),
       );
     }
 
-    return Column(
-      children: items.map((a) {
-        return ListTile(
-          contentPadding: const EdgeInsets.symmetric(vertical: 4),
-          leading: ClipOval(
-            child: ArtworkImage(artworkPath: a.artworkPath, size: 52),
-          ),
-          title: Text(a.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: a.subtitle != null ? Text(a.subtitle!) : null,
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: a.onTap,
-        );
-      }).toList(),
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 185),
+      sliver: SliverList.builder(
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final a = items[index];
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(vertical: 4),
+            leading: ClipOval(
+              child: ArtworkImage(artworkPath: a.artworkPath, size: 52),
+            ),
+            title: Text(a.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: a.subtitle != null ? Text(a.subtitle!) : null,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: a.onTap,
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildAlbumsFilterView(List<AlbumInfo> albums, String queryLower) {
+  Widget _buildAlbumsFilterSliver(List<AlbumInfo> albums, String queryLower) {
     final filtered = queryLower.isEmpty
         ? albums
         : albums
@@ -935,83 +972,81 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             .toList();
 
     if (filtered.isEmpty) {
-      return EmptyStateView(
-        icon: Icons.album_outlined,
-        title: 'No Albums Found',
-        message: 'Scan your device storage to group local tracks into albums.',
-        actionLabel: 'Scan Device',
-        onAction: _scanDevice,
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 185),
+        sliver: SliverToBoxAdapter(
+          child: EmptyStateView(
+            icon: Icons.album_outlined,
+            title: 'No Albums Found',
+            message: 'Scan your device storage to group local tracks into albums.',
+            actionLabel: 'Scan Device',
+            onAction: _scanDevice,
+          ),
+        ),
       );
     }
 
     if (!_isGridView) {
-      return Column(
-        children: filtered.map((album) {
-          return ListTile(
-            contentPadding: const EdgeInsets.symmetric(vertical: 4),
-            leading: ArtworkImage(
-              artworkPath: album.artworkPath,
-              size: 52,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            title: Text(album.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${album.artist} • ${album.songCount} songs'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => context.push(
-              '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
-            ),
-          );
-        }).toList(),
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 185),
+        sliver: SliverList.builder(
+          itemCount: filtered.length,
+          itemBuilder: (context, index) {
+            final album = filtered[index];
+            return ListTile(
+              contentPadding: const EdgeInsets.symmetric(vertical: 4),
+              leading: ArtworkImage(
+                artworkPath: album.artworkPath,
+                size: 52,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              title: Text(
+                album.name,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: Text('${album.artist} • ${album.songCount} songs'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => context.push(
+                '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
+              ),
+            );
+          },
+        ),
       );
     }
 
-    return Column(
-      children: [
-        for (var i = 0; i < filtered.length; i += 2) ...[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _LibraryBigSquareCard(
-                  data: _LibrarySquareCardData(
-                    title: filtered[i].name,
-                    subtitle: filtered[i].artist,
-                    artworkPath: filtered[i].artworkPath,
-                    onTap: () => context.push(
-                      '${AppRoutes.album}?albumName=${Uri.encodeComponent(filtered[i].name)}',
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: i + 1 < filtered.length
-                    ? _LibraryBigSquareCard(
-                        data: _LibrarySquareCardData(
-                          title: filtered[i + 1].name,
-                          subtitle: filtered[i + 1].artist,
-                          artworkPath: filtered[i + 1].artworkPath,
-                          onTap: () => context.push(
-                            '${AppRoutes.album}?albumName=${Uri.encodeComponent(filtered[i + 1].name)}',
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            ],
+    final albumCards = filtered
+        .map(
+          (album) => _LibrarySquareCardData(
+            title: album.name,
+            subtitle: album.artist,
+            artworkPath: album.artworkPath,
+            onTap: () => context.push(
+              '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
+            ),
           ),
-          if (i + 2 < filtered.length) const SizedBox(height: 18),
-        ],
-      ],
+        )
+        .toList(growable: false);
+
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 185),
+      sliver: _buildSquareCardGridSliver(albumCards),
     );
   }
 
-  Widget _buildSongsFilterView(
+  Widget _buildSongsFilterSliver(
     List<Song> songs,
     String queryLower,
     bool isLoading,
   ) {
-    if (isLoading) return const SongListSkeleton(itemCount: 6);
+    if (isLoading) {
+      return const SliverPadding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 185),
+        sliver: SliverToBoxAdapter(
+          child: SongListSkeleton(itemCount: 6),
+        ),
+      );
+    }
 
     var list = queryLower.isEmpty
         ? List<Song>.from(songs)
@@ -1031,23 +1066,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
 
     if (list.isEmpty) {
-      return EmptyStateView.library(onAction: _scanDevice);
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+        sliver: SliverToBoxAdapter(
+          child: EmptyStateView.library(onAction: _scanDevice),
+        ),
+      );
     }
 
-    return Column(
-      children: [
-        for (var i = 0; i < list.length; i++)
-          SongListTile(
-            song: list[i],
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+      sliver: SliverList.builder(
+        itemCount: list.length,
+        itemBuilder: (context, index) {
+          final song = list[index];
+          return SongListTile(
+            song: song,
             showFavoriteButton: true,
-            onTap: () => _playSong(list, i),
+            onTap: () => _playSong(list, index),
             onFavoriteToggle: () async {
-              await ref.read(favoritesRepositoryProvider).toggleFavorite(list[i].id);
+              await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
               ref.invalidate(librarySongsProvider);
               ref.invalidate(favoriteSongsProvider);
             },
-          ),
-      ],
+          );
+        },
+      ),
     );
   }
 }

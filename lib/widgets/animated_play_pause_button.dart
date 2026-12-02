@@ -1,6 +1,11 @@
 // ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/animation/app_motion.dart';
+import '../providers/settings_provider.dart';
+import '../repositories/settings_repository.dart';
 
 class AnimatedPlayPauseButton extends StatefulWidget {
   const AnimatedPlayPauseButton({
@@ -46,6 +51,9 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
   late final AnimationController _iconController;
   late final Animation<double> _iconProgress;
   late final AnimationController _scaleController;
+  ProviderContainer? _subscribedContainer;
+  ProviderSubscription<AsyncValue<AppearanceSettings>>? _appearanceSub;
+  AppearanceSettings? _appearance;
   bool _disableAnimations = false;
 
   @override
@@ -70,7 +78,39 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    ProviderContainer? container;
+    try {
+      container = ProviderScope.containerOf(context, listen: false);
+    } catch (_) {
+      container = null;
+    }
+
+    if (!identical(container, _subscribedContainer)) {
+      _appearanceSub?.close();
+      _appearanceSub = null;
+      _subscribedContainer = container;
+      if (container != null) {
+        _appearance = container.read(appearanceSettingsProvider).asData?.value;
+        _appearanceSub = container.listen<AsyncValue<AppearanceSettings>>(
+          appearanceSettingsProvider,
+          (_, next) {
+            final nextAppearance = next.asData?.value;
+            if (!mounted || nextAppearance == _appearance) return;
+            _appearance = nextAppearance;
+            _syncReduceMotion();
+          },
+        );
+      } else {
+        _appearance = null;
+      }
+    }
+    _syncReduceMotion();
+  }
+
+  void _syncReduceMotion() {
+    _disableAnimations = AppMotion.shouldReduceMotion(context, _appearance);
+    _iconController.duration =
+        _disableAnimations ? Duration.zero : const Duration(milliseconds: 240);
     if (_disableAnimations) {
       _iconController.value = widget.isPlaying ? 1.0 : 0.0;
       _scaleController.value = 1.0;
@@ -93,6 +133,9 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
 
   @override
   void dispose() {
+    _appearanceSub?.close();
+    _appearanceSub = null;
+    _subscribedContainer = null;
     _iconController.dispose();
     _scaleController.dispose();
     super.dispose();

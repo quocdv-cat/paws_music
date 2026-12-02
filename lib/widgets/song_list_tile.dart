@@ -32,13 +32,10 @@ class SongListTile extends StatelessWidget {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: Hero(
-        tag: 'artwork-${song.id}',
-        child: ArtworkImage(
-          artworkPath: song.artworkPath,
-          size: artworkSize,
-          borderRadius: BorderRadius.circular(8),
-        ),
+      leading: ArtworkImage(
+        artworkPath: song.artworkPath,
+        size: artworkSize,
+        borderRadius: BorderRadius.circular(8),
       ),
       title: Text(
         song.title,

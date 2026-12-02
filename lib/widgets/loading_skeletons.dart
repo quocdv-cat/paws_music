@@ -1,4 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/animation/app_motion.dart';
+import '../providers/settings_provider.dart';
+import '../repositories/settings_repository.dart';
 
 class ShimmerSkeleton extends StatefulWidget {
   const ShimmerSkeleton({
@@ -15,6 +20,10 @@ class ShimmerSkeleton extends StatefulWidget {
 class _ShimmerSkeletonState extends State<ShimmerSkeleton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  ProviderContainer? _subscribedContainer;
+  ProviderSubscription<AsyncValue<AppearanceSettings>>? _appearanceSub;
+  AppearanceSettings? _appearance;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -22,17 +31,71 @@ class _ShimmerSkeletonState extends State<ShimmerSkeleton>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    ProviderContainer? container;
+    try {
+      container = ProviderScope.containerOf(context, listen: false);
+    } catch (_) {
+      container = null;
+    }
+
+    if (!identical(container, _subscribedContainer)) {
+      _appearanceSub?.close();
+      _appearanceSub = null;
+      _subscribedContainer = container;
+      if (container != null) {
+        _appearance = container.read(appearanceSettingsProvider).asData?.value;
+        _appearanceSub = container.listen<AsyncValue<AppearanceSettings>>(
+          appearanceSettingsProvider,
+          (_, next) {
+            final nextAppearance = next.asData?.value;
+            if (!mounted || nextAppearance == _appearance) return;
+            setState(() {
+              _appearance = nextAppearance;
+              _syncTicker();
+            });
+          },
+        );
+      } else {
+        _appearance = null;
+      }
+    }
+    _syncTicker();
+  }
+
+  void _syncTicker() {
+    final nextReduce = AppMotion.shouldReduceMotion(context, _appearance);
+    _reduceMotion = nextReduce;
+    if (nextReduce) {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
   }
 
   @override
   void dispose() {
+    _appearanceSub?.close();
+    _appearanceSub = null;
+    _subscribedContainer = null;
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_reduceMotion) {
+      return ExcludeSemantics(child: widget.child);
+    }
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final baseColor = isDark ? const Color(0xFF262A34) : Colors.grey.shade300;
     final highlightColor = isDark ? const Color(0xFF3A404E) : Colors.grey.shade100;

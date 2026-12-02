@@ -4,9 +4,13 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/animation/app_motion.dart';
 import '../../../core/animation/smooth_playback_position.dart';
 import '../../../core/services/lyrics/lrc_parser.dart';
+import '../../../providers/settings_provider.dart';
+import '../../../repositories/settings_repository.dart';
 
 /// High-performance, 60fps synced lyrics motion engine.
 ///
@@ -69,11 +73,16 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
   static const double _minScrollDeltaPx = 6.0;
   static const double _estimatedLineExtent = 78.0;
   static const double _viewportTargetAlignment = 0.42;
+  static const int _maxWordRangeCacheEntries = 128;
 
   late ScrollController _scrollController;
   late bool _ownsScrollController;
   late final ValueNotifier<int> _activeIndexNotifier;
   final Map<int, GlobalKey> _lineKeys = {};
+  final Map<(int, String, int, int), List<LyricWord>> _wordRangeCache = {};
+  ProviderContainer? _subscribedContainer;
+  ProviderSubscription<AsyncValue<AppearanceSettings>>? _appearanceSub;
+  AppearanceSettings? _appearance;
 
   bool _isUserScrolling = false;
   int _lastScrolledIndex = -1;
@@ -94,6 +103,38 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    ProviderContainer? container;
+    try {
+      container = ProviderScope.containerOf(context, listen: false);
+    } catch (_) {
+      container = null;
+    }
+
+    if (!identical(container, _subscribedContainer)) {
+      _appearanceSub?.close();
+      _appearanceSub = null;
+      _subscribedContainer = container;
+      if (container != null) {
+        _appearance = container.read(appearanceSettingsProvider).asData?.value;
+        _appearanceSub = container.listen<AsyncValue<AppearanceSettings>>(
+          appearanceSettingsProvider,
+          (_, next) {
+            final nextAppearance = next.asData?.value;
+            if (!mounted || nextAppearance == _appearance) return;
+            setState(() {
+              _appearance = nextAppearance;
+            });
+          },
+        );
+      } else {
+        _appearance = null;
+      }
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant LyricsMotionEngine oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.positionController != widget.positionController) {
@@ -109,6 +150,7 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
     }
     if (oldWidget.lyrics != widget.lyrics) {
       _lineKeys.clear();
+      _wordRangeCache.clear();
       _lastScrolledIndex = -1;
       _isUserScrolling = false;
     }
@@ -121,12 +163,45 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
 
   @override
   void dispose() {
+    _appearanceSub?.close();
+    _appearanceSub = null;
+    _subscribedContainer = null;
+    _wordRangeCache.clear();
     widget.positionController.removeListener(_onPositionChanged);
     _activeIndexNotifier.dispose();
     if (_ownsScrollController) {
       _scrollController.dispose();
     }
     super.dispose();
+  }
+
+  /// Memoizes parsed word-range lists in a bounded LRU map keyed by
+  /// `(lineIndex, text, startMs, endMs)` so 60fps karaoke frames avoid
+  /// re-running RegExp matching on every tick.
+  List<LyricWord> resolveWordsForRange(
+    int lineIndex,
+    LyricLine line,
+    Duration lineEnd,
+  ) {
+    final key = (
+      lineIndex,
+      line.text,
+      line.timestamp.inMilliseconds,
+      lineEnd.inMilliseconds,
+    );
+    final cached = _wordRangeCache.remove(key);
+    if (cached != null) {
+      _wordRangeCache[key] = cached;
+      return cached;
+    }
+    final resolved = List<LyricWord>.unmodifiable(
+      line.resolveWordsForRange(lineEnd),
+    );
+    if (_wordRangeCache.length >= _maxWordRangeCacheEntries) {
+      _wordRangeCache.remove(_wordRangeCache.keys.first);
+    }
+    _wordRangeCache[key] = resolved;
+    return resolved;
   }
 
   int _computeActiveIndex() {
@@ -205,8 +280,8 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
       return;
     }
 
-    final effectiveReduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final effectiveReduceMotion = widget.reduceMotion ||
+        AppMotion.shouldReduceMotion(context, _appearance);
     if (!widget.enableAnimation || effectiveReduceMotion) {
       _scrollController.jumpTo(clamped);
       return;
@@ -241,8 +316,8 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveReduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final effectiveReduceMotion = widget.reduceMotion ||
+        AppMotion.shouldReduceMotion(context, _appearance);
     final animate = widget.enableAnimation && !effectiveReduceMotion;
 
     if (!widget.lyrics.isSynced) {
@@ -280,8 +355,10 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                   return RepaintBoundary(
                     key: _keyForLine(index),
                     child: _LyricLineRow(
+                      lineIndex: index,
                       line: line,
                       lineEnd: lineEnd,
+                      resolveWords: resolveWordsForRange,
                       totalOffsetMs: widget.lyrics.offsetMs + widget.delayMs,
                       distance: distance,
                       isActive: isActive,
@@ -385,8 +462,10 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
 
 class _LyricLineRow extends StatelessWidget {
   const _LyricLineRow({
+    required this.lineIndex,
     required this.line,
     required this.lineEnd,
+    required this.resolveWords,
     required this.totalOffsetMs,
     required this.distance,
     required this.isActive,
@@ -400,8 +479,11 @@ class _LyricLineRow extends StatelessWidget {
     this.onTap,
   });
 
+  final int lineIndex;
   final LyricLine line;
   final Duration lineEnd;
+  final List<LyricWord> Function(int lineIndex, LyricLine line, Duration lineEnd)
+      resolveWords;
   final int totalOffsetMs;
   final int distance;
   final bool isActive;
@@ -474,8 +556,10 @@ class _LyricLineRow extends StatelessWidget {
         valueListenable: positionController,
         builder: (context, position, _) {
           return _ActiveKaraokeLineText(
+            lineIndex: lineIndex,
             line: line,
             lineEnd: lineEnd,
+            resolveWords: resolveWords,
             position: position,
             totalOffsetMs: totalOffsetMs,
             baseStyle: activeBaseStyle,
@@ -538,8 +622,10 @@ class _LyricLineRow extends StatelessWidget {
 
 class _ActiveKaraokeLineText extends StatelessWidget {
   const _ActiveKaraokeLineText({
+    required this.lineIndex,
     required this.line,
     required this.lineEnd,
+    required this.resolveWords,
     required this.position,
     required this.totalOffsetMs,
     required this.baseStyle,
@@ -550,8 +636,11 @@ class _ActiveKaraokeLineText extends StatelessWidget {
     required this.glowIntensity,
   });
 
+  final int lineIndex;
   final LyricLine line;
   final Duration lineEnd;
+  final List<LyricWord> Function(int lineIndex, LyricLine line, Duration lineEnd)
+      resolveWords;
   final Duration position;
   final int totalOffsetMs;
   final TextStyle baseStyle;
@@ -576,7 +665,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
       );
     }
 
-    final words = line.resolveWordsForRange(lineEnd);
+    final words = resolveWords(lineIndex, line, lineEnd);
     if (words.isEmpty) {
       return Text(
         line.text,

@@ -1,6 +1,7 @@
 // ignore_for_file: deprecated_member_use
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
+import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
@@ -94,12 +96,14 @@ class SettingsScreen extends ConsumerWidget {
         subtitle: updateCardSubtitle,
         highlightBadge: updateState.status == UpdateStatus.updateAvailable,
         onTap: () => _handleManualUpdateCheck(context, ref),
-        onLongPress: () => _showManifestUrlDialog(
-          context,
-          ref,
-          ref.read(updateManifestUrlProvider).asData?.value ??
-              AppUpdateService.defaultManifestUrl,
-        ),
+        onLongPress: kReleaseMode
+            ? null
+            : () => _showManifestUrlDialog(
+                  context,
+                  ref,
+                  ref.read(updateManifestUrlProvider).asData?.value ??
+                      AppUpdateService.defaultManifestUrl,
+                ),
       ),
     ];
 
@@ -439,6 +443,7 @@ class SettingsScreen extends ConsumerWidget {
         final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
         final appearance = ref.watch(appearanceSettingsProvider).value ??
             const AppearanceSettings();
+        final isVi = strings.language == AppLanguage.vi;
 
         return [
           ListTile(
@@ -504,7 +509,7 @@ class SettingsScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
-              'Motion & Lyrics',
+              isVi ? 'Chuyển động & Lời bài hát' : 'Motion & Lyrics',
               style: theme.textTheme.titleSmall?.copyWith(
                 color: theme.colorScheme.primary,
                 fontWeight: FontWeight.w700,
@@ -513,9 +518,11 @@ class SettingsScreen extends ConsumerWidget {
           ),
           SwitchListTile(
             key: const ValueKey('settings_lyrics_animation_switch'),
-            title: const Text('Lyrics Animation'),
-            subtitle: const Text(
-              'Smooth word and line motion synced with playback',
+            title: Text(isVi ? 'Hiệu ứng lời bài hát' : 'Lyrics Animation'),
+            subtitle: Text(
+              isVi
+                  ? 'Chuyển động từng từ và dòng mượt mà theo nhạc'
+                  : 'Smooth word and line motion synced with playback',
             ),
             value: appearance.enableLyricsAnimation,
             onChanged: (_) => ref
@@ -524,9 +531,11 @@ class SettingsScreen extends ConsumerWidget {
           ),
           SwitchListTile(
             key: const ValueKey('settings_reduce_motion_switch'),
-            title: const Text('Reduce Motion'),
-            subtitle: const Text(
-              'Minimize spring physics, blur, and lyrics motion effects',
+            title: Text(isVi ? 'Giảm chuyển động' : 'Reduce Motion'),
+            subtitle: Text(
+              isVi
+                  ? 'Giảm hiệu ứng đàn hồi, làm mờ và chuyển động lời bài hát'
+                  : 'Minimize spring physics, blur, and lyrics motion effects',
             ),
             value: appearance.reduceMotion,
             onChanged: (_) => ref
@@ -539,7 +548,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Glow Intensity'),
+                Text(isVi ? 'Độ phát sáng' : 'Glow Intensity'),
                 Text('${(appearance.glowIntensity * 100).round()}%'),
               ],
             ),
@@ -559,7 +568,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Lyrics Animation Speed'),
+                Text(isVi ? 'Tốc độ hiệu ứng lời' : 'Lyrics Animation Speed'),
                 Text('${appearance.lyricsAnimationSpeed.toStringAsFixed(2)}x'),
               ],
             ),
@@ -579,7 +588,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Background Blur Intensity'),
+                Text(isVi ? 'Độ mờ nền' : 'Background Blur Intensity'),
                 Text('${(appearance.backgroundBlurIntensity * 100).round()}%'),
               ],
             ),
@@ -730,22 +739,23 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.history),
           ),
-          ListTile(
-            leading: const Icon(Icons.link_rounded),
-            title: Text(strings.updateSourceUrl),
-            subtitle: Text(
-              manifestUrlAsync.asData?.value ?? AppUpdateService.defaultManifestUrl,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          if (!kReleaseMode)
+            ListTile(
+              leading: const Icon(Icons.link_rounded),
+              title: Text(strings.updateSourceUrl),
+              subtitle: Text(
+                manifestUrlAsync.asData?.value ?? AppUpdateService.defaultManifestUrl,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.edit_outlined, size: 20),
+              onTap: () => _showManifestUrlDialog(
+                ctx,
+                ref,
+                manifestUrlAsync.asData?.value ??
+                    AppUpdateService.defaultManifestUrl,
+              ),
             ),
-            trailing: const Icon(Icons.edit_outlined, size: 20),
-            onTap: () => _showManifestUrlDialog(
-              ctx,
-              ref,
-              manifestUrlAsync.asData?.value ??
-                  AppUpdateService.defaultManifestUrl,
-            ),
-          ),
           const Divider(),
           permissionsStatusAsync.when(
             loading: () => const SizedBox.shrink(),
@@ -1410,6 +1420,9 @@ class SettingsScreen extends ConsumerWidget {
       ref.invalidate(equalizerStateProvider);
       ref.invalidate(storageStatsProvider);
 
+      final restoredEq = await ref.read(equalizerStateProvider.future);
+      await ref.read(audioPlayerServiceProvider).applyEqualizerState(restoredEq);
+
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1489,6 +1502,7 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     String currentUrl,
   ) async {
+    if (kReleaseMode) return;
     final controller = TextEditingController(text: currentUrl);
     final formKey = GlobalKey<FormState>();
 
