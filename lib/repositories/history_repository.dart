@@ -170,14 +170,13 @@ class HistoryRepository {
 
   /// Get total listening time in milliseconds
   Future<int> getTotalListeningTimeMs() async {
-    final songs = await _db.select(_db.musicSongs).get();
-    var totalMs = 0;
-    for (final song in songs) {
-      if (song.playCount > 0 && song.duration > 0) {
-        totalMs += song.playCount * song.duration;
-      }
-    }
-    return totalMs;
+    // Aggregate in SQLite instead of loading the full music_songs table into RAM.
+    final row = await _db.customSelect(
+      'SELECT COALESCE(SUM(play_count * duration), 0) AS total_ms '
+      'FROM music_songs WHERE play_count > 0 AND duration > 0',
+      readsFrom: {_db.musicSongs},
+    ).getSingle();
+    return row.read<int>('total_ms');
   }
 
   /// Get history size (inner-joined with music_songs)

@@ -1,8 +1,8 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'helpers/just_audio_test_mock.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/models/song.dart';
@@ -68,19 +68,13 @@ void main() {
     );
   }
 
-  setUpAll(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.just_audio.methods'), (call) async {
-      if (call.method == 'init') {
-        return {'id': 'test_player'};
-      }
-      return {};
-    });
+  final justAudioMock = JustAudioTestMock();
 
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.audio_session'), (call) async {
-      return null;
-    });
+  setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    justAudioMock.install();
+    AudioPlayerService.instance;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
   });
 
   setUp(() {

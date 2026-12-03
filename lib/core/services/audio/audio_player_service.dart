@@ -228,6 +228,7 @@ class AudioPlayerService {
   bool _hasPitchOverride = false;
   bool _didRestoreQueueOnStartup = false;
   bool _didStartupResume = false;
+  int? _pendingRestorePositionMs;
 
   // Audio session interruption / ducking state
   bool _isDucking = false;
@@ -702,6 +703,7 @@ class AudioPlayerService {
 
   Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
     _hasUserInteraction = true;
+    _pendingRestorePositionMs = null;
     if (songs.isEmpty) {
       await clearQueue();
       return;
@@ -754,12 +756,18 @@ class AudioPlayerService {
     if (s.currentSong != null &&
         _player.processingState == ProcessingState.idle &&
         _queue.isNotEmpty) {
+      final pendingPosMs = _pendingRestorePositionMs;
+      _pendingRestorePositionMs = null;
       final retryIndex = s.currentIndex.clamp(0, _queue.length - 1);
       await _loadIndex(retryIndex);
       if (_isDisposed ||
           _queue.isEmpty ||
           _stateController.value.lastError != null) {
         return;
+      }
+      if (pendingPosMs != null && pendingPosMs > 0) {
+        await seek(Duration(milliseconds: pendingPosMs));
+        if (_isDisposed || _queue.isEmpty) return;
       }
     }
     try {
@@ -790,6 +798,7 @@ class AudioPlayerService {
     _isUpdatingSource = false;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
+    _pendingRestorePositionMs = null;
     _isDucking = false;
     try {
       await _player.stop();
@@ -987,7 +996,24 @@ class AudioPlayerService {
     _didStartupResume = true;
 
     final s = _stateController.value;
-    if (s.currentSong == null) return;
+    final current = s.currentSong;
+    if (current == null) return;
+
+    // Defer cold-start network stream resolution for online ytm:// tracks so
+    // launching offline never triggers failed requests or spurious errors.
+    if (current.filePath.startsWith('ytm://') &&
+        _player.processingState == ProcessingState.idle) {
+      if (_pendingRestorePositionMs == null &&
+          s.position == Duration.zero &&
+          fallbackPositionMs != null &&
+          fallbackPositionMs > 0) {
+        _pendingRestorePositionMs = fallbackPositionMs;
+        _emitState(
+          s.copyWith(position: Duration(milliseconds: fallbackPositionMs)),
+        );
+      }
+      return;
+    }
 
     if (s.position == Duration.zero &&
         fallbackPositionMs != null &&
@@ -1236,6 +1262,7 @@ class AudioPlayerService {
     _isUpdatingSource = false;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
+    _pendingRestorePositionMs = null;
     _isDucking = false;
     _activeWindowSlot = 0;
     _activeWindowLength = 0;
@@ -1841,6 +1868,17 @@ class AudioPlayerService {
     } catch (_) {}
   }
 
+  @visibleForTesting
+  Future<void> restoreQueueStateForTest(
+    SharedPreferences prefs, {
+    bool resetUserInteraction = true,
+  }) async {
+    if (resetUserInteraction) {
+      _hasUserInteraction = false;
+    }
+    await _restoreQueueState(prefs);
+  }
+
   Future<void> _restoreQueueState(SharedPreferences prefs) async {
     try {
       if (_hasUserInteraction || _isDisposed || _queue.isNotEmpty) return;
@@ -1861,6 +1899,28 @@ class AudioPlayerService {
         ..addAll(list);
       _rebuildShuffledOrder(anchorIndex: savedIdx);
       _didRestoreQueueOnStartup = true;
+
+      final restoredSong = list[savedIdx];
+      if (restoredSong.filePath.startsWith('ytm://')) {
+        // Offline-first: do NOT eagerly resolve online YTM stream on cold start.
+        _pendingRestorePositionMs =
+            (_resumePlayback && savedPosMs > 0) ? savedPosMs : null;
+        _emitState(
+          _stateController.value.copyWith(
+            queue: List.unmodifiable(_queue),
+            currentSong: restoredSong,
+            currentIndex: savedIdx,
+            position: Duration(milliseconds: _pendingRestorePositionMs ?? 0),
+            duration: restoredSong.duration > 0
+                ? Duration(milliseconds: restoredSong.duration)
+                : Duration.zero,
+            isPlaying: false,
+            processingState: ProcessingState.idle,
+            clearError: true,
+          ),
+        );
+        return;
+      }
 
       await _loadIndex(savedIdx, silentError: true);
       if (_hasUserInteraction || _isDisposed) return;

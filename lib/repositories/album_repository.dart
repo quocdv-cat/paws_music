@@ -64,18 +64,39 @@ class AlbumRepository {
     );
   }
 
+  /// Aggregates albums directly in SQLite (GROUP BY) so large libraries are
+  /// never loaded row-by-row into Dart memory.
   Future<List<AlbumInfo>> getAlbums() async {
-    final rows = await database.select(database.musicSongs).get();
-    final albumMap = <String, List<MusicSong>>{};
-
-    for (final song in rows) {
-      final key = _normalizeAlbumKey(song.album);
-      albumMap.putIfAbsent(key, () => []).add(song);
-    }
+    final rows = await database.customSelect(
+      '''
+      SELECT
+        CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END AS album_key,
+        COUNT(*) AS song_count,
+        COALESCE(SUM(duration), 0) AS total_duration,
+        COALESCE(MIN(CASE WHEN year > 0 THEN year END), 0) AS album_year,
+        MAX(CASE WHEN TRIM(album_artist) <> '' AND TRIM(album_artist) <> 'Unknown Artist'
+                 THEN TRIM(album_artist) END) AS album_artist_name,
+        MAX(CASE WHEN TRIM(artist) <> '' THEN TRIM(artist) END) AS artist_name,
+        MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
+                 THEN artwork_path END) AS artwork
+      FROM music_songs
+      GROUP BY album_key
+      ''',
+      readsFrom: {database.musicSongs},
+    ).get();
 
     final albums = [
-      for (final entry in albumMap.entries)
-        _buildAlbumInfo(entry.key, entry.value),
+      for (final row in rows)
+        AlbumInfo(
+          name: row.read<String>('album_key'),
+          artist: row.readNullable<String>('album_artist_name') ??
+              row.readNullable<String>('artist_name') ??
+              'Unknown Artist',
+          year: row.read<int>('album_year'),
+          songCount: row.read<int>('song_count'),
+          totalDurationMs: row.read<int>('total_duration'),
+          artworkPath: row.readNullable<String>('artwork'),
+        ),
     ];
 
     albums.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

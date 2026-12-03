@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:paws_music/core/animation/app_motion.dart';
 import 'package:paws_music/core/animation/smooth_playback_position.dart';
 import 'package:paws_music/core/constants/app_constants.dart';
@@ -34,6 +35,8 @@ import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/advanced_features_provider.dart';
 import 'package:paws_music/providers/database_provider.dart';
+import 'package:paws_music/providers/discovery_provider.dart';
+import 'package:paws_music/providers/library_provider.dart';
 import 'package:paws_music/providers/lyrics_provider.dart';
 import 'package:paws_music/providers/online_music_provider.dart';
 import 'package:paws_music/providers/player_provider.dart';
@@ -46,6 +49,7 @@ import 'package:paws_music/repositories/lyrics_repository.dart';
 import 'package:paws_music/repositories/playback_position_repository.dart';
 import 'package:paws_music/repositories/playlist_repository.dart';
 import 'package:paws_music/repositories/settings_repository.dart';
+import 'package:paws_music/repositories/smart_playlist_repository.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:paws_music/screens/favorites/favorites_screen.dart';
 import 'package:paws_music/screens/player/player_screen.dart';
@@ -819,6 +823,7 @@ void main() {
         addTearDown(() async {
           container.dispose();
           await playerService.applyPlaybackSettings(
+            resumePlayback: true,
             rememberQueue: true,
             defaultShuffle: false,
             defaultRepeat: 'off',
@@ -1983,6 +1988,115 @@ void main() {
         expect(entries, hasLength(2));
         expect(entries.map((e) => e.songId).toList(), ['bk_a', 'bk_b']);
         expect(entries.map((e) => e.position).toList(), [0, 1]);
+      },
+    );
+
+    test(
+      'REGRESSION-FIX (P0 #22): SQL aggregations accurately compute albums, artists, smart playlists, listening time, and detailedStatisticsProvider',
+      () async {
+        await songRepo.upsertSongs([
+          _makeSong(
+            'sql_1',
+            title: 'Alpha',
+            artist: '  Artist A  ',
+            album: ' Album X ',
+            duration: 180000,
+            playCount: 5,
+            isFavorite: true,
+          ),
+          _makeSong(
+            'sql_2',
+            title: 'Beta',
+            artist: 'Artist A',
+            album: 'Album Y',
+            duration: 360000,
+            playCount: 2,
+          ),
+          _makeSong(
+            'sql_3',
+            title: 'Gamma',
+            artist: '',
+            album: '',
+            duration: 120000,
+            playCount: 0,
+          ),
+        ]);
+
+        final albums = await AlbumRepository(db).getAlbums();
+        expect(albums.map((a) => a.name).toSet(), {'Album X', 'Album Y', 'Unknown Album'});
+        expect(albums.firstWhere((a) => a.name == 'Album Y').totalDurationMs, 360000);
+
+        final artists = await ArtistRepository(db).getArtists();
+        final artistA = artists.firstWhere((a) => a.name == 'Artist A');
+        expect(artistA.songCount, 2);
+        expect(artistA.albumCount, 2);
+
+        final totalMs = await historyRepo.getTotalListeningTimeMs();
+        expect(totalMs, 5 * 180000 + 2 * 360000);
+
+        final smartLists = await SmartPlaylistRepository(songRepo).getSmartPlaylists();
+        final mostPlayed = smartLists.firstWhere((p) => p.type == SmartPlaylistType.mostPlayed);
+        expect(mostPlayed.songs.map((s) => s.id).toList(), ['sql_1', 'sql_2']);
+        final longTracks = smartLists.firstWhere((p) => p.type == SmartPlaylistType.longTracks);
+        expect(longTracks.songs.map((s) => s.id).toList(), ['sql_2']);
+
+        final container = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            songRepositoryProvider.overrideWithValue(songRepo),
+            albumRepositoryProvider.overrideWithValue(AlbumRepository(db)),
+            artistRepositoryProvider.overrideWithValue(ArtistRepository(db)),
+            historyRepositoryProvider.overrideWithValue(historyRepo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final stats = await container.read(detailedStatisticsProvider.future);
+        expect(stats.totalSongs, 3);
+        expect(stats.totalAlbums, 3);
+        expect(stats.totalArtists, 2);
+        expect(stats.totalListeningTimeMs, totalMs);
+        expect(stats.mostPlayedSong?.id, 'sql_1');
+        expect(stats.mostPlayedArtist?.key, 'Artist A');
+        expect(stats.mostPlayedArtist?.value, 7);
+        expect(stats.mostPlayedAlbum?.key, 'Album X');
+        expect(stats.mostPlayedAlbum?.value, 5);
+      },
+    );
+
+    test(
+      'REGRESSION-FIX (P0 #30): _restoreQueueState defers online ytm:// stream resolution until explicit play()',
+      () async {
+        final playerSvc = AudioPlayerService.instance;
+        await playerSvc.applyPlaybackSettings(
+          resumePlayback: true,
+          rememberQueue: true,
+        );
+        await playerSvc.clearQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        justAudioMock.clearCalls();
+
+        final ytmSong = _makeSong(
+          'ytm_cold_1',
+          filePath: 'ytm://dQw4w9WgXcQ',
+          duration: 213000,
+        );
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': jsonEncode([ytmSong.toJson()]),
+          'player_saved_index': 0,
+          'player_saved_position_ms': 42000,
+        });
+        final prefs = await SharedPreferences.getInstance();
+
+        await playerSvc.restoreQueueStateForTest(prefs);
+
+        // Must NOT trigger just_audio load or network resolution during startup restore
+        expect(justAudioMock.callsFor('load'), isEmpty);
+        expect(playerSvc.currentState.currentSong?.id, 'ytm_cold_1');
+        expect(playerSvc.currentState.position, const Duration(seconds: 42));
+        expect(playerSvc.currentState.processingState, ProcessingState.idle);
+
+        await playerSvc.clearQueue();
       },
     );
   });

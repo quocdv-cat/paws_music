@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -167,42 +168,65 @@ class DetailedStatistics {
 
 final detailedStatisticsProvider =
     FutureProvider<DetailedStatistics>((ref) async {
-  final songRepo = ref.watch(songRepositoryProvider);
+  final db = ref.watch(appDatabaseProvider);
   final albumRepo = ref.watch(albumRepositoryProvider);
   final artistRepo = ref.watch(artistRepositoryProvider);
   final historyRepo = ref.watch(historyRepositoryProvider);
 
-  final allSongs = await songRepo.getAllSongs();
+  final totalCountRow = await db.customSelect(
+    'SELECT COUNT(*) AS c FROM music_songs',
+    readsFrom: {db.musicSongs},
+  ).getSingle();
+  final totalSongs = totalCountRow.read<int>('c');
+
   final allAlbums = await albumRepo.getAlbums();
   final allArtists = await artistRepo.getArtists();
   final totalTimeMs = await historyRepo.getTotalListeningTimeMs();
 
-  // Ranked songs
-  final songsWithPlays = allSongs.where((s) => s.playCount > 0).toList()
-    ..sort((a, b) => b.playCount.compareTo(a.playCount));
+  final playedRows = await (db.select(db.musicSongs)
+        ..where((t) => t.playCount.isBiggerThanValue(0))
+        ..orderBy([
+          (t) => OrderingTerm(expression: t.playCount, mode: OrderingMode.desc),
+        ]))
+      .get();
+  final songsWithPlays = playedRows.map(Song.fromDriftRow).toList();
 
-  // Ranked artists
-  final artistPlays = <String, int>{};
-  for (final song in allSongs) {
-    if (song.playCount > 0 && song.artist.isNotEmpty && song.artist != 'Unknown Artist') {
-      artistPlays[song.artist] = (artistPlays[song.artist] ?? 0) + song.playCount;
-    }
-  }
-  final rankedArtists = artistPlays.entries.toList()
-    ..sort((a, b) => b.value.compareTo(a.value));
+  final artistPlayRows = await db.customSelect(
+    '''
+    SELECT TRIM(artist) AS k, SUM(play_count) AS plays
+    FROM music_songs
+    WHERE play_count > 0
+      AND TRIM(artist) <> ''
+      AND TRIM(artist) <> 'Unknown Artist'
+    GROUP BY k
+    ORDER BY plays DESC
+    ''',
+    readsFrom: {db.musicSongs},
+  ).get();
+  final rankedArtists = [
+    for (final row in artistPlayRows)
+      MapEntry(row.read<String>('k'), row.read<int>('plays')),
+  ];
 
-  // Ranked albums
-  final albumPlays = <String, int>{};
-  for (final song in allSongs) {
-    if (song.playCount > 0 && song.album.isNotEmpty && song.album != 'Unknown Album') {
-      albumPlays[song.album] = (albumPlays[song.album] ?? 0) + song.playCount;
-    }
-  }
-  final rankedAlbums = albumPlays.entries.toList()
-    ..sort((a, b) => b.value.compareTo(a.value));
+  final albumPlayRows = await db.customSelect(
+    '''
+    SELECT TRIM(album) AS k, SUM(play_count) AS plays
+    FROM music_songs
+    WHERE play_count > 0
+      AND TRIM(album) <> ''
+      AND TRIM(album) <> 'Unknown Album'
+    GROUP BY k
+    ORDER BY plays DESC
+    ''',
+    readsFrom: {db.musicSongs},
+  ).get();
+  final rankedAlbums = [
+    for (final row in albumPlayRows)
+      MapEntry(row.read<String>('k'), row.read<int>('plays')),
+  ];
 
   return DetailedStatistics(
-    totalSongs: allSongs.length,
+    totalSongs: totalSongs,
     totalAlbums: allAlbums.length,
     totalArtists: allArtists.length,
     totalListeningTimeMs: totalTimeMs,

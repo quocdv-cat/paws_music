@@ -1,8 +1,8 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'helpers/just_audio_test_mock.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/models/song.dart';
@@ -60,22 +60,13 @@ void main() {
     );
   }
 
-  setUpAll(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-            const MethodChannel('com.ryanheise.just_audio.methods'),
-            (call) async {
-      if (call.method == 'init') {
-        return {'id': 'test_player'};
-      }
-      return {};
-    });
+  final justAudioMock = JustAudioTestMock();
 
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-            const MethodChannel('com.ryanheise.audio_session'), (call) async {
-      return null;
-    });
+  setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    justAudioMock.install();
+    AudioPlayerService.instance;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
   });
 
   setUp(() {
@@ -176,9 +167,15 @@ void main() {
       expect(find.byType(PlayerScreen), findsOneWidget);
     });
 
-    // FLOW: Queue logic (pure data, no widget, no AudioPlayer calls)
-    test('Queue: setQueue sets state and next() advances currentIndex',
+    // FLOW: Real AudioPlayerService Queue navigation
+    test('Queue: AudioPlayerService setQueue sets state and next() advances currentIndex',
         () async {
+      final player = AudioPlayerService.instance;
+      if (player.currentState.shuffleMode == ShuffleMode.on) {
+        await player.toggleShuffle();
+      }
+      await player.setRepeatMode(RepeatMode.off);
+
       final song1 = createSampleSong('q1',
           title: 'First Melody', artist: 'Paws Artist');
       final song2 = createSampleSong('q2',
@@ -186,119 +183,112 @@ void main() {
       final song3 = createSampleSong('q3',
           title: 'Third Beat', artist: 'Paws DJ');
 
-      // Manually build a queue state model to test queue logic
-      var state = const PlayerStateModel();
-      expect(state.queue, isEmpty);
+      await player.setQueue([song1, song2, song3]);
+      expect(player.currentState.queue.length, equals(3));
+      expect(player.currentState.currentSong?.id, equals('q1'));
+      expect(player.currentState.currentIndex, equals(0));
 
-      // Simulate setQueue
-      state = state.copyWith(
-        queue: [song1, song2, song3],
-        currentSong: song1,
-        currentIndex: 0,
-      );
-      expect(state.queue.length, equals(3));
-      expect(state.currentSong?.id, equals('q1'));
-      expect(state.currentIndex, equals(0));
+      await player.next();
+      expect(player.currentState.currentSong?.id, equals('q2'));
+      expect(player.currentState.currentIndex, equals(1));
 
-      // Simulate next()
-      final nextIndex = state.currentIndex + 1;
-      state = state.copyWith(
-        currentSong: state.queue[nextIndex],
-        currentIndex: nextIndex,
-      );
-      expect(state.currentSong?.id, equals('q2'));
-      expect(state.currentIndex, equals(1));
+      await player.next();
+      expect(player.currentState.currentSong?.id, equals('q3'));
+      expect(player.currentState.currentIndex, equals(2));
 
-      // Simulate next() again
-      final nextIndex2 = state.currentIndex + 1;
-      state = state.copyWith(
-        currentSong: state.queue[nextIndex2],
-        currentIndex: nextIndex2,
-      );
-      expect(state.currentSong?.id, equals('q3'));
-      expect(state.currentIndex, equals(2));
+      await player.clearQueue();
     });
 
-    // FLOW: Repeat all wraps around
-    test('Queue: repeat all wraps to first song after last', () async {
+    // FLOW: Real Repeat all wraps around
+    test('Queue: AudioPlayerService repeat all wraps to first song after last',
+        () async {
+      final player = AudioPlayerService.instance;
+      if (player.currentState.shuffleMode == ShuffleMode.on) {
+        await player.toggleShuffle();
+      }
       final song1 = createSampleSong('r1',
           title: 'Song A', artist: 'Artist A');
       final song2 = createSampleSong('r2',
           title: 'Song B', artist: 'Artist B');
 
-      var state = PlayerStateModel(
-        queue: [song1, song2],
-        currentSong: song2,
-        currentIndex: 1,
-        repeatMode: RepeatMode.all,
-      );
+      await player.setRepeatMode(RepeatMode.all);
+      await player.setQueue([song1, song2], startIndex: 1);
+      expect(player.currentState.currentSong?.id, equals('r2'));
+      expect(player.currentState.currentIndex, equals(1));
 
-      // At last index with repeat all → wrap to 0
-      final nextIndex = (state.currentIndex + 1) % state.queue.length;
-      state = state.copyWith(
-        currentSong: state.queue[nextIndex],
-        currentIndex: nextIndex,
-      );
-      expect(state.currentSong?.id, equals('r1'));
-      expect(state.currentIndex, equals(0));
+      await player.next();
+      expect(player.currentState.currentSong?.id, equals('r1'));
+      expect(player.currentState.currentIndex, equals(0));
+
+      await player.setRepeatMode(RepeatMode.off);
+      await player.clearQueue();
     });
 
-    // FLOW: Shuffle order
-    test('Queue: shuffle creates randomized order', () async {
+    // FLOW: Real Shuffle order
+    test('Queue: AudioPlayerService toggleShuffle preserves current song and visits all tracks',
+        () async {
+      final player = AudioPlayerService.instance;
+      if (player.currentState.shuffleMode == ShuffleMode.on) {
+        await player.toggleShuffle();
+      }
+      await player.setRepeatMode(RepeatMode.off);
+
       final songs = List.generate(
-        10,
+        8,
         (i) => createSampleSong('sh_$i',
             title: 'Shuffle Song $i', artist: 'Artist'),
       );
 
-      // Build shuffled order
-      final shuffled = List<Song>.from(songs);
-      shuffled.shuffle();
+      await player.setQueue(songs, startIndex: 0);
+      await player.toggleShuffle();
+      expect(player.currentState.shuffleMode, equals(ShuffleMode.on));
+      expect(player.currentState.currentSong?.id, equals('sh_0'));
 
-      // First song should be preserved
-      final currentSong = songs[0];
-      shuffled.removeWhere((s) => s.id == currentSong.id);
-      shuffled.insert(0, currentSong);
+      final visited = <String>{'sh_0'};
+      for (var i = 0; i < 7; i++) {
+        await player.next();
+        visited.add(player.currentState.currentSong!.id);
+      }
+      expect(visited, equals(songs.map((s) => s.id).toSet()));
 
-      expect(shuffled.first.id, equals(currentSong.id));
-      expect(shuffled.length, equals(songs.length));
+      await player.toggleShuffle();
+      await player.clearQueue();
     });
 
-    // FLOW: Background persistence — state model retains data
-    test('Background: PlayerStateModel preserves state through copyWith',
+    // FLOW: Background playback settings retained across track switches
+    test('Background: AudioPlayerService retains volume, speed, and queue across next()',
         () async {
+      final player = AudioPlayerService.instance;
+      if (player.currentState.shuffleMode == ShuffleMode.on) {
+        await player.toggleShuffle();
+      }
+      await player.setRepeatMode(RepeatMode.off);
+
       final song1 = createSampleSong('bg1',
           title: 'BG Song', artist: 'BG Artist');
       final song2 = createSampleSong('bg2',
           title: 'BG Song 2', artist: 'BG Artist 2');
 
-      var state = PlayerStateModel(
-        queue: [song1, song2],
-        currentSong: song1,
-        currentIndex: 0,
-        isPlaying: true,
-        volume: 0.8,
-        speed: 1.5,
-      );
+      await player.setVolume(0.8);
+      await player.setSpeed(1.5);
+      await player.playQueue([song1, song2]);
 
-      // Simulate going to background (state preserved as-is)
-      expect(state.currentSong?.id, equals('bg1'));
-      expect(state.isPlaying, isTrue);
-      expect(state.volume, equals(0.8));
-      expect(state.speed, equals(1.5));
+      expect(player.currentState.currentSong?.id, equals('bg1'));
+      expect(player.currentState.isPlaying, isTrue);
+      expect(player.currentState.volume, closeTo(0.8, 0.001));
+      expect(player.currentState.speed, closeTo(1.5, 0.001));
 
-      // Simulate next song from notification
-      state = state.copyWith(
-        currentSong: song2,
-        currentIndex: 1,
-      );
+      await player.next();
 
-      // State still valid
-      expect(state.currentSong?.id, equals('bg2'));
-      expect(state.currentIndex, equals(1));
-      expect(state.isPlaying, isTrue); // preserved
-      expect(state.volume, equals(0.8)); // preserved
-      expect(state.queue.length, equals(2)); // preserved
+      expect(player.currentState.currentSong?.id, equals('bg2'));
+      expect(player.currentState.currentIndex, equals(1));
+      expect(player.currentState.volume, closeTo(0.8, 0.001));
+      expect(player.currentState.speed, closeTo(1.5, 0.001));
+      expect(player.currentState.queue.length, equals(2));
+
+      await player.setVolume(1.0);
+      await player.setSpeed(1.0);
+      await player.clearQueue();
     });
 
     // FLOW: History tracking
