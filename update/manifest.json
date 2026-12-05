@@ -1,16 +1,16 @@
 {
-  "versionCode": 12,
-  "versionName": "1.8.0",
+  "versionCode": 13,
+  "versionName": "1.8.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.0/app-release.apk",
-  "sha256": "8F402A8D6E64D8AF96BBEC022A007FA776EF1283EC2354256D04EF3D4F8AB571",
-  "fileSize": 76173516,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.1/app-release.apk",
+  "sha256": "514E4B394DE89CD2C2FFA373838AE08FDED26C609CE60CFEBA255BC68DECCD40",
+  "fileSize": 76944504,
   "releaseDate": "2026-12-05",
   "changelog": [
-    "Hỗ trợ Gapless Playback liền mạch cho chuỗi bài local và đọc dải Equalizer N-band động kèm debounce ghi cấu hình 300ms",
-    "Nâng cấp Duplicate Detection gộp lượt nghe, yêu thích và playlist trong transaction kèm giao diện xem trước trước khi gộp",
-    "Phân trang SQL thư viện nhạc lớn (page 200), nút Mở Cài đặt khi thiếu quyền vĩnh viễn và sao lưu/khôi phục kèm lời bài hát .lrc",
-    "Tích hợp CrashReporter cục bộ tự ẩn cookie/URL nhạy cảm, Disk Cache 100 MB LRU cho ảnh bìa YTM và loại bỏ double-fade khi chuyển bài",
-    "Thêm banner hết phiên YouTube Music 401/403 + SnackBar lỗi toàn cục trên AppShell, tối ưu cô lập rebuild PlayerScreen và hoàn thiện kiểm thử 244/244 tests"
+    "Hoàn thiện chuẩn hóa âm lượng ReplayGain (ID3v2/FLAC/OGG/M4A) kết hợp YouTube Music loudnessDb, Crossfade cuối bài mượt mà và Smart Queue (Auto-Radio)",
+    "Nâng cấp Smart Playlist Rule Builder đánh giá SQL/Drift linh hoạt (lọc track lỗi duration <= 0), đồng thời chuẩn hóa ngưỡng ghi nhận lượt nghe PlaybackTracker & chống ghi SQLite dồn dập khi tua nhanh",
+    "Thêm tab Statistics & Insights với chuỗi ngày nghe (streak), giờ cao điểm và biểu đồ Listening Activity 14 ngày (CustomPainter)",
+    "Tối ưu GPU màn hình phát nhạc/lời bài hát (giảm BackdropFilter lồng nhau), bổ sung DynamicArtworkPaletteService LRU 32 mục đồng bộ MiniPlayer, cử chỉ vuốt đóng / double-tap ±10s và ShimmerSkeleton",
+    "Mở rộng Edit Tags (Album Artist, Disc #, chọn ảnh bìa tùy chỉnh) cùng hệ thống AppLogger xoay vòng 256 KB tự ẩn dữ liệu nhạy cảm và mục Diagnostic Logs trong Cài đặt"
   ]
 }
