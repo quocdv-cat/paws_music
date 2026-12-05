@@ -15,20 +15,29 @@ class BackupRestoreResult {
   const BackupRestoreResult({
     required this.playlistsRestored,
     required this.favoritesRestored,
+    this.lyricsRestored = 0,
   });
 
   final int playlistsRestored;
   final int favoritesRestored;
+  final int lyricsRestored;
 }
 
 class BackupService {
-  BackupService(this._database);
+  BackupService(
+    this._database, {
+    Future<Directory> Function()? documentsDirProvider,
+  }) : _documentsDirProvider =
+            documentsDirProvider ?? getApplicationDocumentsDirectory;
 
   final AppDatabase _database;
+  final Future<Directory> Function() _documentsDirProvider;
 
   static const int currentBackupVersion = 2;
   static const int _maxBackupHistoryEntries = 500;
   static const int _maxRetainedBackupFiles = 5;
+  static const int maxBackupLyricsBytes = 100 * 1024;
+  static const int maxBackupLyricsEntries = 500;
 
   static const List<String> _boolSettingKeys = [
     'settings_pure_black',
@@ -59,6 +68,34 @@ class BackupService {
   static const List<String> _intSettingKeys = [
     'lyrics_delay_ms',
   ];
+
+  Future<Directory?> _resolveLyricsDir({bool create = false}) async {
+    try {
+      final docs = await _documentsDirProvider();
+      final dir = Directory(p.join(docs.path, 'lyrics'));
+      if (await dir.exists()) return dir;
+      if (create) {
+        await dir.create(recursive: true);
+        return dir;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readLyricsContent(File file) async {
+    try {
+      return await file.readAsString(encoding: utf8);
+    } catch (_) {
+      try {
+        final bytes = await file.readAsBytes();
+        return latin1.decode(bytes);
+      } catch (_) {
+        return null;
+      }
+    }
+  }
 
   Future<Map<String, dynamic>> buildBackupPayload() async {
     final songs = await _database.select(_database.musicSongs).get();
@@ -155,6 +192,27 @@ class BackupService {
       if (v != null) settingsMap[key] = v;
     }
 
+    final lyricsMap = <String, String>{};
+    final lyricsDir = await _resolveLyricsDir();
+    if (lyricsDir != null) {
+      for (final song in songs) {
+        if (lyricsMap.length >= maxBackupLyricsEntries) break;
+        if (song.filePath.isEmpty || lyricsMap.containsKey(song.filePath)) {
+          continue;
+        }
+        final lrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
+        if (!await lrcFile.exists()) continue;
+        try {
+          final fileLength = await lrcFile.length();
+          if (fileLength <= 0 || fileLength > maxBackupLyricsBytes) continue;
+          final content = await _readLyricsContent(lrcFile);
+          if (content == null || content.trim().isEmpty) continue;
+          if (utf8.encode(content).length > maxBackupLyricsBytes) continue;
+          lyricsMap[song.filePath] = content;
+        } catch (_) {}
+      }
+    }
+
     return {
       'version': currentBackupVersion,
       'exportedAt': DateTime.now().toIso8601String(),
@@ -165,12 +223,13 @@ class BackupService {
       'history': historyMaps,
       'equalizer': ?decodedEq,
       if (settingsMap.isNotEmpty) 'settings': settingsMap,
+      if (lyricsMap.isNotEmpty) 'lyrics': lyricsMap,
     };
   }
 
   Future<File> exportAndShareBackup() async {
     final payload = await buildBackupPayload();
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await _documentsDirProvider();
     final ts = DateTime.now().millisecondsSinceEpoch;
     final file = File(p.join(dir.path, 'paws_music_backup_$ts.json'));
     await file.writeAsString(
@@ -450,9 +509,36 @@ class BackupService {
       }
     }
 
+    var lyricsRestored = 0;
+    final rawLyrics = data['lyrics'];
+    if (rawLyrics is Map) {
+      final lyricsDir = await _resolveLyricsDir(create: true);
+      if (lyricsDir != null) {
+        for (final entry in rawLyrics.entries) {
+          if (lyricsRestored >= maxBackupLyricsEntries) break;
+          final key = entry.key;
+          final value = entry.value;
+          if (key is! String || value is! String) continue;
+          final filePath = key.trim();
+          if (filePath.isEmpty || value.trim().isEmpty) continue;
+          if (utf8.encode(value).length > maxBackupLyricsBytes) continue;
+
+          final song = songByPath[filePath.toLowerCase()];
+          if (song == null) continue;
+
+          try {
+            final lrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
+            await lrcFile.writeAsString(value, encoding: utf8, flush: true);
+            lyricsRestored++;
+          } catch (_) {}
+        }
+      }
+    }
+
     return BackupRestoreResult(
       playlistsRestored: playlistsRestored,
       favoritesRestored: favoritesRestored,
+      lyricsRestored: lyricsRestored,
     );
   }
 }

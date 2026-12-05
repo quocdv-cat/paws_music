@@ -6,7 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/animation/app_motion.dart';
+import '../../core/l10n/app_strings.dart';
+import '../../core/services/audio/audio_player_service.dart';
 import '../../core/services/update/update_models.dart';
+import '../../providers/online_music_provider.dart';
+import '../../providers/player_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
 import '../../widgets/glass_container.dart';
@@ -341,6 +345,20 @@ class AppShell extends ConsumerStatefulWidget {
 class _AppShellState extends ConsumerState<AppShell>
     with WidgetsBindingObserver {
   bool _updateDialogOpen = false;
+  String? _lastShownPlaybackError;
+
+  bool _isOnPlayerRoute(BuildContext context) {
+    final router = GoRouter.maybeOf(context);
+    final config = router?.routerDelegate.currentConfiguration;
+    if (config != null) {
+      if (config.uri.path == AppRoutes.player) return true;
+      if (config.matches.isNotEmpty &&
+          config.matches.last.matchedLocation == AppRoutes.player) {
+        return true;
+      }
+    }
+    return GoRouterState.of(context).matchedLocation == AppRoutes.player;
+  }
 
   @override
   void initState() {
@@ -382,10 +400,33 @@ class _AppShellState extends ConsumerState<AppShell>
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     final strings = ref.watch(appStringsProvider);
+    final ytmAuthExpired = ref.watch(ytmAuthExpiredProvider);
     final appearance = ref.watch(
       appearanceSettingsProvider.select((s) => s.asData?.value),
     );
     final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+
+    ref.listen<AsyncValue<PlayerStateModel>>(playerStateStreamProvider,
+        (prev, next) {
+      final nextErr = next.asData?.value.lastError?.trim();
+      if (nextErr == null || nextErr.isEmpty) {
+        _lastShownPlaybackError = null;
+        return;
+      }
+      if (nextErr == _lastShownPlaybackError || !mounted) return;
+      _lastShownPlaybackError = nextErr;
+      if (_isOnPlayerRoute(context)) return;
+
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(nextErr),
+        ),
+      );
+    });
 
     ref.listen<UpdateState>(updateStateProvider, (previous, next) {
       if (next.isMandatory &&
@@ -423,6 +464,23 @@ class _AppShellState extends ConsumerState<AppShell>
       body: Stack(
         children: [
           widget.child,
+          if (ytmAuthExpired)
+            Align(
+              alignment: Alignment.topCenter,
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: _YtmAuthExpiredBanner(
+                    isVi: strings.language == AppLanguage.vi,
+                    closeTooltip: strings.close,
+                    onSignIn: () => context.push(AppRoutes.settings),
+                    onDismiss: () =>
+                        ref.read(ytmAuthExpiredProvider.notifier).clear(),
+                  ),
+                ),
+              ),
+            ),
           Align(
             alignment: Alignment.bottomCenter,
             child: SafeArea(
@@ -446,6 +504,88 @@ class _AppShellState extends ConsumerState<AppShell>
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _YtmAuthExpiredBanner extends StatelessWidget {
+  const _YtmAuthExpiredBanner({
+    required this.isVi,
+    required this.closeTooltip,
+    required this.onSignIn,
+    required this.onDismiss,
+  });
+
+  final bool isVi;
+  final String closeTooltip;
+  final VoidCallback onSignIn;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final message = isVi
+        ? 'Phiên YouTube Music đã hết hạn. Vui lòng đăng nhập lại.'
+        : 'YouTube Music session expired. Please sign in again.';
+    final signInLabel = isVi ? 'Đăng nhập' : 'Sign in';
+
+    return GlassContainer(
+      key: const Key('ytm_auth_expired_banner'),
+      borderRadius: BorderRadius.circular(18),
+      tintColor: const Color(0xFF1A1A22),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          children: [
+            Icon(
+              Icons.warning_amber_rounded,
+              color: colorScheme.error,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              onPressed: onSignIn,
+              style: TextButton.styleFrom(
+                foregroundColor: colorScheme.primary,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                signInLabel,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            IconButton(
+              onPressed: onDismiss,
+              tooltip: closeTooltip,
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: Colors.white70,
+              ),
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
       ),
     );
   }

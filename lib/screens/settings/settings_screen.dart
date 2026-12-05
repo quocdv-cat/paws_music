@@ -7,11 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
+import '../../core/services/diagnostics/crash_reporter.dart';
+import '../../core/services/media/artwork_disk_cache.dart';
 import '../../core/services/music/music_library_service.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
@@ -739,6 +742,7 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.history),
           ),
+          _CrashReportsTile(isVi: strings.language == AppLanguage.vi),
           if (!kReleaseMode)
             ListTile(
               leading: const Icon(Icons.link_rounded),
@@ -1388,6 +1392,7 @@ class SettingsScreen extends ConsumerWidget {
   Future<void> _clearArtworkCache(BuildContext context, WidgetRef ref) async {
     final repo = ref.read(settingsRepositoryProvider);
     await repo.clearArtworkCache();
+    await ArtworkDiskCache.instance.clearCache();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Temporary artwork cache cleared')),
@@ -1883,6 +1888,168 @@ class _SettingsSubPage extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _CrashReportsTile extends StatefulWidget {
+  const _CrashReportsTile({required this.isVi});
+
+  final bool isVi;
+
+  @override
+  State<_CrashReportsTile> createState() => _CrashReportsTileState();
+}
+
+class _CrashReportsTileState extends State<_CrashReportsTile> {
+  int _logCount = 0;
+  int _sizeBytes = 0;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshSummary();
+  }
+
+  Future<void> _refreshSummary() async {
+    final logs = await CrashReporter.instance.readCrashLogs();
+    final size = await CrashReporter.instance.getCrashLogSizeBytes();
+    if (!mounted) return;
+    setState(() {
+      _logCount = CrashReporter.countEntries(logs);
+      _sizeBytes = size;
+      _loaded = true;
+    });
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Future<void> _openInspectorDialog(BuildContext context) async {
+    var logs = await CrashReporter.instance.readCrashLogs();
+    if (!context.mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final hasLogs = logs.trim().isNotEmpty;
+          final title =
+              widget.isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports';
+          final emptyText = widget.isVi
+              ? 'Chưa có nhật ký lỗi nào được ghi nhận.'
+              : 'No crash logs recorded.';
+
+          return AlertDialog(
+            title: Text(title),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      hasLogs ? logs : emptyText,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: hasLogs
+                            ? Theme.of(ctx).colorScheme.onSurface
+                            : Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            actions: [
+              TextButton.icon(
+                onPressed: hasLogs
+                    ? () async {
+                        try {
+                          final file =
+                              await CrashReporter.instance.getCrashLogFile();
+                          await SharePlus.instance.share(
+                            ShareParams(
+                              files: [XFile(file.path)],
+                              text: 'Pawse Crash Reports',
+                            ),
+                          );
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('$e')),
+                            );
+                          }
+                        }
+                      }
+                    : null,
+                icon: const Icon(Icons.share_rounded, size: 18),
+                label: Text(widget.isVi ? 'Chia sẻ' : 'Share'),
+              ),
+              TextButton.icon(
+                onPressed: hasLogs
+                    ? () async {
+                        await CrashReporter.instance.clearCrashLogs();
+                        logs = '';
+                        setDialogState(() {});
+                        await _refreshSummary();
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                widget.isVi
+                                    ? 'Đã xóa nhật ký lỗi'
+                                    : 'Crash logs cleared',
+                              ),
+                            ),
+                          );
+                        }
+                      }
+                    : null,
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: Text(widget.isVi ? 'Xóa' : 'Clear'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(widget.isVi ? 'Đóng' : 'Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    await _refreshSummary();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports';
+    final sizeText = _formatBytes(_sizeBytes);
+    final subtitle = !_loaded
+        ? (widget.isVi ? 'Đang tải...' : 'Loading...')
+        : (widget.isVi
+            ? '$_logCount mục • $sizeText'
+            : '$_logCount ${_logCount == 1 ? 'log' : 'logs'} • $sizeText');
+
+    return ListTile(
+      key: const ValueKey('settings_crash_reports_tile'),
+      leading: const Icon(Icons.bug_report_outlined),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () => _openInspectorDialog(context),
     );
   }
 }

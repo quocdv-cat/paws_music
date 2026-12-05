@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
@@ -42,23 +44,60 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   bool _isGridView = true;
   _LibraryFilter _selectedFilter = _LibraryFilter.all;
   _LibrarySort _sortMode = _LibrarySort.recentlyAdded;
   String _searchQuery = '';
   bool _isScanning = false;
   String? _errorMessage;
+  bool _isPermissionPermanentlyDenied = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (_selectedFilter != _LibraryFilter.songs ||
+        _searchQuery.trim().isNotEmpty ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 400) {
+      ref.read(paginatedLibrarySongsProvider.notifier).loadMore();
+    }
+  }
+
+  (String, bool) _sortParamsFor(_LibrarySort mode) {
+    return switch (mode) {
+      _LibrarySort.recentlyAdded => ('dateAdded', false),
+      _LibrarySort.titleAZ => ('title', true),
+      _LibrarySort.mostPlayed => ('playCount', false),
+    };
+  }
+
+  void _applySortMode(_LibrarySort mode) {
+    setState(() => _sortMode = mode);
+    final (sortBy, ascending) = _sortParamsFor(mode);
+    ref.read(paginatedLibrarySongsProvider.notifier).setSort(sortBy, ascending);
   }
 
   Future<void> _scanDevice() async {
     setState(() {
       _isScanning = true;
       _errorMessage = null;
+      _isPermissionPermanentlyDenied = false;
     });
 
     try {
@@ -66,13 +105,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final service = MusicLibraryService(repository);
       await service.scanDevice();
       ref.invalidate(librarySongsProvider);
+      ref.invalidate(paginatedLibrarySongsProvider);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
       ref.invalidate(storageStatsProvider);
     } on MusicLibraryException catch (error) {
-      setState(() => _errorMessage = error.message);
+      var permanentlyDenied = false;
+      if (Platform.isAndroid ||
+          defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          permanentlyDenied = await Permission.audio.isPermanentlyDenied ||
+              await Permission.storage.isPermanentlyDenied;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = error.message;
+        _isPermissionPermanentlyDenied = permanentlyDenied;
+      });
     } catch (error) {
+      if (!mounted) return;
       setState(() => _errorMessage = 'Unable to scan device music: $error');
     } finally {
       if (mounted) {
@@ -87,11 +140,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final service = MusicLibraryService(repository);
       await service.importSelectedFiles();
       ref.invalidate(librarySongsProvider);
+      ref.invalidate(paginatedLibrarySongsProvider);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
       ref.invalidate(storageStatsProvider);
-      setState(() => _errorMessage = null);
+      setState(() {
+        _errorMessage = null;
+        _isPermissionPermanentlyDenied = false;
+      });
     } on MusicLibraryException catch (error) {
       setState(() => _errorMessage = error.message);
     } catch (error) {
@@ -204,7 +261,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ? const Icon(Icons.check_rounded)
                   : null,
               onTap: () {
-                setState(() => _sortMode = _LibrarySort.recentlyAdded);
+                _applySortMode(_LibrarySort.recentlyAdded);
                 Navigator.pop(ctx);
               },
             ),
@@ -215,7 +272,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ? const Icon(Icons.check_rounded)
                   : null,
               onTap: () {
-                setState(() => _sortMode = _LibrarySort.titleAZ);
+                _applySortMode(_LibrarySort.titleAZ);
                 Navigator.pop(ctx);
               },
             ),
@@ -226,7 +283,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ? const Icon(Icons.check_rounded)
                   : null,
               onTap: () {
-                setState(() => _sortMode = _LibrarySort.mostPlayed);
+                _applySortMode(_LibrarySort.mostPlayed);
                 Navigator.pop(ctx);
               },
             ),
@@ -373,6 +430,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       body: SafeArea(
         bottom: false,
         child: CustomScrollView(
+          controller: _scrollController,
           slivers: [
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
@@ -541,6 +599,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   ),
                                 ),
                               ),
+                              if (_isPermissionPermanentlyDenied) ...[
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: openAppSettings,
+                                  child: Text(
+                                    strings.openSettings,
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onErrorContainer,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -1039,6 +1110,55 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     String queryLower,
     bool isLoading,
   ) {
+    if (queryLower.isEmpty) {
+      final paginatedState = ref.watch(paginatedLibrarySongsProvider);
+      if (paginatedState.isLoadingInitial && paginatedState.songs.isEmpty) {
+        return const SliverPadding(
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 185),
+          sliver: SliverToBoxAdapter(
+            child: SongListSkeleton(itemCount: 6),
+          ),
+        );
+      }
+
+      final pagedSongs = paginatedState.songs;
+      if (pagedSongs.isEmpty) {
+        return SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+          sliver: SliverToBoxAdapter(
+            child: EmptyStateView.library(onAction: _scanDevice),
+          ),
+        );
+      }
+
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+        sliver: SliverList.builder(
+          itemCount: pagedSongs.length + (paginatedState.isLoadingMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= pagedSongs.length) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final song = pagedSongs[index];
+            return SongListTile(
+              song: song,
+              showFavoriteButton: true,
+              onTap: () => _playSong(pagedSongs, index),
+              onFavoriteToggle: () async {
+                await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                ref.invalidate(librarySongsProvider);
+                ref.invalidate(paginatedLibrarySongsProvider);
+                ref.invalidate(favoriteSongsProvider);
+              },
+            );
+          },
+        ),
+      );
+    }
+
     if (isLoading) {
       return const SliverPadding(
         padding: EdgeInsets.fromLTRB(16, 12, 16, 185),
@@ -1048,13 +1168,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
     }
 
-    var list = queryLower.isEmpty
-        ? List<Song>.from(songs)
-        : songs
-            .where((s) =>
-                s.title.toLowerCase().contains(queryLower) ||
-                s.artist.toLowerCase().contains(queryLower))
-            .toList();
+    final list = songs
+        .where((s) =>
+            s.title.toLowerCase().contains(queryLower) ||
+            s.artist.toLowerCase().contains(queryLower))
+        .toList();
 
     switch (_sortMode) {
       case _LibrarySort.titleAZ:
@@ -1087,6 +1205,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             onFavoriteToggle: () async {
               await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
               ref.invalidate(librarySongsProvider);
+              ref.invalidate(paginatedLibrarySongsProvider);
               ref.invalidate(favoriteSongsProvider);
             },
           );
@@ -1352,6 +1471,7 @@ class _SubSongListPage extends ConsumerWidget {
                               .read(favoritesRepositoryProvider)
                               .toggleFavorite(song.id);
                           ref.invalidate(librarySongsProvider);
+                          ref.invalidate(paginatedLibrarySongsProvider);
                           ref.invalidate(favoriteSongsProvider);
                         },
                       );

@@ -54,7 +54,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   int _activeTabIndex = 0;
   bool _isDrivingMode = false;
-  String? _lastArtworkPath;
+  String? _lastAccentKey;
+  String? _lastAccentTargetKey;
   Color? _dynamicAccent;
   Color _dominantBackdropColor = _defaultWarmBackdrop;
 
@@ -62,8 +63,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     String? artworkPath,
     Brightness brightness,
   ) async {
-    if (artworkPath == _lastArtworkPath) return;
-    _lastArtworkPath = artworkPath;
+    final targetKey = '$artworkPath|${brightness.name}';
+    if (targetKey == _lastAccentTargetKey) return;
+    _lastAccentTargetKey = targetKey;
     if (artworkPath == null || artworkPath.isEmpty) {
       if (mounted &&
           (_dynamicAccent != null ||
@@ -101,7 +103,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         provider: provider,
         brightness: Brightness.dark,
       );
-      if (mounted && _lastArtworkPath == artworkPath) {
+      if (mounted && _lastAccentTargetKey == targetKey) {
         setState(() {
           _dynamicAccent = scheme.primary;
           _dominantBackdropColor = Color.lerp(
@@ -213,11 +215,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   @override
   Widget build(BuildContext context) {
     final currentSongAsync = ref.watch(currentSongProvider);
-    final isPlaying = ref.watch(isPlayingProvider).asData?.value ?? false;
-    final shuffleMode =
-        ref.watch(shuffleModeProvider).asData?.value ?? ShuffleMode.off;
-    final repeatMode =
-        ref.watch(repeatModeProvider).asData?.value ?? RepeatMode.off;
     final strings = ref.watch(appStringsProvider);
     final appearance = ref.watch(
           appearanceSettingsProvider.select((s) => s.value),
@@ -246,17 +243,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         backgroundColor: Colors.black,
         body: currentSongAsync.when(
           data: (song) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _updateDynamicAccent(song?.artworkPath, theme.brightness);
-              }
-            });
+            final accentKey = '${song?.artworkPath}|${theme.brightness.name}';
+            if (accentKey != _lastAccentKey) {
+              _lastAccentKey = accentKey;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) {
+                  _updateDynamicAccent(song?.artworkPath, theme.brightness);
+                }
+              });
+            }
 
             if (_isDrivingMode) {
               return _buildDrivingMode(
                 context,
                 song,
-                isPlaying,
                 playerSvc,
                 accentColor,
                 strings,
@@ -560,9 +560,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           SizedBox(height: isCompact ? 4 : 10),
                           _buildImmersiveTransportBar(
                             context,
-                            isPlaying: isPlaying,
-                            shuffleMode: shuffleMode,
-                            repeatMode: repeatMode,
                             playerSvc: playerSvc,
                             isCompact: isCompact,
                           ),
@@ -771,27 +768,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Widget _buildImmersiveTransportBar(
     BuildContext context, {
-    required bool isPlaying,
-    required ShuffleMode shuffleMode,
-    required RepeatMode repeatMode,
     required AudioPlayerService playerSvc,
     required bool isCompact,
   }) {
-    final shuffleActive = shuffleMode == ShuffleMode.on;
-    final repeatActive = repeatMode != RepeatMode.off;
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          _TransportAccessoryButton(
-            icon: Icons.shuffle_rounded,
-            tooltip: 'Shuffle',
-            isActive: shuffleActive,
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              playerSvc.toggleShuffle();
+          Consumer(
+            builder: (context, ref, _) {
+              final shuffleMode = ref.watch(
+                shuffleModeProvider.select(
+                  (s) => s.asData?.value ?? ShuffleMode.off,
+                ),
+              );
+              return _TransportAccessoryButton(
+                icon: Icons.shuffle_rounded,
+                tooltip: 'Shuffle',
+                isActive: shuffleMode == ShuffleMode.on,
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  playerSvc.toggleShuffle();
+                },
+              );
             },
           ),
           _ImmersiveCircleButton(
@@ -817,16 +817,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 width: 1,
               ),
             ),
-            child: AnimatedPlayPauseButton(
-              isPlaying: isPlaying,
-              size: isCompact ? 32 : 38,
-              iconSize: isCompact ? 34 : 40,
-              showBackground: false,
-              iconColor: Colors.white,
-              tooltip: isPlaying ? 'Pause' : 'Play',
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                isPlaying ? playerSvc.pause() : playerSvc.play();
+            child: Consumer(
+              builder: (context, ref, _) {
+                final isPlaying = ref.watch(
+                  isPlayingProvider.select((s) => s.asData?.value ?? false),
+                );
+                return AnimatedPlayPauseButton(
+                  isPlaying: isPlaying,
+                  size: isCompact ? 32 : 38,
+                  iconSize: isCompact ? 34 : 40,
+                  showBackground: false,
+                  iconColor: Colors.white,
+                  tooltip: isPlaying ? 'Pause' : 'Play',
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    isPlaying ? playerSvc.pause() : playerSvc.play();
+                  },
+                );
               },
             ),
           ),
@@ -842,20 +849,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               playerSvc.next();
             },
           ),
-          _TransportAccessoryButton(
-            icon: repeatMode == RepeatMode.one
-                ? Icons.repeat_one_rounded
-                : Icons.repeat_rounded,
-            tooltip: 'Repeat',
-            isActive: repeatActive,
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              final nextMode = switch (repeatMode) {
-                RepeatMode.off => RepeatMode.all,
-                RepeatMode.all => RepeatMode.one,
-                RepeatMode.one => RepeatMode.off,
-              };
-              playerSvc.setRepeatMode(nextMode);
+          Consumer(
+            builder: (context, ref, _) {
+              final repeatMode = ref.watch(
+                repeatModeProvider.select(
+                  (s) => s.asData?.value ?? RepeatMode.off,
+                ),
+              );
+              return _TransportAccessoryButton(
+                icon: repeatMode == RepeatMode.one
+                    ? Icons.repeat_one_rounded
+                    : Icons.repeat_rounded,
+                tooltip: 'Repeat',
+                isActive: repeatMode != RepeatMode.off,
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  final nextMode = switch (repeatMode) {
+                    RepeatMode.off => RepeatMode.all,
+                    RepeatMode.all => RepeatMode.one,
+                    RepeatMode.one => RepeatMode.off,
+                  };
+                  playerSvc.setRepeatMode(nextMode);
+                },
+              );
             },
           ),
         ],
@@ -1140,7 +1156,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Widget _buildDrivingMode(
     BuildContext context,
     Song? song,
-    bool isPlaying,
     AudioPlayerService playerSvc,
     Color accentColor,
     AppStrings strings,
@@ -1245,16 +1260,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         tooltip: 'Previous song',
                         onPressed: () => playerSvc.previous(),
                       ),
-                      AnimatedPlayPauseButton(
-                        isPlaying: isPlaying,
-                        size: isCompact ? 42 : 52,
-                        iconSize: isCompact ? 40 : 50,
-                        showBackground: true,
-                        backgroundColor: isDark ? Colors.white : accentColor,
-                        iconColor:
-                            isDark ? Colors.black : theme.colorScheme.onPrimary,
-                        onPressed: () =>
-                            isPlaying ? playerSvc.pause() : playerSvc.play(),
+                      Consumer(
+                        builder: (context, ref, _) {
+                          final isPlaying = ref.watch(
+                            isPlayingProvider.select(
+                              (s) => s.asData?.value ?? false,
+                            ),
+                          );
+                          return AnimatedPlayPauseButton(
+                            isPlaying: isPlaying,
+                            size: isCompact ? 42 : 52,
+                            iconSize: isCompact ? 40 : 50,
+                            showBackground: true,
+                            backgroundColor:
+                                isDark ? Colors.white : accentColor,
+                            iconColor: isDark
+                                ? Colors.black
+                                : theme.colorScheme.onPrimary,
+                            onPressed: () => isPlaying
+                                ? playerSvc.pause()
+                                : playerSvc.play(),
+                          );
+                        },
                       ),
                       IconButton.filledTonal(
                         iconSize: isCompact ? 38 : 48,

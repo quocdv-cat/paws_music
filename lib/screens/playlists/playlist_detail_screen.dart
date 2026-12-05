@@ -906,13 +906,12 @@ class _HeroPlaylistDetailViewState
               allSongs: allSongs,
               isVi: isVi,
             ),
-            if (currentSong != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: bottomPadding + 6,
-                child: const MiniPlayer(),
-              ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomPadding + 6,
+              child: const MiniPlayer(),
+            ),
           ],
         ),
       ),
