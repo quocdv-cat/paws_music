@@ -179,6 +179,15 @@ class AudioPlayerService {
       _effectsStatusController.stream;
   AudioEffectsStatus get currentEffectsStatus => _effectsStatusController.value;
 
+  final _equalizerDeviceParamsController =
+      BehaviorSubject<EqualizerDeviceParams>.seeded(
+    const EqualizerDeviceParams(),
+  );
+  Stream<EqualizerDeviceParams> get equalizerDeviceParamsStream =>
+      _equalizerDeviceParamsController.stream;
+  EqualizerDeviceParams get currentEqualizerDeviceParams =>
+      _equalizerDeviceParamsController.value;
+
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   bool _isDisposed = false;
 
@@ -190,6 +199,18 @@ class AudioPlayerService {
   void _emitEffectsStatus(AudioEffectsStatus status) {
     if (_isDisposed || _effectsStatusController.isClosed) return;
     _effectsStatusController.add(status);
+  }
+
+  void _emitEqualizerDeviceParams(EqualizerDeviceParams params) {
+    if (_isDisposed || _equalizerDeviceParamsController.isClosed) return;
+    if (_equalizerDeviceParamsController.value != params) {
+      _equalizerDeviceParamsController.add(params);
+    }
+  }
+
+  @visibleForTesting
+  void setEqualizerDeviceParamsForTest(EqualizerDeviceParams params) {
+    _emitEqualizerDeviceParams(params);
   }
 
   // Keep internal queue and index-based shuffle order
@@ -235,10 +256,16 @@ class AudioPlayerService {
   bool _wasPlayingBeforeInterruption = false;
 
   // Windowed ConcatenatingAudioSource tracking for just_audio_background
+  static const int _maxGaplessWindowLength = 20;
   int _activeWindowSlot = 0;
   int _activeWindowLength = 0;
+  List<int> _windowQueueIndices = const [];
   int _lastPositionPersistMs = -1;
   int _lastStreamRecoveryGen = -1;
+
+  @visibleForTesting
+  List<int> get windowQueueIndicesForTest =>
+      List<int>.unmodifiable(_windowQueueIndices);
 
   static const _keySavedQueue = 'player_saved_queue';
   static const _keySavedIndex = 'player_saved_index';
@@ -419,6 +446,29 @@ class AudioPlayerService {
                 newIdx == _activeWindowSlot) {
               return;
             }
+            if (_windowQueueIndices.isNotEmpty &&
+                newIdx >= 0 &&
+                newIdx < _windowQueueIndices.length) {
+              final targetQueueIdx = _windowQueueIndices[newIdx];
+              if (targetQueueIdx >= 0 && targetQueueIdx < _queue.length) {
+                _activeWindowSlot = newIdx;
+                final nextSong = _queue[targetQueueIdx];
+                _lastPositionPersistMs = -1;
+                _emitState(
+                  _stateController.value.copyWith(
+                    currentSong: nextSong,
+                    currentIndex: targetQueueIdx,
+                    position: Duration.zero,
+                    duration: nextSong.duration > 0
+                        ? Duration(milliseconds: nextSong.duration)
+                        : (_player.duration ?? Duration.zero),
+                    clearError: true,
+                  ),
+                );
+                unawaited(_saveQueueState());
+                return;
+              }
+            }
             if (newIdx > _activeWindowSlot) {
               unawaited(next());
             } else if (newIdx < _activeWindowSlot) {
@@ -441,6 +491,7 @@ class AudioPlayerService {
               if (sessionId != null && sessionId > 0) {
                 await NativeAudioEffectsService.instance
                     .attachSession(sessionId);
+                await _probeEqualizerDeviceParams();
                 final pendingEq = _pendingEqualizerState;
                 if (pendingEq != null && !_isDisposed) {
                   await applyEqualizerState(pendingEq);
@@ -556,6 +607,7 @@ class AudioPlayerService {
         );
 
         // Apply saved equalizer state asynchronously without blocking startup
+        unawaited(_probeEqualizerDeviceParams());
         final eqState = await EqualizerService.instance.loadState();
         _pendingEqualizerState = eqState;
         unawaited(applyEqualizerState(eqState));
@@ -836,6 +888,27 @@ class AudioPlayerService {
     _emitState(_stateController.value.copyWith(volume: _baseVolume));
   }
 
+  Future<AndroidEqualizerParameters?> _probeEqualizerDeviceParams({
+    AndroidEqualizer? equalizer,
+  }) async {
+    final eq = equalizer ?? _androidEqualizer;
+    if (eq == null) return null;
+    try {
+      final params = await eq.parameters.timeout(const Duration(seconds: 2));
+      final deviceParams = EqualizerDeviceParams.fromHardware(
+        minDecibels: params.minDecibels,
+        maxDecibels: params.maxDecibels,
+        centerFrequenciesHz: params.bands
+            .map((b) => b.centerFrequency)
+            .toList(growable: false),
+      );
+      _emitEqualizerDeviceParams(deviceParams);
+      return params;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> applyEqualizerState(EqualizerState eqState) async {
     _pendingEqualizerState = eqState;
     var eqSupported = true;
@@ -843,13 +916,21 @@ class AudioPlayerService {
     if (eq != null) {
       try {
         await eq.setEnabled(eqState.enabled);
-        final params = await eq.parameters.timeout(const Duration(seconds: 2));
-        final minDb = math.max(params.minDecibels, EqualizerState.minBandGainDb);
-        final maxDb = math.min(params.maxDecibels, EqualizerState.maxBandGainDb);
-        for (var i = 0;
-            i < params.bands.length && i < eqState.bands.length;
-            i++) {
-          final rawGain = eqState.bands[i];
+        final params = await _probeEqualizerDeviceParams(equalizer: eq) ??
+            await eq.parameters.timeout(const Duration(seconds: 2));
+        final minDb = params.minDecibels.isFinite
+            ? params.minDecibels
+            : EqualizerState.minBandGainDb;
+        final maxDb = (params.maxDecibels.isFinite && params.maxDecibels > minDb)
+            ? params.maxDecibels
+            : (minDb < EqualizerState.maxBandGainDb
+                ? EqualizerState.maxBandGainDb
+                : minDb + 1.0);
+        final targetBands = eqState.bands.length == params.bands.length
+            ? eqState.bands
+            : interpolatePresetBands(eqState.bands, params.bands.length);
+        for (var i = 0; i < params.bands.length; i++) {
+          final rawGain = targetBands[i];
           final targetGain =
               rawGain.isFinite ? rawGain.clamp(minDb, maxDb).toDouble() : 0.0;
           await params.bands[i].setGain(targetGain);
@@ -909,6 +990,9 @@ class AudioPlayerService {
   }) async {
     if (gaplessPlayback != null) {
       _gaplessPlayback = gaplessPlayback;
+      if (!gaplessPlayback) {
+        _windowQueueIndices = const [];
+      }
     }
     if (crossfadeSeconds != null) {
       _crossfadeSeconds = crossfadeSeconds.clamp(0, 12);
@@ -1104,6 +1188,7 @@ class AudioPlayerService {
   Future<void> toggleShuffle() async {
     _hasUserInteraction = true;
     _hasShuffleOverride = true;
+    _windowQueueIndices = const [];
     final s = _stateController.value;
     if (s.shuffleMode == ShuffleMode.off) {
       _emitState(s.copyWith(shuffleMode: ShuffleMode.on));
@@ -1156,6 +1241,7 @@ class AudioPlayerService {
 
   Future<void> addNext(Song song) async {
     _hasUserInteraction = true;
+    _windowQueueIndices = const [];
     if (_queue.isEmpty) {
       await setQueue([song]);
       return;
@@ -1181,6 +1267,7 @@ class AudioPlayerService {
   Future<void> removeFromQueueAt(int index) async {
     _hasUserInteraction = true;
     if (index < 0 || index >= _queue.length) return;
+    _windowQueueIndices = const [];
     _queue.removeAt(index);
 
     _shuffledIndices.removeWhere((i) => i == index);
@@ -1223,6 +1310,7 @@ class AudioPlayerService {
     if (oldIndex < 0 || oldIndex >= _queue.length) return;
     final targetIndex = newIndex.clamp(0, _queue.length - 1);
     if (oldIndex == targetIndex) return;
+    _windowQueueIndices = const [];
 
     final prevCurrentIdx = _stateController.value.currentIndex;
     final item = _queue.removeAt(oldIndex);
@@ -1266,6 +1354,7 @@ class AudioPlayerService {
     _isDucking = false;
     _activeWindowSlot = 0;
     _activeWindowLength = 0;
+    _windowQueueIndices = const [];
     _queue.clear();
     _shuffledIndices.clear();
     _shuffledOrder.clear();
@@ -1422,30 +1511,105 @@ class AudioPlayerService {
     );
   }
 
+  bool _isLocalOrDirectSong(Song song) => !song.filePath.startsWith('ytm://');
+
   Future<void> _setPlayerSourcesForWindow({
     required int index,
     required AudioSource activeSource,
     required int generation,
   }) async {
-    final neighbors = _resolveNeighborIndices(index);
     final windowSources = <AudioSource>[];
+    var windowQueueIndices = <int>[];
     var activeSlot = 0;
 
-    if (neighbors.prevIndex != null &&
-        neighbors.prevIndex! >= 0 &&
-        neighbors.prevIndex! < _queue.length) {
-      windowSources.add(_buildNeighborAudioSource(_queue[neighbors.prevIndex!]));
-      activeSlot = 1;
+    final s = _stateController.value;
+    final useShuffleOrder =
+        s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty;
+    final order = useShuffleOrder
+        ? _shuffledIndices
+        : List<int>.generate(_queue.length, (i) => i);
+    final orderPos = useShuffleOrder ? _shuffledIndices.indexOf(index) : index;
+
+    final canCheckContiguous = _gaplessPlayback &&
+        _queue.length > 1 &&
+        index >= 0 &&
+        index < _queue.length &&
+        _isLocalOrDirectSong(_queue[index]) &&
+        orderPos >= 0 &&
+        orderPos < order.length;
+
+    var hasAdjacentYtm = false;
+    if (canCheckContiguous) {
+      final hasPrevYtm =
+          orderPos > 0 && !_isLocalOrDirectSong(_queue[order[orderPos - 1]]);
+      final hasNextYtm = orderPos + 1 < order.length &&
+          !_isLocalOrDirectSong(_queue[order[orderPos + 1]]);
+      hasAdjacentYtm = hasPrevYtm || hasNextYtm;
     }
-    windowSources.add(activeSource);
-    if (neighbors.nextIndex != null &&
-        neighbors.nextIndex! >= 0 &&
-        neighbors.nextIndex! < _queue.length) {
-      windowSources.add(_buildNeighborAudioSource(_queue[neighbors.nextIndex!]));
+
+    if (canCheckContiguous && !hasAdjacentYtm) {
+      var runStart = orderPos;
+      while (runStart > 0 && _isLocalOrDirectSong(_queue[order[runStart - 1]])) {
+        runStart--;
+      }
+      var runEnd = orderPos;
+      while (runEnd + 1 < order.length &&
+          _isLocalOrDirectSong(_queue[order[runEnd + 1]])) {
+        runEnd++;
+      }
+
+      final runLength = runEnd - runStart + 1;
+      int winStart;
+      int winEnd;
+      if (runLength <= _maxGaplessWindowLength) {
+        winStart = runStart;
+        winEnd = runEnd;
+      } else {
+        winStart = orderPos - (_maxGaplessWindowLength ~/ 2);
+        winEnd = winStart + _maxGaplessWindowLength - 1;
+        if (winStart < runStart) {
+          winStart = runStart;
+          winEnd = winStart + _maxGaplessWindowLength - 1;
+        } else if (winEnd > runEnd) {
+          winEnd = runEnd;
+          winStart = winEnd - _maxGaplessWindowLength + 1;
+        }
+      }
+
+      for (var k = winStart; k <= winEnd; k++) {
+        final queueIdx = order[k];
+        windowQueueIndices.add(queueIdx);
+        if (k == orderPos) {
+          activeSlot = windowSources.length;
+          windowSources.add(activeSource);
+        } else {
+          windowSources.add(_buildNeighborAudioSource(_queue[queueIdx]));
+        }
+      }
+    } else {
+      final neighbors = _resolveNeighborIndices(index);
+      if (neighbors.prevIndex != null &&
+          neighbors.prevIndex! >= 0 &&
+          neighbors.prevIndex! < _queue.length) {
+        windowSources
+            .add(_buildNeighborAudioSource(_queue[neighbors.prevIndex!]));
+        activeSlot = 1;
+      }
+      windowSources.add(activeSource);
+      if (neighbors.nextIndex != null &&
+          neighbors.nextIndex! >= 0 &&
+          neighbors.nextIndex! < _queue.length) {
+        windowSources
+            .add(_buildNeighborAudioSource(_queue[neighbors.nextIndex!]));
+      }
+      windowQueueIndices = const [];
     }
 
     _activeWindowSlot = activeSlot;
     _activeWindowLength = windowSources.length;
+    _windowQueueIndices = windowQueueIndices.length > 1
+        ? List<int>.unmodifiable(windowQueueIndices)
+        : const [];
     _isUpdatingSource = true;
 
     try {
@@ -1464,9 +1628,11 @@ class AudioPlayerService {
           }
           _activeWindowSlot = 0;
           _activeWindowLength = 1;
+          _windowQueueIndices = const [];
           await _player.setAudioSource(activeSource);
         }
       } else {
+        _windowQueueIndices = const [];
         await _player.setAudioSource(activeSource);
       }
       if (generation != _loadGeneration || _isDisposed) return;
@@ -1486,6 +1652,7 @@ class AudioPlayerService {
           _player.currentIndex != activeSlot) {
         _activeWindowLength = 1;
         _activeWindowSlot = 0;
+        _windowQueueIndices = const [];
       }
     } finally {
       if (generation == _loadGeneration) {
@@ -1967,5 +2134,6 @@ class AudioPlayerService {
     _player.dispose();
     _stateController.close();
     _effectsStatusController.close();
+    _equalizerDeviceParamsController.close();
   }
 }

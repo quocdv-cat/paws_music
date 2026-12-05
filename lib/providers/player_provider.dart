@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/audio/audio_player_service.dart';
+import '../core/services/audio/equalizer_service.dart';
 import '../core/services/audio/native_audio_effects_service.dart';
 import '../models/song.dart';
 
@@ -66,5 +67,16 @@ final audioEffectsStatusProvider =
     StreamProvider.autoDispose<AudioEffectsStatus>((ref) {
   final svc = ref.watch(audioPlayerServiceProvider);
   return svc.effectsStatusStream;
+});
+
+/// Fine-grained stream: Probed AndroidEqualizer band count, labels, and dB bounds.
+final equalizerDeviceParamsProvider =
+    StreamProvider.autoDispose<EqualizerDeviceParams>((ref) {
+  final svc = ref.watch(audioPlayerServiceProvider);
+  try {
+    return svc.equalizerDeviceParamsStream;
+  } catch (_) {
+    return Stream.value(const EqualizerDeviceParams());
+  }
 });
 

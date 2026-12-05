@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,6 +26,9 @@ class EqualizerScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final eqStateAsync = ref.watch(equalizerStateProvider);
     final effectsStatus = ref.watch(audioEffectsStatusProvider).asData?.value;
+    final deviceParams =
+        ref.watch(equalizerDeviceParamsProvider).asData?.value ??
+            const EqualizerDeviceParams();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cardColor =
@@ -92,6 +96,120 @@ class EqualizerScreen extends ConsumerWidget {
                   final anyUnsupported = !eqSupported ||
                       ((effectsStatus?.hasProbedHardware == true) &&
                           (!bassSupported || !virtSupported));
+
+                  final minDb = deviceParams.minDecibels.isFinite
+                      ? deviceParams.minDecibels
+                      : EqualizerState.minBandGainDb;
+                  final maxDb = (deviceParams.maxDecibels.isFinite &&
+                          deviceParams.maxDecibels > minDb)
+                      ? deviceParams.maxDecibels
+                      : (minDb < EqualizerState.maxBandGainDb
+                          ? EqualizerState.maxBandGainDb
+                          : minDb + 1.0);
+                  final displayBands = (deviceParams.hasProbedHardware &&
+                          deviceParams.bandCount > 0 &&
+                          eqState.bands.length != deviceParams.bandCount)
+                      ? interpolatePresetBands(
+                          eqState.bands,
+                          deviceParams.bandCount,
+                        )
+                      : eqState.bands;
+                  final bandCount = displayBands.length;
+                  final bandLabels = deviceParams.bandLabels;
+
+                  String formatRangeBound(double db, {bool showPlus = false}) {
+                    final rounded = db.roundToDouble();
+                    final text = (db - rounded).abs() < 0.05
+                        ? rounded.toStringAsFixed(0)
+                        : db.toStringAsFixed(1);
+                    return showPlus && db > 0 ? '+$text dB' : '$text dB';
+                  }
+
+                  Widget buildBandColumn(int index) {
+                    final gain = displayBands[index].clamp(minDb, maxDb);
+                    final label = index < bandLabels.length
+                        ? bandLabels[index]
+                        : (index < EqualizerState.bandLabels.length
+                            ? EqualizerState.bandLabels[index]
+                            : 'B${index + 1}');
+                    final roundedGain = gain.round();
+                    final formatted =
+                        '${roundedGain >= 0 ? '+' : ''}$roundedGain dB';
+
+                    return Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF22222C)
+                                : theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              formatted,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: eqState.enabled
+                                    ? theme.colorScheme.primary
+                                    : theme.disabledColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: RotatedBox(
+                            quarterTurns: 3,
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 7,
+                                ),
+                                trackHeight: 4,
+                                activeTrackColor: activeColor,
+                                inactiveTrackColor: theme.colorScheme.onSurface
+                                    .withValues(alpha: 0.14),
+                              ),
+                              child: Slider(
+                                min: minDb,
+                                max: maxDb,
+                                value: gain.toDouble(),
+                                onChanged: eqState.enabled
+                                    ? (val) {
+                                        ref
+                                            .read(
+                                              equalizerStateProvider.notifier,
+                                            )
+                                            .setBandGain(index, val);
+                                      }
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
 
                   return SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -173,7 +291,7 @@ class EqualizerScreen extends ConsumerWidget {
                                   ),
                                   Text(
                                     eqState.enabled
-                                        ? '${eqState.currentPreset} · 5-band active'
+                                        ? '${eqState.currentPreset} · $bandCount-band active'
                                         : 'Bypassed',
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: theme.colorScheme.onSurfaceVariant,
@@ -283,7 +401,7 @@ class EqualizerScreen extends ConsumerWidget {
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
-                                  '+10 dB · 0 · -10 dB',
+                                  '${formatRangeBound(maxDb, showPlus: true)} · 0 · ${formatRangeBound(minDb)}',
                                   maxLines: 1,
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
@@ -300,7 +418,9 @@ class EqualizerScreen extends ConsumerWidget {
                               width: double.infinity,
                               child: CustomPaint(
                                 painter: _EqCurvePainter(
-                                  bands: eqState.bands,
+                                  bands: displayBands,
+                                  minDecibels: minDb,
+                                  maxDecibels: maxDb,
                                   accentColor: activeColor,
                                   gridColor: theme.colorScheme.onSurface
                                       .withValues(alpha: isDark ? 0.10 : 0.12),
@@ -311,102 +431,38 @@ class EqualizerScreen extends ConsumerWidget {
                             const SizedBox(height: 14),
                             SizedBox(
                               height: 196,
-                              child: Row(
-                                children: List.generate(5, (index) {
-                                  final gain = eqState.bands[index];
-                                  final label =
-                                      EqualizerState.bandLabels[index];
-                                  final formatted =
-                                      '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(0)} dB';
-
-                                  return Expanded(
-                                    child: Column(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: isDark
-                                                ? const Color(0xFF22222C)
-                                                : theme.colorScheme
-                                                    .surfaceContainerHighest,
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: FittedBox(
-                                            fit: BoxFit.scaleDown,
-                                            child: Text(
-                                              formatted,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                                fontFeatures: const [
-                                                  FontFeature.tabularFigures(),
-                                                ],
-                                                color: eqState.enabled
-                                                    ? theme.colorScheme.primary
-                                                    : theme.disabledColor,
+                              child: bandCount <= 5
+                                  ? Row(
+                                      children: List.generate(
+                                        bandCount,
+                                        (index) => Expanded(
+                                          child: buildBandColumn(index),
+                                        ),
+                                      ),
+                                    )
+                                  : LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        const minBandWidth = 58.0;
+                                        final totalWidth = constraints.maxWidth;
+                                        final bandWidth =
+                                            (totalWidth / bandCount) >=
+                                                    minBandWidth
+                                                ? totalWidth / bandCount
+                                                : minBandWidth;
+                                        return SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: Row(
+                                            children: List.generate(
+                                              bandCount,
+                                              (index) => SizedBox(
+                                                width: bandWidth,
+                                                child: buildBandColumn(index),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                        Expanded(
-                                          child: RotatedBox(
-                                            quarterTurns: 3,
-                                            child: SliderTheme(
-                                              data: SliderTheme.of(context)
-                                                  .copyWith(
-                                                thumbShape:
-                                                    const RoundSliderThumbShape(
-                                                  enabledThumbRadius: 7,
-                                                ),
-                                                trackHeight: 4,
-                                                activeTrackColor: activeColor,
-                                                inactiveTrackColor: theme
-                                                    .colorScheme.onSurface
-                                                    .withValues(alpha: 0.14),
-                                              ),
-                                              child: Slider(
-                                                min: -10.0,
-                                                max: 10.0,
-                                                value: gain.clamp(-10.0, 10.0),
-                                                onChanged: eqState.enabled
-                                                    ? (val) {
-                                                        ref
-                                                            .read(
-                                                              equalizerStateProvider
-                                                                  .notifier,
-                                                            )
-                                                            .setBandGain(
-                                                              index,
-                                                              val,
-                                                            );
-                                                      }
-                                                    : null,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            label,
-                                            maxLines: 1,
-                                            style: theme.textTheme.labelSmall
-                                                ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                              color: theme.colorScheme
-                                                  .onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                        );
+                                      },
                                     ),
-                                  );
-                                }),
-                              ),
                             ),
                           ],
                         ),
@@ -684,12 +740,16 @@ class _EnhancementSliderRow extends StatelessWidget {
 class _EqCurvePainter extends CustomPainter {
   const _EqCurvePainter({
     required this.bands,
+    required this.minDecibels,
+    required this.maxDecibels,
     required this.accentColor,
     required this.gridColor,
     required this.enabled,
   });
 
   final List<double> bands;
+  final double minDecibels;
+  final double maxDecibels;
   final Color accentColor;
   final Color gridColor;
   final bool enabled;
@@ -702,7 +762,11 @@ class _EqCurvePainter extends CustomPainter {
     const padV = 12.0;
     final usableW = (size.width - padH * 2).clamp(1.0, double.infinity);
     final usableH = (size.height - padV * 2).clamp(1.0, double.infinity);
-    final midY = padV + usableH / 2;
+    final span = (maxDecibels - minDecibels).abs() > 0.001
+        ? (maxDecibels - minDecibels)
+        : 20.0;
+    final zeroRatio = ((0.0 - minDecibels) / span).clamp(0.0, 1.0);
+    final midY = padV + usableH * (1.0 - zeroRatio);
 
     final gridPaint = Paint()
       ..color = gridColor
@@ -731,7 +795,8 @@ class _EqCurvePainter extends CustomPainter {
       final x = count == 1
           ? padH + usableW / 2
           : padH + (usableW * i / (count - 1));
-      final normalized = ((bands[i].clamp(-10.0, 10.0) + 10.0) / 20.0);
+      final clamped = bands[i].clamp(minDecibels, maxDecibels);
+      final normalized = ((clamped - minDecibels) / span).clamp(0.0, 1.0);
       final y = padV + usableH * (1.0 - normalized);
       points.add(Offset(x, y));
 
@@ -787,7 +852,9 @@ class _EqCurvePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _EqCurvePainter oldDelegate) {
-    return oldDelegate.bands != bands ||
+    return !listEquals(oldDelegate.bands, bands) ||
+        oldDelegate.minDecibels != minDecibels ||
+        oldDelegate.maxDecibels != maxDecibels ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.enabled != enabled ||
         oldDelegate.gridColor != gridColor;

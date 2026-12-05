@@ -1,5 +1,141 @@
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Maps a 5-band (or arbitrary-length) preset gain curve to [targetCount] bands
+/// using piecewise-linear interpolation across normalized frequency positions.
+List<double> interpolatePresetBands(List<double> preset5Bands, int targetCount) {
+  if (targetCount <= 0) return const [];
+  if (preset5Bands.isEmpty) {
+    return List<double>.filled(targetCount, 0.0, growable: false);
+  }
+  if (preset5Bands.length == 1) {
+    final v = preset5Bands.first.isFinite ? preset5Bands.first : 0.0;
+    return List<double>.filled(targetCount, v, growable: false);
+  }
+  if (targetCount == 1) {
+    final v = preset5Bands.first.isFinite ? preset5Bands.first : 0.0;
+    return List<double>.unmodifiable([v]);
+  }
+  if (targetCount == preset5Bands.length) {
+    return List<double>.unmodifiable(
+      preset5Bands.map((v) => v.isFinite ? v : 0.0),
+    );
+  }
+
+  final srcMax = preset5Bands.length - 1;
+  final dstMax = targetCount - 1;
+  return List<double>.generate(targetCount, (i) {
+    final pos = (i / dstMax) * srcMax;
+    final lowerIdx = pos.floor().clamp(0, srcMax);
+    final upperIdx = pos.ceil().clamp(0, srcMax);
+    final frac = pos - lowerIdx;
+    final a = preset5Bands[lowerIdx].isFinite ? preset5Bands[lowerIdx] : 0.0;
+    final b = preset5Bands[upperIdx].isFinite ? preset5Bands[upperIdx] : 0.0;
+    final interpolated = a + (b - a) * frac;
+    return interpolated.isFinite ? interpolated : 0.0;
+  }, growable: false);
+}
+
+/// Hardware parameters probed from AndroidEqualizer (or safe 5-band defaults).
+@immutable
+class EqualizerDeviceParams {
+  const EqualizerDeviceParams({
+    this.bandCount = 5,
+    this.bandLabels = EqualizerState.bandLabels,
+    this.minDecibels = EqualizerState.minBandGainDb,
+    this.maxDecibels = EqualizerState.maxBandGainDb,
+    this.hasProbedHardware = false,
+    List<double>? defaultBands,
+  }) :
+       // ignore: prefer_initializing_formals
+       _defaultBands = defaultBands;
+
+  final int bandCount;
+  final List<String> bandLabels;
+  final double minDecibels;
+  final double maxDecibels;
+  final bool hasProbedHardware;
+  final List<double>? _defaultBands;
+
+  List<double> get defaultBands =>
+      _defaultBands ?? List<double>.filled(bandCount, 0.0, growable: false);
+
+  static String formatFrequencyHz(double hz) {
+    if (!hz.isFinite || hz <= 0) return '0 Hz';
+    if (hz >= 1000.0) {
+      final khz = hz / 1000.0;
+      if ((khz - khz.roundToDouble()).abs() < 0.05) {
+        return '${khz.round()} kHz';
+      }
+      return '${khz.toStringAsFixed(1)} kHz';
+    }
+    return '${hz.round()} Hz';
+  }
+
+  static List<double> interpolatePresetBands(
+    List<double> preset5Bands,
+    int targetCount,
+  ) =>
+      _interpolatePresetBandsTop(preset5Bands, targetCount);
+
+  factory EqualizerDeviceParams.fromHardware({
+    required double minDecibels,
+    required double maxDecibels,
+    required List<double> centerFrequenciesHz,
+  }) {
+    final safeMin = minDecibels.isFinite
+        ? minDecibels
+        : EqualizerState.minBandGainDb;
+    final safeMax = (maxDecibels.isFinite && maxDecibels > safeMin)
+        ? maxDecibels
+        : (safeMin < EqualizerState.maxBandGainDb
+            ? EqualizerState.maxBandGainDb
+            : safeMin + 1.0);
+    final hasBands = centerFrequenciesHz.isNotEmpty;
+    final count =
+        hasBands ? centerFrequenciesHz.length : EqualizerState.bandLabels.length;
+    final labels = hasBands
+        ? centerFrequenciesHz.map(formatFrequencyHz).toList(growable: false)
+        : List<String>.unmodifiable(EqualizerState.bandLabels);
+    return EqualizerDeviceParams(
+      bandCount: count,
+      bandLabels: labels,
+      minDecibels: safeMin,
+      maxDecibels: safeMax,
+      hasProbedHardware: true,
+      defaultBands: List<double>.filled(count, 0.0, growable: false),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is EqualizerDeviceParams &&
+        other.bandCount == bandCount &&
+        listEquals(other.bandLabels, bandLabels) &&
+        other.minDecibels == minDecibels &&
+        other.maxDecibels == maxDecibels &&
+        other.hasProbedHardware == hasProbedHardware &&
+        listEquals(other.defaultBands, defaultBands);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        bandCount,
+        Object.hashAll(bandLabels),
+        minDecibels,
+        maxDecibels,
+        hasProbedHardware,
+        Object.hashAll(defaultBands),
+      );
+}
+
+List<double> _interpolatePresetBandsTop(
+  List<double> preset5Bands,
+  int targetCount,
+) =>
+    interpolatePresetBands(preset5Bands, targetCount);
 
 class EqualizerState {
   const EqualizerState({
@@ -17,7 +153,7 @@ class EqualizerState {
 
   final bool enabled;
   final String currentPreset;
-  final List<double> bands; // 5 bands in dB (-10.0 to 10.0)
+  final List<double> bands; // N bands in dB (clamped to hardware range)
   final double bassBoost; // 0.0 to 1.0
   final double virtualizer; // 0.0 to 1.0
   final double reverb; // 0.0 to 1.0
@@ -28,6 +164,8 @@ class EqualizerState {
 
   static const double minBandGainDb = -10.0;
   static const double maxBandGainDb = 10.0;
+  static const double minHardwareGainDb = -24.0;
+  static const double maxHardwareGainDb = 24.0;
 
   static const List<String> bandLabels = [
     '60 Hz',
@@ -49,10 +187,22 @@ class EqualizerState {
     'Vocal': [-2.0, 1.0, 4.0, 3.0, 1.0],
   };
 
-  static double clampBandGain(double gainDb) {
+  static double clampBandGain(
+    double gainDb, {
+    double minDb = minBandGainDb,
+    double maxDb = maxBandGainDb,
+  }) {
     if (!gainDb.isFinite) return 0.0;
-    return gainDb.clamp(minBandGainDb, maxBandGainDb).toDouble();
+    final lo = minDb.isFinite ? minDb : minBandGainDb;
+    final hi = (maxDb.isFinite && maxDb > lo) ? maxDb : maxBandGainDb;
+    return gainDb.clamp(lo, hi).toDouble();
   }
+
+  static List<double> interpolatePresetBands(
+    List<double> preset5Bands,
+    int targetCount,
+  ) =>
+      _interpolatePresetBandsTop(preset5Bands, targetCount);
 
   static double _clampUnit(double value) {
     if (!value.isFinite) return 0.0;
@@ -95,14 +245,21 @@ class EqualizerState {
       };
 
   factory EqualizerState.fromJson(Map<String, dynamic> json) {
-    final rawBands = (json['bands'] as List<dynamic>?)
-            ?.map((e) => clampBandGain((e as num).toDouble()))
-            .toList() ??
-        const [0.0, 0.0, 0.0, 0.0, 0.0];
-    final normalizedBands = List<double>.generate(
-      5,
-      (i) => i < rawBands.length ? rawBands[i] : 0.0,
-    );
+    final rawList = json['bands'] as List<dynamic>?;
+    final parsedBands = rawList
+        ?.map(
+          (e) => e is num
+              ? clampBandGain(
+                  e.toDouble(),
+                  minDb: minHardwareGainDb,
+                  maxDb: maxHardwareGainDb,
+                )
+              : 0.0,
+        )
+        .toList(growable: false);
+    final normalizedBands = (parsedBands == null || parsedBands.isEmpty)
+        ? const [0.0, 0.0, 0.0, 0.0, 0.0]
+        : List<double>.unmodifiable(parsedBands);
 
     return EqualizerState(
       enabled: json['enabled'] as bool? ?? true,
@@ -117,6 +274,9 @@ class EqualizerState {
 
 class EqualizerService {
   EqualizerService._internal();
+
+  @visibleForTesting
+  EqualizerService.forTesting();
 
   static final EqualizerService instance = EqualizerService._internal();
 

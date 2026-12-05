@@ -20,11 +20,79 @@ final equalizerServiceProvider = Provider<EqualizerService>((ref) {
 });
 
 class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
+  static const Duration _saveDebounceDuration = Duration(milliseconds: 300);
+
+  Timer? _saveDebounceTimer;
+  EqualizerState? _pendingPersistState;
+  bool _disposed = false;
+
   @override
   Future<EqualizerState> build() async {
+    _disposed = false;
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    _pendingPersistState = null;
+
+    ref.onDispose(() {
+      _disposed = true;
+      _saveDebounceTimer?.cancel();
+      _saveDebounceTimer = null;
+      _pendingPersistState = null;
+    });
+
+    ref.listen<AsyncValue<EqualizerDeviceParams>>(
+      equalizerDeviceParamsProvider,
+      (_, next) {
+        final params = next.asData?.value;
+        if (params != null && params.hasProbedHardware) {
+          unawaited(resizeBandsIfNeeded(params.bandCount));
+        }
+      },
+    );
+
     final service = ref.watch(equalizerServiceProvider);
-    final loaded = await service.loadState();
+    var loaded = await service.loadState();
+    final deviceParams = _currentDeviceParams();
+    if (deviceParams.hasProbedHardware) {
+      loaded = _normalizeToDeviceParams(loaded, deviceParams);
+    }
     return _withCapabilities(loaded);
+  }
+
+  EqualizerDeviceParams _currentDeviceParams() {
+    try {
+      final watched = ref.read(equalizerDeviceParamsProvider).asData?.value;
+      if (watched != null) return watched;
+      final dynamic svc = ref.read(audioPlayerServiceProvider);
+      final dynamic current = svc.currentEqualizerDeviceParams;
+      if (current is EqualizerDeviceParams) return current;
+    } catch (_) {}
+    return const EqualizerDeviceParams();
+  }
+
+  EqualizerState _normalizeToDeviceParams(
+    EqualizerState eqState,
+    EqualizerDeviceParams params,
+  ) {
+    final targetCount = params.bandCount > 0 ? params.bandCount : eqState.bands.length;
+    final source = eqState.bands.length == targetCount
+        ? eqState.bands
+        : (eqState.currentPreset != 'Custom' &&
+                EqualizerState.presets.containsKey(eqState.currentPreset))
+            ? EqualizerState.presets[eqState.currentPreset]!
+            : eqState.bands;
+    final normalized = (source.length == targetCount
+            ? source
+            : interpolatePresetBands(source, targetCount))
+        .map(
+          (g) => EqualizerState.clampBandGain(
+            g,
+            minDb: params.minDecibels,
+            maxDb: params.maxDecibels,
+          ),
+        )
+        .toList(growable: false);
+    return eqState.copyWith(bands: normalized);
   }
 
   EqualizerState _withCapabilities(EqualizerState eqState) {
@@ -40,34 +108,97 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
     );
   }
 
+  Future<void> resizeBandsIfNeeded(int bandCount) async {
+    if (bandCount <= 0 || _disposed) return;
+    final current = state.value;
+    if (current == null) return;
+    final deviceParams = _currentDeviceParams();
+    final minDb = deviceParams.minDecibels;
+    final maxDb = deviceParams.maxDecibels;
+
+    late final List<double> nextBands;
+    if (current.bands.length == bandCount) {
+      final clamped = current.bands
+          .map((g) => EqualizerState.clampBandGain(g, minDb: minDb, maxDb: maxDb))
+          .toList(growable: false);
+      var changed = false;
+      for (var i = 0; i < clamped.length; i++) {
+        if (clamped[i] != current.bands[i]) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
+      nextBands = clamped;
+    } else {
+      final source = (current.currentPreset != 'Custom' &&
+              EqualizerState.presets.containsKey(current.currentPreset))
+          ? EqualizerState.presets[current.currentPreset]!
+          : current.bands;
+      nextBands = interpolatePresetBands(source, bandCount)
+          .map((g) => EqualizerState.clampBandGain(g, minDb: minDb, maxDb: maxDb))
+          .toList(growable: false);
+    }
+
+    final updated = current.copyWith(bands: nextBands);
+    await _flushAndSave(updated);
+  }
+
   Future<void> toggleEnabled() async {
     final current = state.value ?? const EqualizerState();
     final updated = current.copyWith(enabled: !current.enabled);
-    await _save(updated);
+    await _flushAndSave(updated);
   }
 
   Future<void> setPreset(String presetName) async {
     final current = state.value ?? const EqualizerState();
     final presetBands = EqualizerState.presets[presetName];
     if (presetBands != null) {
+      final deviceParams = _currentDeviceParams();
+      final targetCount = deviceParams.hasProbedHardware &&
+              deviceParams.bandCount > 0
+          ? deviceParams.bandCount
+          : current.bands.length;
+      final mappedBands = interpolatePresetBands(presetBands, targetCount)
+          .map(
+            (g) => EqualizerState.clampBandGain(
+              g,
+              minDb: deviceParams.minDecibels,
+              maxDb: deviceParams.maxDecibels,
+            ),
+          )
+          .toList(growable: false);
       final updated = current.copyWith(
         currentPreset: presetName,
-        bands: List<double>.from(presetBands),
+        bands: mappedBands,
       );
-      await _save(updated);
+      await _flushAndSave(updated);
     }
   }
 
   Future<void> setBandGain(int index, double gainDb) async {
     final current = state.value ?? const EqualizerState();
-    final newBands = List<double>.from(current.bands);
+    final deviceParams = _currentDeviceParams();
+    final targetCount = deviceParams.hasProbedHardware &&
+            deviceParams.bandCount > 0 &&
+            current.bands.length != deviceParams.bandCount
+        ? deviceParams.bandCount
+        : current.bands.length;
+    final newBands = current.bands.length == targetCount
+        ? List<double>.from(current.bands)
+        : List<double>.from(interpolatePresetBands(current.bands, targetCount));
+
     if (index >= 0 && index < newBands.length) {
-      newBands[index] = EqualizerState.clampBandGain(gainDb);
+      newBands[index] = EqualizerState.clampBandGain(
+        gainDb,
+        minDb: deviceParams.minDecibels,
+        maxDb: deviceParams.maxDecibels,
+      );
       final updated = current.copyWith(
         currentPreset: 'Custom',
         bands: newBands,
       );
-      await _save(updated);
+      await _applyAndScheduleSave(updated);
     }
   }
 
@@ -75,38 +206,76 @@ class EqualizerNotifier extends AsyncNotifier<EqualizerState> {
     final current = state.value ?? const EqualizerState();
     final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
     final updated = current.copyWith(bassBoost: safe);
-    await _save(updated);
+    await _applyAndScheduleSave(updated);
   }
 
   Future<void> setVirtualizer(double value) async {
     final current = state.value ?? const EqualizerState();
     final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
     final updated = current.copyWith(virtualizer: safe);
-    await _save(updated);
+    await _applyAndScheduleSave(updated);
   }
 
   Future<void> setReverb(double value) async {
     final current = state.value ?? const EqualizerState();
     final safe = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
     final updated = current.copyWith(reverb: safe);
-    await _save(updated);
+    await _applyAndScheduleSave(updated);
   }
 
   Future<void> reset() async {
-    const defaultState = EqualizerState();
-    await _save(defaultState);
+    final current = state.value ?? const EqualizerState();
+    final deviceParams = _currentDeviceParams();
+    final targetCount = deviceParams.hasProbedHardware &&
+            deviceParams.bandCount > 0
+        ? deviceParams.bandCount
+        : current.bands.length;
+    final defaultState = EqualizerState(
+      bands: List<double>.filled(targetCount, 0.0, growable: false),
+    );
+    await _flushAndSave(defaultState);
   }
 
-  Future<void> _save(EqualizerState newState) async {
+  void _scheduleDebouncedSave(EqualizerState newState) {
+    _pendingPersistState = newState;
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = Timer(_saveDebounceDuration, () {
+      _saveDebounceTimer = null;
+      final toSave = _pendingPersistState;
+      _pendingPersistState = null;
+      if (_disposed || toSave == null) return;
+      unawaited(ref.read(equalizerServiceProvider).saveState(toSave));
+    });
+  }
+
+  Future<void> _applyAndScheduleSave(EqualizerState newState) async {
+    state = AsyncValue.data(_withCapabilities(newState));
+    _scheduleDebouncedSave(newState);
+    await ref.read(audioPlayerServiceProvider).applyEqualizerState(newState);
+    if (_disposed) return;
+    _syncCapabilitiesOnCurrentState();
+  }
+
+  Future<void> _flushAndSave(EqualizerState newState) async {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    _pendingPersistState = null;
     state = AsyncValue.data(_withCapabilities(newState));
     final service = ref.read(equalizerServiceProvider);
     await service.saveState(newState);
     await ref.read(audioPlayerServiceProvider).applyEqualizerState(newState);
-    final synced = _withCapabilities(newState);
-    if (synced.isHardwareSupported != state.value?.isHardwareSupported ||
-        synced.bassBoostSupported != state.value?.bassBoostSupported ||
-        synced.virtualizerSupported != state.value?.virtualizerSupported ||
-        synced.reverbSupported != state.value?.reverbSupported) {
+    if (_disposed) return;
+    _syncCapabilitiesOnCurrentState();
+  }
+
+  void _syncCapabilitiesOnCurrentState() {
+    final latest = state.value;
+    if (latest == null) return;
+    final synced = _withCapabilities(latest);
+    if (synced.isHardwareSupported != latest.isHardwareSupported ||
+        synced.bassBoostSupported != latest.bassBoostSupported ||
+        synced.virtualizerSupported != latest.virtualizerSupported ||
+        synced.reverbSupported != latest.reverbSupported) {
       state = AsyncValue.data(synced);
     }
   }
