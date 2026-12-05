@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/animation/app_motion.dart';
+import '../core/services/media/artwork_disk_cache.dart';
 import '../providers/settings_provider.dart';
 
 Widget _buildWithReduceMotion(
@@ -38,7 +40,7 @@ Widget _buildWithReduceMotion(
 /// Automatically downsamples images using [cacheWidth] and [cacheHeight]
 /// to prevent loading multi-megabyte uncompressed bitmaps into memory.
 /// Avoids synchronous disk I/O on the UI thread during scrolling.
-class ArtworkImage extends StatelessWidget {
+class ArtworkImage extends StatefulWidget {
   const ArtworkImage({
     super.key,
     required this.artworkPath,
@@ -49,6 +51,7 @@ class ArtworkImage extends StatelessWidget {
     this.borderRadius,
     this.placeholder,
     this.iconSize,
+    this.enableFrameFade = true,
   });
 
   final String? artworkPath;
@@ -59,9 +62,59 @@ class ArtworkImage extends StatelessWidget {
   final BorderRadius? borderRadius;
   final Widget? placeholder;
   final double? iconSize;
+  final bool enableFrameFade;
 
   double get effectiveWidth => width ?? size ?? 48.0;
   double get effectiveHeight => height ?? size ?? 48.0;
+
+  @override
+  State<ArtworkImage> createState() => _ArtworkImageState();
+}
+
+class _ArtworkImageState extends State<ArtworkImage> {
+  File? _cachedFile;
+  String? _resolvedUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncOrWarmNetworkArtwork();
+  }
+
+  @override
+  void didUpdateWidget(covariant ArtworkImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.artworkPath != widget.artworkPath) {
+      _syncOrWarmNetworkArtwork();
+    }
+  }
+
+  void _syncOrWarmNetworkArtwork() {
+    final rawPath = widget.artworkPath?.trim();
+    if (rawPath == null || !ArtworkDiskCache.isNetworkUrl(rawPath)) {
+      _resolvedUrl = null;
+      _cachedFile = null;
+      return;
+    }
+
+    _resolvedUrl = rawPath;
+    final syncCached = ArtworkDiskCache.instance.getCachedFileIfPresent(rawPath);
+    _cachedFile = syncCached;
+    unawaited(_warmOrTouchCache(rawPath, wasSyncHit: syncCached != null));
+  }
+
+  Future<void> _warmOrTouchCache(
+    String url, {
+    required bool wasSyncHit,
+  }) async {
+    final file = await ArtworkDiskCache.instance.getOrFetch(url);
+    if (!mounted || _resolvedUrl != url) return;
+    if (!wasSyncHit && file != null) {
+      setState(() {
+        _cachedFile = file;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,6 +127,8 @@ class ArtworkImage extends StatelessWidget {
   Widget _buildImage(BuildContext context, bool disableAnimations) {
     final theme = Theme.of(context);
     final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final effectiveWidth = widget.effectiveWidth;
+    final effectiveHeight = widget.effectiveHeight;
 
     final targetCacheWidth = effectiveWidth.isFinite
         ? (effectiveWidth * pixelRatio).round().clamp(64, 1024)
@@ -84,34 +139,59 @@ class ArtworkImage extends StatelessWidget {
 
     Widget imageWidget;
 
-    if (artworkPath != null && artworkPath!.trim().isNotEmpty) {
-      final path = artworkPath!.trim();
-      if (path.startsWith('http://') || path.startsWith('https://')) {
-        imageWidget = Image.network(
-          path,
-          width: effectiveWidth,
-          height: effectiveHeight,
-          fit: fit,
-          gaplessPlayback: true,
-          cacheWidth: targetCacheWidth,
-          cacheHeight: targetCacheHeight,
-          errorBuilder: (context, error, stackTrace) => _buildPlaceholder(theme),
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
-              _buildFrameWithFade(
-            theme: theme,
-            child: child,
-            frame: frame,
-            wasSynchronouslyLoaded: wasSynchronouslyLoaded,
-            disableAnimations: disableAnimations,
-          ),
-        );
+    if (widget.artworkPath != null && widget.artworkPath!.trim().isNotEmpty) {
+      final path = widget.artworkPath!.trim();
+      if (ArtworkDiskCache.isNetworkUrl(path)) {
+        final diskFile =
+            _resolvedUrl == path ? _cachedFile : null;
+        if (diskFile != null) {
+          imageWidget = Image.file(
+            diskFile,
+            width: effectiveWidth,
+            height: effectiveHeight,
+            fit: widget.fit,
+            gaplessPlayback: true,
+            cacheWidth: targetCacheWidth,
+            cacheHeight: targetCacheHeight,
+            errorBuilder: (context, error, stackTrace) =>
+                _buildPlaceholder(theme),
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+                _buildFrameWithFade(
+              theme: theme,
+              child: child,
+              frame: frame,
+              wasSynchronouslyLoaded: wasSynchronouslyLoaded,
+              disableAnimations: disableAnimations,
+            ),
+          );
+        } else {
+          imageWidget = Image.network(
+            path,
+            width: effectiveWidth,
+            height: effectiveHeight,
+            fit: widget.fit,
+            gaplessPlayback: true,
+            cacheWidth: targetCacheWidth,
+            cacheHeight: targetCacheHeight,
+            errorBuilder: (context, error, stackTrace) =>
+                _buildPlaceholder(theme),
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+                _buildFrameWithFade(
+              theme: theme,
+              child: child,
+              frame: frame,
+              wasSynchronouslyLoaded: wasSynchronouslyLoaded,
+              disableAnimations: disableAnimations,
+            ),
+          );
+        }
       } else {
         final file = File(path);
         imageWidget = Image.file(
           file,
           width: effectiveWidth,
           height: effectiveHeight,
-          fit: fit,
+          fit: widget.fit,
           gaplessPlayback: true,
           cacheWidth: targetCacheWidth,
           cacheHeight: targetCacheHeight,
@@ -130,9 +210,9 @@ class ArtworkImage extends StatelessWidget {
       imageWidget = _buildPlaceholder(theme);
     }
 
-    if (borderRadius != null) {
+    if (widget.borderRadius != null) {
       return ClipRRect(
-        borderRadius: borderRadius!,
+        borderRadius: widget.borderRadius!,
         child: SizedBox(
           width: effectiveWidth,
           height: effectiveHeight,
@@ -155,7 +235,9 @@ class ArtworkImage extends StatelessWidget {
     required bool wasSynchronouslyLoaded,
     required bool disableAnimations,
   }) {
-    if (wasSynchronouslyLoaded || disableAnimations) {
+    if (wasSynchronouslyLoaded ||
+        disableAnimations ||
+        !widget.enableFrameFade) {
       return frame != null ? child : _buildPlaceholder(theme);
     }
     return Stack(
@@ -173,9 +255,11 @@ class ArtworkImage extends StatelessWidget {
   }
 
   Widget _buildPlaceholder(ThemeData theme) {
-    if (placeholder != null) return placeholder!;
+    if (widget.placeholder != null) return widget.placeholder!;
 
-    final effectiveIconSize = iconSize ??
+    final effectiveWidth = widget.effectiveWidth;
+    final effectiveHeight = widget.effectiveHeight;
+    final effectiveIconSize = widget.iconSize ??
         (effectiveWidth.isFinite
             ? (effectiveWidth * 0.5).clamp(16.0, 48.0)
             : 44.0);
@@ -246,6 +330,7 @@ class AnimatedArtworkSwitcher extends StatelessWidget {
                 borderRadius: borderRadius,
                 placeholder: placeholder,
                 iconSize: iconSize,
+                enableFrameFade: false,
               );
 
         return AnimatedSwitcher(
