@@ -14,6 +14,7 @@ import '../../providers/music_library_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/edit_song_tags_dialog.dart';
+import '../../widgets/loading_skeletons.dart';
 
 class SongDetailsScreen extends ConsumerStatefulWidget {
   const SongDetailsScreen({super.key, required this.songId});
@@ -96,8 +97,9 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
       future: _detailsFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
+          return Scaffold(
+            appBar: AppBar(title: const Text('Song Details')),
+            body: const _SongDetailsSkeleton(),
           );
         }
 
@@ -348,8 +350,8 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                   Flexible(
                     child: playlistsAsync.when(
                       loading: () => const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: CircularProgressIndicator(),
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: SongListSkeleton(count: 3),
                       ),
                       error: (e, _) => Padding(
                         padding: const EdgeInsets.all(24),
@@ -396,6 +398,79 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
           },
         );
       },
+    );
+  }
+}
+
+class _SongDetailsSkeleton extends StatelessWidget {
+  const _SongDetailsSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return ShimmerSkeleton(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: const [
+                    SkeletonBox(width: 96, height: 96, borderRadius: 16),
+                    SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonBox(width: 180, height: 22, borderRadius: 6),
+                          SizedBox(height: 10),
+                          SkeletonBox(width: 130, height: 16, borderRadius: 4),
+                          SizedBox(height: 10),
+                          SkeletonBox(width: 150, height: 14, borderRadius: 4),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                SkeletonBox(width: 96, height: 48, borderRadius: 24),
+                SkeletonBox(width: 132, height: 48, borderRadius: 24),
+                SkeletonBox(width: 136, height: 48, borderRadius: 24),
+                SkeletonBox(width: 124, height: 48, borderRadius: 24),
+              ],
+            ),
+            const SizedBox(height: 24),
+            const SkeletonBox(width: 110, height: 22, borderRadius: 6),
+            const SizedBox(height: 12),
+            for (var i = 0; i < 8; i++) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    SkeletonBox(width: 96, height: 14, borderRadius: 4),
+                    SizedBox(width: 24),
+                    Expanded(
+                      child: SkeletonBox(
+                        width: double.infinity,
+                        height: 14,
+                        borderRadius: 4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
