@@ -17,7 +17,6 @@ import '../../providers/lyrics_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/artwork_image.dart';
-import '../../widgets/glass_container.dart';
 import 'widgets/lyrics_motion_engine.dart';
 
 class LyricsScreen extends ConsumerStatefulWidget {
@@ -56,9 +55,9 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
     final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
     final backgroundBlurSigma = AppMotion.resolveBackgroundBlur(
       appearance?.backgroundBlurIntensity ?? 1.0,
-      baseBlur: 34.0,
+      baseBlur: 24.0,
       reduceMotion: reduceMotion,
-    );
+    ).clamp(0.0, 24.0);
     final isVi = strings.language == AppLanguage.vi;
 
     return Scaffold(
@@ -93,62 +92,82 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
 
           return Stack(
             children: [
-              // Ambient OLED / light canvas
+              // Isolated ambient backdrop (single capped blur pass without
+              // stacked BackdropFilter / Opacity saveLayer passes).
               Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: isDark
-                          ? [
-                              theme.colorScheme.primary
-                                  .withValues(alpha: usePureBlack ? 0.14 : 0.20),
-                              Colors.black,
-                              Colors.black,
-                            ]
-                          : [
-                              theme.colorScheme.primary.withValues(alpha: 0.12),
-                              theme.scaffoldBackgroundColor,
-                              theme.scaffoldBackgroundColor,
-                            ],
-                    ),
+                child: RepaintBoundary(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: isDark
+                                ? [
+                                    theme.colorScheme.primary.withValues(
+                                      alpha: usePureBlack ? 0.14 : 0.20,
+                                    ),
+                                    Colors.black,
+                                    Colors.black,
+                                  ]
+                                : [
+                                    theme.colorScheme.primary
+                                        .withValues(alpha: 0.12),
+                                    theme.scaffoldBackgroundColor,
+                                    theme.scaffoldBackgroundColor,
+                                  ],
+                          ),
+                        ),
+                      ),
+                      if (hasArtwork && !usePureBlack && !_isTestEnv) ...[
+                        Positioned.fill(
+                          child: backgroundBlurSigma > 0.0
+                              ? ImageFiltered(
+                                  imageFilter: ImageFilter.blur(
+                                    sigmaX: backgroundBlurSigma,
+                                    sigmaY: backgroundBlurSigma,
+                                    tileMode: TileMode.clamp,
+                                  ),
+                                  child: ArtworkImage(
+                                    artworkPath: song.artworkPath,
+                                    fit: BoxFit.cover,
+                                    size: 256,
+                                  ),
+                                )
+                              : ArtworkImage(
+                                  artworkPath: song.artworkPath,
+                                  fit: BoxFit.cover,
+                                  size: 256,
+                                ),
+                        ),
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: isDark
+                                    ? [
+                                        Colors.black.withValues(alpha: 0.72),
+                                        Colors.black.withValues(alpha: 0.84),
+                                      ]
+                                    : [
+                                        theme.scaffoldBackgroundColor
+                                            .withValues(alpha: 0.84),
+                                        theme.scaffoldBackgroundColor
+                                            .withValues(alpha: 0.92),
+                                      ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
-              if (hasArtwork && !usePureBlack && !_isTestEnv) ...[
-                Positioned.fill(
-                  child: Opacity(
-                    opacity: isDark ? 0.20 : 0.08,
-                    child: ArtworkImage(
-                      artworkPath: song.artworkPath,
-                      fit: BoxFit.cover,
-                      size: 400,
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: backgroundBlurSigma > 0.0
-                      ? BackdropFilter(
-                          filter: ImageFilter.blur(
-                            sigmaX: backgroundBlurSigma,
-                            sigmaY: backgroundBlurSigma,
-                          ),
-                          child: Container(
-                            color: isDark
-                                ? Colors.black.withValues(alpha: 0.62)
-                                : theme.scaffoldBackgroundColor
-                                    .withValues(alpha: 0.72),
-                          ),
-                        )
-                      : Container(
-                          color: isDark
-                              ? Colors.black.withValues(alpha: 0.72)
-                              : theme.scaffoldBackgroundColor
-                                  .withValues(alpha: 0.82),
-                        ),
-                ),
-              ],
 
               SafeArea(
                 child: Column(
@@ -882,13 +901,41 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final sign = delayMs > 0 ? '+' : '';
 
-    return GlassContainer(
-      borderRadius: BorderRadius.circular(26),
-      tintColor: isDark
-          ? const Color(0xFF16161C)
-          : theme.colorScheme.surfaceContainerHigh,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Column(
+    final appearance =
+        ref.watch(appearanceSettingsProvider.select((s) => s.value));
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final baseTint = isDark
+        ? const Color(0xFF16161C)
+        : theme.colorScheme.surfaceContainerHigh;
+    final surfaceColor = baseTint.withValues(alpha: isDark ? 0.86 : 0.94);
+    final topHighlight = Color.alphaBlend(
+      Colors.white.withValues(alpha: isDark ? 0.07 : 0.24),
+      surfaceColor,
+    );
+
+    return RepaintBoundary(
+      child: AnimatedContainer(
+        duration: AppMotion.resolveDuration(
+          AppMotion.medium,
+          reduceMotion: reduceMotion,
+        ),
+        curve: AppMotion.standard,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.14)
+                : theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+            width: 0.9,
+          ),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [topHighlight, surfaceColor],
+          ),
+        ),
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (showDelayRow) ...[
@@ -988,6 +1035,7 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }

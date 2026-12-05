@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../core/animation/app_motion.dart';
 import '../core/constants/app_constants.dart';
+import '../core/theme/dynamic_artwork_palette.dart';
 import '../models/song.dart';
 import '../providers/player_provider.dart';
 import '../providers/settings_provider.dart';
@@ -88,12 +89,43 @@ class _MiniPlayerContent extends ConsumerWidget {
         processingState == ProcessingState.buffering;
 
     final playerSvc = ref.read(audioPlayerServiceProvider);
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
     final appearance = ref.watch(
       appearanceSettingsProvider.select((async) => async.asData?.value),
     );
     final disableAnimations = AppMotion.shouldReduceMotion(context, appearance);
+
+    final artworkKey = song.artworkPath?.trim() ?? '';
+    final paletteService = ref.read(dynamicArtworkPaletteServiceProvider);
+    final DynamicArtworkPalette? palette = artworkKey.isEmpty
+        ? null
+        : (ref
+                .watch(
+                  dynamicArtworkPaletteProvider(
+                    (artworkPath: artworkKey, brightness: brightness),
+                  ),
+                )
+                .asData
+                ?.value ??
+            paletteService.getCached(artworkKey, brightness));
+
+    final syncedAccent = palette?.accentColor ?? colorScheme.primary;
+    final baseTint = isDark
+        ? const Color(0xFF1A1A20)
+        : colorScheme.surfaceContainerHigh;
+    final syncedTint = palette == null
+        ? baseTint
+        : (Color.lerp(
+              baseTint,
+              palette.backdropColor,
+              isDark ? 0.36 : 0.14,
+            ) ??
+            baseTint);
+    final syncedBorderColor =
+        palette?.borderTintColor.withValues(alpha: isDark ? 0.42 : 0.38);
 
     return Semantics(
       label: 'Mini player: ${song.title} by ${song.artist}',
@@ -123,12 +155,25 @@ class _MiniPlayerContent extends ConsumerWidget {
             reduceMotion: disableAnimations,
             child: GlassContainer(
               borderRadius: BorderRadius.circular(28),
-              tintColor: isDark
-                  ? const Color(0xFF1A1A20)
-                  : colorScheme.surfaceContainerHigh,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(28),
-                child: InkWell(
+              tintColor: syncedTint,
+              showBorder: syncedBorderColor == null,
+              child: AnimatedContainer(
+                duration: disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                decoration: syncedBorderColor == null
+                    ? null
+                    : BoxDecoration(
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: syncedBorderColor,
+                          width: 1.0,
+                        ),
+                      ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: InkWell(
                   borderRadius: BorderRadius.circular(28),
                   onTap: () => context.push(AppRoutes.player),
                   child: Column(
@@ -242,7 +287,7 @@ class _MiniPlayerContent extends ConsumerWidget {
                                           height: 16,
                                           child: CircularProgressIndicator(
                                             strokeWidth: 2.0,
-                                            color: colorScheme.primary,
+                                            color: syncedAccent,
                                           ),
                                         ),
                                       ),
@@ -286,11 +331,15 @@ class _MiniPlayerContent extends ConsumerWidget {
                         ),
                       ),
                       RepaintBoundary(
-                        child: _MiniPlayerProgressLine(isBuffering: isBuffering),
+                        child: _MiniPlayerProgressLine(
+                          isBuffering: isBuffering,
+                          accentColor: syncedAccent,
+                        ),
                       ),
                     ],
                   ),
                 ),
+              ),
               ),
             ),
           ),
@@ -345,13 +394,17 @@ class _TactilePressScaleState extends State<_TactilePressScale> {
 }
 
 class _MiniPlayerProgressLine extends ConsumerWidget {
-  const _MiniPlayerProgressLine({required this.isBuffering});
+  const _MiniPlayerProgressLine({
+    required this.isBuffering,
+    this.accentColor,
+  });
 
   final bool isBuffering;
+  final Color? accentColor;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    final primaryColor = accentColor ?? Theme.of(context).colorScheme.primary;
     final appearance = ref.watch(
       appearanceSettingsProvider.select((async) => async.asData?.value),
     );

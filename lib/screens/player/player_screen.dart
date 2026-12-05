@@ -1,4 +1,5 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -13,6 +14,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/audio_player_service.dart';
 import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
+import '../../core/theme/dynamic_artwork_palette.dart';
 import '../../models/song.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
@@ -54,19 +56,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   int _activeTabIndex = 0;
   bool _isDrivingMode = false;
-  String? _lastAccentKey;
-  String? _lastAccentTargetKey;
+  String? _lastPaletteRequestKey;
   Color? _dynamicAccent;
-  Color _dominantBackdropColor = _defaultWarmBackdrop;
+  Color _dominantBackdropColor = DynamicArtworkPalette.defaultWarmBackdrop;
+  double _dismissDragOffsetY = 0.0;
+  bool _isDraggingDismiss = false;
+  int _seekIndicatorDelta = 0;
+  Timer? _seekIndicatorTimer;
 
-  Future<void> _updateDynamicAccent(
+  @override
+  void dispose() {
+    _seekIndicatorTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _resolveDynamicPalette(
+    DynamicArtworkPaletteService paletteService,
     String? artworkPath,
-    Brightness brightness,
   ) async {
-    final targetKey = '$artworkPath|${brightness.name}';
-    if (targetKey == _lastAccentTargetKey) return;
-    _lastAccentTargetKey = targetKey;
-    if (artworkPath == null || artworkPath.isEmpty) {
+    final normalized = artworkPath?.trim() ?? '';
+    final targetKey = '$normalized|${Brightness.dark.name}';
+    if (normalized.isEmpty) {
       if (mounted &&
           (_dynamicAccent != null ||
               _dominantBackdropColor != _defaultWarmBackdrop)) {
@@ -78,15 +88,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return;
     }
 
-    final isNetwork =
-        artworkPath.startsWith('http://') || artworkPath.startsWith('https://');
-    if (isNetwork && _isTestEnv) {
-      return;
-    }
-    if (!isNetwork && !File(artworkPath).existsSync()) {
-      if (mounted &&
-          (_dynamicAccent != null ||
-              _dominantBackdropColor != _defaultWarmBackdrop)) {
+    final palette = await paletteService.resolvePalette(
+      normalized,
+      Brightness.dark,
+    );
+    if (!mounted || _lastPaletteRequestKey != targetKey) return;
+    if (palette == null) {
+      if (_dynamicAccent != null ||
+          _dominantBackdropColor != _defaultWarmBackdrop) {
         setState(() {
           _dynamicAccent = null;
           _dominantBackdropColor = _defaultWarmBackdrop;
@@ -94,27 +103,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       return;
     }
-
-    try {
-      final ImageProvider provider = isNetwork
-          ? NetworkImage(artworkPath)
-          : FileImage(File(artworkPath));
-      final scheme = await ColorScheme.fromImageProvider(
-        provider: provider,
-        brightness: Brightness.dark,
-      );
-      if (mounted && _lastAccentTargetKey == targetKey) {
-        setState(() {
-          _dynamicAccent = scheme.primary;
-          _dominantBackdropColor = Color.lerp(
-                scheme.primaryContainer,
-                scheme.surface,
-                0.35,
-              ) ??
-              _defaultWarmBackdrop;
-        });
-      }
-    } catch (_) {}
+    if (_dynamicAccent != palette.accentColor ||
+        _dominantBackdropColor != palette.backdropColor) {
+      setState(() {
+        _dynamicAccent = palette.accentColor;
+        _dominantBackdropColor = palette.backdropColor;
+      });
+    }
   }
 
   void _handleDismiss(BuildContext context) {
@@ -125,6 +120,87 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return;
     }
     GoRouter.maybeOf(context)?.go(AppRoutes.home);
+  }
+
+  void _handleVerticalDragStart(DragStartDetails details) {
+    if (!_isDraggingDismiss) {
+      setState(() => _isDraggingDismiss = true);
+    }
+  }
+
+  void _handleVerticalDragUpdate(DragUpdateDetails details) {
+    final next = (_dismissDragOffsetY + details.delta.dy).clamp(0.0, 260.0);
+    if (next != _dismissDragOffsetY) {
+      setState(() {
+        _isDraggingDismiss = true;
+        _dismissDragOffsetY = next;
+      });
+    }
+  }
+
+  void _handleVerticalDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0.0;
+    final shouldDismiss = velocity > 420.0 || _dismissDragOffsetY >= 100.0;
+    if (shouldDismiss) {
+      setState(() {
+        _isDraggingDismiss = false;
+        _dismissDragOffsetY = 0.0;
+      });
+      _handleDismiss(context);
+      return;
+    }
+    if (_isDraggingDismiss || _dismissDragOffsetY != 0.0) {
+      setState(() {
+        _isDraggingDismiss = false;
+        _dismissDragOffsetY = 0.0;
+      });
+    }
+  }
+
+  void _handleVerticalDragCancel() {
+    if (_isDraggingDismiss || _dismissDragOffsetY != 0.0) {
+      setState(() {
+        _isDraggingDismiss = false;
+        _dismissDragOffsetY = 0.0;
+      });
+    }
+  }
+
+  void _handleDoubleTapSeek({
+    required AudioPlayerService playerSvc,
+    required Song song,
+    required int deltaSeconds,
+  }) {
+    final state = playerSvc.currentState;
+    final currentPos = state.position;
+    final knownDuration = state.duration > Duration.zero
+        ? state.duration
+        : (song.duration > 0
+            ? Duration(milliseconds: song.duration)
+            : Duration.zero);
+
+    var target = currentPos + Duration(seconds: deltaSeconds);
+    if (target < Duration.zero) {
+      target = Duration.zero;
+    }
+    if (knownDuration > Duration.zero && target > knownDuration) {
+      target = knownDuration;
+    }
+
+    HapticFeedback.selectionClick();
+    playerSvc.seek(target);
+
+    _seekIndicatorTimer?.cancel();
+    setState(() {
+      final sameDirection = (_seekIndicatorDelta < 0 && deltaSeconds < 0) ||
+          (_seekIndicatorDelta > 0 && deltaSeconds > 0);
+      _seekIndicatorDelta =
+          sameDirection ? (_seekIndicatorDelta + deltaSeconds) : deltaSeconds;
+    });
+    _seekIndicatorTimer = Timer(const Duration(milliseconds: 750), () {
+      if (!mounted) return;
+      setState(() => _seekIndicatorDelta = 0);
+    });
   }
 
   void _pushRoute(BuildContext context, String route) {
@@ -208,8 +284,110 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             onOpenDrivingMode: () => setState(() => _isDrivingMode = true),
           ),
         ),
-      _ => const SizedBox.expand(key: ValueKey('player_tab_artwork')),
+      _ => _buildHeroGestureOverlay(
+          song: song,
+          reduceMotion: reduceMotion,
+        ),
     };
+  }
+
+  Widget _buildHeroGestureOverlay({
+    required Song song,
+    required bool reduceMotion,
+  }) {
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    final showSeekIndicator = _seekIndicatorDelta != 0;
+    final isBackward = _seekIndicatorDelta < 0;
+    final seekLabel =
+        isBackward ? '${_seekIndicatorDelta}s' : '+${_seekIndicatorDelta}s';
+
+    return Stack(
+      key: const ValueKey('player_tab_artwork'),
+      fit: StackFit.expand,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                key: const ValueKey('player_seek_backward_zone'),
+                behavior: HitTestBehavior.translucent,
+                onDoubleTap: () => _handleDoubleTapSeek(
+                  playerSvc: playerSvc,
+                  song: song,
+                  deltaSeconds: -10,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            ),
+            Expanded(
+              child: GestureDetector(
+                key: const ValueKey('player_seek_forward_zone'),
+                behavior: HitTestBehavior.translucent,
+                onDoubleTap: () => _handleDoubleTapSeek(
+                  playerSvc: playerSvc,
+                  song: song,
+                  deltaSeconds: 10,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ],
+        ),
+        IgnorePointer(
+          child: Align(
+            alignment:
+                isBackward ? Alignment.centerLeft : Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: AnimatedOpacity(
+                opacity: showSeekIndicator ? 1.0 : 0.0,
+                duration: AppMotion.resolveDuration(
+                  AppMotion.fast,
+                  reduceMotion: reduceMotion,
+                ),
+                child: showSeekIndicator
+                    ? Container(
+                        key: const ValueKey('player_seek_indicator'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.62),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.24),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isBackward
+                                  ? Icons.replay_10_rounded
+                                  : Icons.forward_10_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              seekLabel,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -224,7 +402,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final accentColor = _dynamicAccent ?? theme.colorScheme.primary;
 
     ref.listen<AsyncValue<PlayerStateModel>>(playerStateStreamProvider,
         (prev, next) {
@@ -243,22 +420,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         backgroundColor: Colors.black,
         body: currentSongAsync.when(
           data: (song) {
-            final accentKey = '${song?.artworkPath}|${theme.brightness.name}';
-            if (accentKey != _lastAccentKey) {
-              _lastAccentKey = accentKey;
+            final paletteService =
+                ref.read(dynamicArtworkPaletteServiceProvider);
+            final rawArtworkPath = song?.artworkPath?.trim();
+            final paletteKey =
+                '${rawArtworkPath ?? ''}|${Brightness.dark.name}';
+            final cachedPalette =
+                (rawArtworkPath != null && rawArtworkPath.isNotEmpty)
+                    ? paletteService.getCached(rawArtworkPath, Brightness.dark)
+                    : null;
+
+            if (cachedPalette != null) {
+              _lastPaletteRequestKey = paletteKey;
+              _dynamicAccent = cachedPalette.accentColor;
+              _dominantBackdropColor = cachedPalette.backdropColor;
+            } else if (paletteKey != _lastPaletteRequestKey) {
+              _lastPaletteRequestKey = paletteKey;
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) {
-                  _updateDynamicAccent(song?.artworkPath, theme.brightness);
+                  _resolveDynamicPalette(paletteService, rawArtworkPath);
                 }
               });
             }
+
+            final effectiveAccentColor =
+                _dynamicAccent ?? theme.colorScheme.primary;
 
             if (_isDrivingMode) {
               return _buildDrivingMode(
                 context,
                 song,
                 playerSvc,
-                accentColor,
+                effectiveAccentColor,
                 strings,
               );
             }
@@ -274,14 +467,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         song: null,
                         strings: strings,
                         playerSvc: playerSvc,
-                        accentColor: accentColor,
+                        accentColor: effectiveAccentColor,
                         reduceMotion: reduceMotion,
                       ),
                       Expanded(
                         child: _buildEmptyPlayerState(
                           context,
                           isDark: isDark,
-                          accentColor: accentColor,
+                          accentColor: effectiveAccentColor,
                         ),
                       ),
                     ],
@@ -294,13 +487,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             final hasArtwork = heroArtworkPath != null;
             final bgBlurSigma = AppMotion.resolveBackgroundBlur(
               appearance.backgroundBlurIntensity,
+              baseBlur: 24.0,
+              reduceMotion: reduceMotion,
+            ).clamp(0.0, 24.0);
+            final showHeroArtwork = _activeTabIndex == 0;
+            final paletteTransitionDuration = AppMotion.resolveDuration(
+              AppMotion.expressive,
               reduceMotion: reduceMotion,
             );
-            final frostedBlurSigma =
-                (18.0 * appearance.backgroundBlurIntensity).clamp(0.0, 27.0);
-            final enableFrostedBlur =
-                !_isTestEnv && !reduceMotion && frostedBlurSigma > 0.0;
-            final showHeroArtwork = _activeTabIndex == 0;
             final backdropTop = Color.lerp(
                   _dominantBackdropColor,
                   const Color(0xFF1A1613),
@@ -320,78 +514,105 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 final isCompact = screenHeight < 650;
                 final heroHeight = screenHeight * (isCompact ? 0.46 : 0.60);
 
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Atmospheric base tinted from dominant artwork colors
-                    Positioned.fill(
-                      child: AnimatedContainer(
-                        duration: AppMotion.resolveDuration(
-                          AppMotion.expressive,
-                          reduceMotion: reduceMotion,
-                        ),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [backdropTop, backdropBottom],
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // Blurred full-bleed atmospheric artwork backdrop
-                    if (hasArtwork && !_isTestEnv && bgBlurSigma > 0.0)
+                return TweenAnimationBuilder<double>(
+                  tween: Tween<double>(
+                    end: reduceMotion ? 0.0 : _dismissDragOffsetY,
+                  ),
+                  duration: (_isDraggingDismiss || reduceMotion)
+                      ? Duration.zero
+                      : AppMotion.fast,
+                  curve: AppMotion.standard,
+                  builder: (context, dragOffsetY, child) {
+                    return Transform.translate(
+                      offset: Offset(0, dragOffsetY),
+                      child: child,
+                    );
+                  },
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Isolated atmospheric backdrop (single capped blur pass
+                      // in RepaintBoundary; no stacked BackdropFilter layers).
                       Positioned.fill(
-                        child: ImageFiltered(
-                          imageFilter: ImageFilter.blur(
-                            sigmaX: bgBlurSigma,
-                            sigmaY: bgBlurSigma,
-                          ),
-                          child: AnimatedArtworkSwitcher(
-                            artworkKey: ValueKey(
-                              'backdrop_art_${song.id}_$heroArtworkPath',
-                            ),
-                            artworkPath: heroArtworkPath,
-                            width: double.infinity,
-                            height: double.infinity,
-                            fit: BoxFit.cover,
-                            duration: AppMotion.resolveDuration(
-                              AppMotion.slow,
-                              reduceMotion: reduceMotion,
-                            ),
+                        child: RepaintBoundary(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Positioned.fill(
+                                child: AnimatedContainer(
+                                  duration: paletteTransitionDuration,
+                                  curve: AppMotion.standard,
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [backdropTop, backdropBottom],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (hasArtwork &&
+                                  !_isTestEnv &&
+                                  bgBlurSigma > 0.0)
+                                Positioned.fill(
+                                  child: ImageFiltered(
+                                    imageFilter: ImageFilter.blur(
+                                      sigmaX: bgBlurSigma,
+                                      sigmaY: bgBlurSigma,
+                                      tileMode: TileMode.clamp,
+                                    ),
+                                    child: AnimatedArtworkSwitcher(
+                                      artworkKey: ValueKey(
+                                        'backdrop_art_${song.id}_$heroArtworkPath',
+                                      ),
+                                      artworkPath: heroArtworkPath,
+                                      width: double.infinity,
+                                      height: double.infinity,
+                                      fit: BoxFit.cover,
+                                      duration: AppMotion.resolveDuration(
+                                        AppMotion.slow,
+                                        reduceMotion: reduceMotion,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Positioned.fill(
+                                child: AnimatedContainer(
+                                  duration: AppMotion.resolveDuration(
+                                    AppMotion.medium,
+                                    reduceMotion: reduceMotion,
+                                  ),
+                                  curve: AppMotion.standard,
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      stops: const [0.0, 0.55, 1.0],
+                                      colors: showHeroArtwork
+                                          ? [
+                                              Colors.black
+                                                  .withValues(alpha: 0.12),
+                                              Colors.black
+                                                  .withValues(alpha: 0.44),
+                                              Colors.black
+                                                  .withValues(alpha: 0.54),
+                                            ]
+                                          : [
+                                              Colors.black
+                                                  .withValues(alpha: 0.28),
+                                              Colors.black
+                                                  .withValues(alpha: 0.46),
+                                              Colors.black
+                                                  .withValues(alpha: 0.58),
+                                            ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-
-                    // Subtle dark scrim to keep frosted controls and tab text crisp
-                    Positioned.fill(
-                      child: AnimatedContainer(
-                        duration: AppMotion.resolveDuration(
-                          AppMotion.medium,
-                          reduceMotion: reduceMotion,
-                        ),
-                        curve: AppMotion.standard,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.55, 1.0],
-                            colors: showHeroArtwork
-                                ? [
-                                    Colors.black.withValues(alpha: 0.12),
-                                    Colors.black.withValues(alpha: 0.44),
-                                    Colors.black.withValues(alpha: 0.54),
-                                  ]
-                                : [
-                                    Colors.black.withValues(alpha: 0.28),
-                                    Colors.black.withValues(alpha: 0.46),
-                                    Colors.black.withValues(alpha: 0.58),
-                                  ],
-                          ),
-                        ),
-                      ),
-                    ),
 
                     // Full-bleed Hero Artwork on upper half (Tab 0), smoothly fading out on Tabs 1..4
                     Positioned(
@@ -479,19 +700,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     SafeArea(
                       child: Column(
                         children: [
-                          _buildImmersiveTopHeader(
-                            context,
-                            song: song,
-                            strings: strings,
-                            playerSvc: playerSvc,
-                            accentColor: accentColor,
-                            reduceMotion: reduceMotion,
+                          GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onVerticalDragStart: _handleVerticalDragStart,
+                            onVerticalDragUpdate: _handleVerticalDragUpdate,
+                            onVerticalDragEnd: _handleVerticalDragEnd,
+                            onVerticalDragCancel: _handleVerticalDragCancel,
+                            child: _buildImmersiveTopHeader(
+                              context,
+                              song: song,
+                              strings: strings,
+                              playerSvc: playerSvc,
+                              accentColor: effectiveAccentColor,
+                              reduceMotion: reduceMotion,
+                            ),
                           ),
                           Expanded(
                             child: GestureDetector(
                               behavior: HitTestBehavior.translucent,
                               onHorizontalDragEnd: showHeroArtwork
                                   ? (d) => _handleHorizontalSwipe(d, playerSvc)
+                                  : null,
+                              onVerticalDragStart: showHeroArtwork
+                                  ? _handleVerticalDragStart
+                                  : null,
+                              onVerticalDragUpdate: showHeroArtwork
+                                  ? _handleVerticalDragUpdate
+                                  : null,
+                              onVerticalDragEnd: showHeroArtwork
+                                  ? _handleVerticalDragEnd
+                                  : null,
+                              onVerticalDragCancel: showHeroArtwork
+                                  ? _handleVerticalDragCancel
                                   : null,
                               child: AnimatedSwitcher(
                                 duration: AppMotion.resolveDuration(
@@ -530,7 +770,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 child: _buildActiveTabContent(
                                   context,
                                   song: song,
-                                  accentColor: accentColor,
+                                  accentColor: effectiveAccentColor,
                                   appearance: appearance,
                                   reduceMotion: reduceMotion,
                                 ),
@@ -541,21 +781,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             behavior: HitTestBehavior.translucent,
                             onHorizontalDragEnd: (d) =>
                                 _handleHorizontalSwipe(d, playerSvc),
+                            onVerticalDragStart: _handleVerticalDragStart,
+                            onVerticalDragUpdate: _handleVerticalDragUpdate,
+                            onVerticalDragEnd: _handleVerticalDragEnd,
+                            onVerticalDragCancel: _handleVerticalDragCancel,
                             child: _buildTrackInfoPill(
                               context,
                               song: song,
                               strings: strings,
                               playerSvc: playerSvc,
-                              accentColor: accentColor,
+                              accentColor: effectiveAccentColor,
                               isCompact: isCompact,
-                              enableBlur: enableFrostedBlur,
-                              blurSigma: frostedBlurSigma,
+                              transitionDuration: paletteTransitionDuration,
                             ),
                           ),
                           SizedBox(height: isCompact ? 8 : 14),
-                          const PlayerProgressBar(
-                            immersiveLight: true,
-                            accentColor: Colors.white,
+                          const RepaintBoundary(
+                            child: PlayerProgressBar(
+                              immersiveLight: true,
+                              accentColor: Colors.white,
+                            ),
                           ),
                           SizedBox(height: isCompact ? 4 : 10),
                           _buildImmersiveTransportBar(
@@ -567,17 +812,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           _buildBottomModePillBar(
                             context,
                             strings: strings,
+                            accentColor: effectiveAccentColor,
                             isCompact: isCompact,
                             reduceMotion: reduceMotion,
-                            enableBlur: enableFrostedBlur,
-                            blurSigma: frostedBlurSigma,
+                            transitionDuration: paletteTransitionDuration,
                           ),
                           SizedBox(height: isCompact ? 10 : 16),
                         ],
                       ),
                     ),
                   ],
-                );
+                ),
+              );
               },
             );
           },
@@ -669,8 +915,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required AudioPlayerService playerSvc,
     required Color accentColor,
     required bool isCompact,
-    required bool enableBlur,
-    required double blurSigma,
+    required Duration transitionDuration,
   }) {
     final theme = Theme.of(context);
     final isYtm = YouTubeMusicService.isYouTubeSong(song);
@@ -679,8 +924,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: _ImmersiveFrostedSurface(
         borderRadius: BorderRadius.circular(28),
-        enableBlur: enableBlur,
-        blurSigma: blurSigma,
+        accentTint: accentColor,
+        transitionDuration: transitionDuration,
         padding: EdgeInsets.fromLTRB(
           18,
           isCompact ? 9 : 12,
@@ -882,10 +1127,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Widget _buildBottomModePillBar(
     BuildContext context, {
     required AppStrings strings,
+    required Color accentColor,
     required bool isCompact,
     required bool reduceMotion,
-    required bool enableBlur,
-    required double blurSigma,
+    required Duration transitionDuration,
   }) {
     final pillHeight = isCompact ? 46.0 : 52.0;
     final tabDuration = AppMotion.resolveDuration(
@@ -900,8 +1145,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       padding: EdgeInsets.symmetric(horizontal: isCompact ? 24 : 36),
       child: _ImmersiveFrostedSurface(
         borderRadius: BorderRadius.circular(28),
-        enableBlur: enableBlur,
-        blurSigma: blurSigma,
+        accentTint: accentColor,
+        transitionDuration: transitionDuration,
         padding: const EdgeInsets.all(4),
         child: SizedBox(
           height: pillHeight - 8,
@@ -1621,40 +1866,53 @@ class _ImmersiveFrostedSurface extends StatelessWidget {
     required this.child,
     required this.borderRadius,
     this.padding = EdgeInsets.zero,
-    this.enableBlur = true,
-    this.blurSigma = 18.0,
+    this.accentTint,
+    this.transitionDuration = Duration.zero,
   });
 
   final Widget child;
   final BorderRadius borderRadius;
   final EdgeInsetsGeometry padding;
-  final bool enableBlur;
-  final double blurSigma;
+  final Color? accentTint;
+  final Duration transitionDuration;
 
   @override
   Widget build(BuildContext context) {
-    final surface = Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.11),
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.18),
-          width: 1,
-        ),
-      ),
-      child: child,
+    final tint = accentTint ?? Colors.white;
+    final topColor = Color.alphaBlend(
+      tint.withValues(alpha: 0.10),
+      Colors.white.withValues(alpha: 0.13),
     );
-
-    if (!enableBlur || blurSigma <= 0.0) {
-      return ClipRRect(borderRadius: borderRadius, child: surface);
-    }
+    final bottomColor = Color.alphaBlend(
+      tint.withValues(alpha: 0.08),
+      Colors.black.withValues(alpha: 0.24),
+    );
+    final borderColor = Color.lerp(
+          Colors.white.withValues(alpha: 0.18),
+          tint.withValues(alpha: 0.34),
+          0.35,
+        ) ??
+        Colors.white.withValues(alpha: 0.20);
 
     return ClipRRect(
       borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: surface,
+      child: AnimatedContainer(
+        duration: transitionDuration,
+        curve: AppMotion.standard,
+        padding: padding,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [topColor, bottomColor],
+          ),
+          borderRadius: borderRadius,
+          border: Border.all(
+            color: borderColor,
+            width: 1,
+          ),
+        ),
+        child: child,
       ),
     );
   }

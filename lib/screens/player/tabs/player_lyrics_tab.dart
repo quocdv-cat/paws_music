@@ -1,6 +1,3 @@
-import 'dart:io';
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +8,7 @@ import '../../../models/song.dart';
 import '../../../providers/lyrics_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../providers/settings_provider.dart';
+import '../../../widgets/loading_skeletons.dart';
 import '../../lyrics/widgets/lyrics_motion_engine.dart';
 
 /// Embedded lyrics tab inside [PlayerScreen], matching the translucent frosted
@@ -40,8 +38,6 @@ class PlayerLyricsTab extends ConsumerStatefulWidget {
 }
 
 class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
-  static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
-
   bool _karaokeFocusMode = true;
   bool _isFetchingOnline = false;
 
@@ -109,12 +105,7 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
             ).createShader(bounds);
           },
           child: lyricsAsync.when(
-            loading: () => const Center(
-              child: CircularProgressIndicator(
-                color: Colors.white70,
-                strokeWidth: 2.5,
-              ),
-            ),
+            loading: () => _buildLoadingSkeleton(context),
             error: (e, _) => _buildEmptyOrError(
               context,
               isVi: isVi,
@@ -167,49 +158,77 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
           ),
         ),
 
-        // Stacked circular frosted quick buttons anchored near bottom-right
+        // Stacked circular translucent quick buttons anchored near bottom-right.
+        // Uses pre-tinted translucent fills without nested BackdropFilter layers.
         Positioned(
           right: 16,
           bottom: 14,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _FrostedActionCircle(
-                icon: _isFetchingOnline
-                    ? Icons.hourglass_top_rounded
-                    : Icons.format_quote_rounded,
-                tooltip: isVi ? 'Tìm lời từ LrcLib' : 'Refetch from LrcLib',
-                isActive: _isFetchingOnline,
-                enableBlur:
-                    !_isTestEnv && widget.enableAnimation && !effectiveReduceMotion,
-                onTap: _isFetchingOnline ? null : () => _fetchFromLrcLib(isVi),
-              ),
-              const SizedBox(height: 10),
-              _FrostedActionCircle(
-                icon: Icons.translate_rounded,
-                tooltip: isVi
-                    ? 'Đổi chế độ hiển thị lời'
-                    : 'Toggle karaoke focus view',
-                isActive: !_karaokeFocusMode,
-                enableBlur:
-                    !_isTestEnv && widget.enableAnimation && !effectiveReduceMotion,
-                onTap: _toggleFocusMode,
-              ),
-              const SizedBox(height: 10),
-              _FrostedActionCircle(
-                icon: Icons.mic_none_rounded,
-                tooltip: isVi ? 'Mở toàn màn hình lời' : 'Open full lyrics',
-                enableBlur:
-                    !_isTestEnv && widget.enableAnimation && !effectiveReduceMotion,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  widget.onOpenFullLyrics();
-                },
-              ),
-            ],
+          child: RepaintBoundary(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _FrostedActionCircle(
+                  icon: _isFetchingOnline
+                      ? Icons.hourglass_top_rounded
+                      : Icons.format_quote_rounded,
+                  tooltip: isVi ? 'Tìm lời từ LrcLib' : 'Refetch from LrcLib',
+                  isActive: _isFetchingOnline,
+                  onTap: _isFetchingOnline ? null : () => _fetchFromLrcLib(isVi),
+                ),
+                const SizedBox(height: 10),
+                _FrostedActionCircle(
+                  icon: Icons.translate_rounded,
+                  tooltip: isVi
+                      ? 'Đổi chế độ hiển thị lời'
+                      : 'Toggle karaoke focus view',
+                  isActive: !_karaokeFocusMode,
+                  onTap: _toggleFocusMode,
+                ),
+                const SizedBox(height: 10),
+                _FrostedActionCircle(
+                  icon: Icons.mic_none_rounded,
+                  tooltip: isVi ? 'Mở toàn màn hình lời' : 'Open full lyrics',
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    widget.onOpenFullLyrics();
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildLoadingSkeleton(BuildContext context) {
+    const lineWidthFactors = <double>[0.74, 0.88, 0.62, 0.82, 0.56, 0.70];
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(brightness: Brightness.dark),
+      child: ShimmerSkeleton(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(24, 42, 78, 84),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < lineWidthFactors.length; i++) ...[
+                FractionallySizedBox(
+                  widthFactor: lineWidthFactors[i],
+                  child: const SkeletonBox(
+                    height: 20,
+                    borderRadius: 10,
+                  ),
+                ),
+                if (i != lineWidthFactors.length - 1)
+                  const SizedBox(height: 18),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -275,25 +294,33 @@ class _FrostedActionCircle extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.isActive = false,
-    this.enableBlur = true,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
   final bool isActive;
-  final bool enableBlur;
 
   @override
   Widget build(BuildContext context) {
-    Widget circle = Container(
+    final circle = Container(
       width: 44,
       height: 44,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: isActive
-            ? Colors.white.withValues(alpha: 0.28)
-            : Colors.white.withValues(alpha: 0.16),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isActive
+              ? [
+                  Colors.white.withValues(alpha: 0.30),
+                  Colors.white.withValues(alpha: 0.18),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.20),
+                  Colors.black.withValues(alpha: 0.28),
+                ],
+        ),
         border: Border.all(
           color: isActive
               ? Colors.white.withValues(alpha: 0.45)
@@ -307,13 +334,6 @@ class _FrostedActionCircle extends StatelessWidget {
         color: Colors.white.withValues(alpha: onTap == null ? 0.55 : 0.95),
       ),
     );
-
-    if (enableBlur) {
-      circle = BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: circle,
-      );
-    }
 
     return Semantics(
       button: true,
