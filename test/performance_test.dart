@@ -97,7 +97,7 @@ void main() {
       expect(genres['Pop'], equals(1));
     });
 
-    test('Deduplicate songs removes duplicate filePath preserving higher playCount', () async {
+    test('Deduplicate songs merges duplicate filePath summing playCount', () async {
       final song1 = createSampleSong('song_orig', filePath: '/music/track.mp3', playCount: 5);
       final song2 = createSampleSong('song_dup', filePath: '/music/track.mp3', playCount: 20);
 
@@ -109,7 +109,7 @@ void main() {
       final remaining = await songRepo.getAllSongs();
       expect(remaining.length, equals(1));
       expect(remaining.first.id, equals('song_dup'));
-      expect(remaining.first.playCount, equals(20));
+      expect(remaining.first.playCount, equals(25));
     });
 
     test('StorageStats executes SQL aggregations without loading whole dataset to RAM', () async {

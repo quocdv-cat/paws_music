@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/l10n/app_strings.dart';
 import '../core/services/database/app_database.dart';
+import '../core/services/media/artwork_disk_cache.dart';
 import 'album_repository.dart';
 import 'artist_repository.dart';
 import 'playlist_repository.dart';
@@ -403,6 +404,7 @@ class SettingsRepository {
         }
       }
     } catch (_) {}
+    await ArtworkDiskCache.instance.clearCache();
   }
 }
 

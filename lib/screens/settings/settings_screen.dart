@@ -14,7 +14,6 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
 import '../../core/services/diagnostics/crash_reporter.dart';
-import '../../core/services/media/artwork_disk_cache.dart';
 import '../../core/services/music/music_library_service.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
@@ -28,6 +27,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/duplicate_songs_sheet.dart';
 import '../../widgets/update_dialog.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -1352,47 +1352,12 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   Future<void> _deduplicateSongs(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Deduplicate Songs'),
-        content: const Text(
-          'This will analyze your library, detect duplicate entries with matching file paths, and remove duplicates while preserving your favorites and play counts.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Deduplicate'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      final repo = ref.read(settingsRepositoryProvider);
-      final count = await repo.deduplicateSongs();
-      ref.invalidate(librarySongsProvider);
-      ref.invalidate(albumsListProvider);
-      ref.invalidate(artistsListProvider);
-      ref.invalidate(genresListProvider);
-      ref.invalidate(storageStatsProvider);
-
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Removed $count duplicate track${count == 1 ? '' : 's'} from library')),
-        );
-      }
-    }
+    await showDuplicateSongsSheet(context, ref);
   }
 
   Future<void> _clearArtworkCache(BuildContext context, WidgetRef ref) async {
     final repo = ref.read(settingsRepositoryProvider);
     await repo.clearArtworkCache();
-    await ArtworkDiskCache.instance.clearCache();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Temporary artwork cache cleared')),
