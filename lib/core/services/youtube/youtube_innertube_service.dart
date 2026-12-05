@@ -161,10 +161,13 @@ class YouTubeInnerTubeService {
     final trimmed = browseId.trim();
     if (trimmed.isEmpty) return const [];
 
-    final normalizedBrowseId =
-        (trimmed.startsWith('VL') || trimmed.startsWith('FE'))
-            ? trimmed
-            : 'VL$trimmed';
+    final normalizedBrowseId = (trimmed.startsWith('VL') ||
+            trimmed.startsWith('FE') ||
+            trimmed.startsWith('MPREb_') ||
+            trimmed.startsWith('OLAK5uy_') ||
+            trimmed.startsWith('FEmusic_'))
+        ? trimmed
+        : 'VL$trimmed';
 
     final json = await _post(
       'browse',

@@ -29,11 +29,13 @@ class _SongDetailsData {
     required this.song,
     required this.fileExists,
     required this.isRemote,
+    required this.isContentUri,
   });
 
   final Song? song;
   final bool fileExists;
   final bool isRemote;
+  final bool isContentUri;
 }
 
 class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
@@ -57,14 +59,25 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
   Future<_SongDetailsData> _loadSongDetails() async {
     final song = await ref.read(songRepositoryProvider).getSongById(widget.songId);
     if (song == null) {
-      return const _SongDetailsData(song: null, fileExists: false, isRemote: false);
+      return const _SongDetailsData(
+        song: null,
+        fileExists: false,
+        isRemote: false,
+        isContentUri: false,
+      );
     }
+    final isContentUri = song.filePath.startsWith('content://');
     final isRemote = song.filePath.startsWith('ytm://') ||
         song.filePath.startsWith('http://') ||
-        song.filePath.startsWith('https://') ||
-        song.filePath.startsWith('content://');
-    final fileExists = isRemote ? true : await File(song.filePath).exists();
-    return _SongDetailsData(song: song, fileExists: fileExists, isRemote: isRemote);
+        song.filePath.startsWith('https://');
+    final fileExists =
+        (isRemote || isContentUri) ? true : await File(song.filePath).exists();
+    return _SongDetailsData(
+      song: song,
+      fileExists: fileExists,
+      isRemote: isRemote,
+      isContentUri: isContentUri,
+    );
   }
 
   void _refresh() {
@@ -217,7 +230,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                     OutlinedButton.icon(
                       style: actionButtonStyle,
                       onPressed: () async {
-                        if (!isRemote && fileExists) {
+                        if (!isRemote && !data.isContentUri && fileExists) {
                           await SharePlus.instance.share(
                             ShareParams(
                               files: [XFile(song.filePath)],
@@ -274,7 +287,9 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                   label: 'File',
                   value: isRemote
                       ? 'Online stream'
-                      : (fileExists ? 'Available' : 'Missing or deleted'),
+                      : (data.isContentUri
+                          ? 'Local (MediaStore)'
+                          : (fileExists ? 'Available' : 'Missing or deleted')),
                 ),
                 _InfoRow(label: 'Format', value: song.format),
                 _InfoRow(label: 'Duration', value: AppUtils.formatDuration(song.duration)),

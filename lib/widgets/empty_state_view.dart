@@ -1,5 +1,9 @@
 // ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/animation/app_motion.dart';
+import '../providers/settings_provider.dart';
 
 class EmptyStateView extends StatelessWidget {
   const EmptyStateView({
@@ -97,17 +101,47 @@ class EmptyStateView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    var hasScope = false;
+    try {
+      ProviderScope.containerOf(context, listen: false);
+      hasScope = true;
+    } catch (_) {
+      hasScope = false;
+    }
+
+    if (hasScope) {
+      return Consumer(
+        builder: (context, ref, _) {
+          final appearance = ref.watch(
+            appearanceSettingsProvider.select((s) => s.asData?.value),
+          );
+          final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+          return _buildContent(context, reduceMotion: reduceMotion);
+        },
+      );
+    }
+
+    return _buildContent(
+      context,
+      reduceMotion: AppMotion.shouldReduceMotion(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context, {required bool reduceMotion}) {
     final theme = Theme.of(context);
 
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 350),
+      tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
+      duration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 350),
       curve: Curves.easeOutCubic,
       builder: (context, opacity, child) {
         return Opacity(
-          opacity: opacity,
+          opacity: reduceMotion ? 1.0 : opacity,
           child: Transform.translate(
-            offset: Offset(0, 16 * (1 - opacity)),
+            offset: reduceMotion
+                ? Offset.zero
+                : Offset(0, 16 * (1 - opacity)),
             child: child,
           ),
         );

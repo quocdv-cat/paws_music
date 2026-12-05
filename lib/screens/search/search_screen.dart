@@ -65,9 +65,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ref.read(searchQueryProvider.notifier).state = value;
       if (trimmed.isNotEmpty) {
         ref.read(recentSearchesProvider.notifier).addQuery(trimmed);
-        if (!_isTestEnv && _selectedFilter == _SearchFilter.youtubeMusic) {
+        if (_selectedFilter == _SearchFilter.youtubeMusic) {
           ref.read(ytmSearchQueryProvider.notifier).setQuery(trimmed);
         }
+      } else if (_selectedFilter == _SearchFilter.youtubeMusic) {
+        ref.read(ytmSearchQueryProvider.notifier).setQuery('');
       }
     });
   }
@@ -76,9 +78,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _searchController.clear();
     _debounceTimer?.cancel();
     ref.read(searchQueryProvider.notifier).state = '';
-    if (!_isTestEnv) {
-      ref.read(ytmSearchQueryProvider.notifier).setQuery('');
-    }
+    ref.read(ytmSearchQueryProvider.notifier).setQuery('');
   }
 
   void _applySearchQuery(String query) {
@@ -88,26 +88,67 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       TextPosition(offset: query.length),
     );
     ref.read(searchQueryProvider.notifier).state = query;
-    if (query.trim().isNotEmpty) {
-      ref.read(recentSearchesProvider.notifier).addQuery(query.trim());
-      if (!_isTestEnv && _selectedFilter == _SearchFilter.youtubeMusic) {
-        ref.read(ytmSearchQueryProvider.notifier).setQuery(query.trim());
+    final trimmed = query.trim();
+    if (trimmed.isNotEmpty) {
+      ref.read(recentSearchesProvider.notifier).addQuery(trimmed);
+      if (_selectedFilter == _SearchFilter.youtubeMusic) {
+        ref.read(ytmSearchQueryProvider.notifier).setQuery(trimmed);
       }
+    } else if (_selectedFilter == _SearchFilter.youtubeMusic) {
+      ref.read(ytmSearchQueryProvider.notifier).setQuery('');
     }
   }
 
   void _selectFilter(_SearchFilter filter, String currentQuery) {
     HapticFeedback.selectionClick();
     setState(() => _selectedFilter = filter);
-    if (!_isTestEnv &&
-        filter == _SearchFilter.youtubeMusic &&
-        currentQuery.trim().isNotEmpty) {
-      ref.read(ytmSearchQueryProvider.notifier).setQuery(currentQuery.trim());
+    if (filter == _SearchFilter.youtubeMusic) {
+      final controllerText = _searchController.text.trim();
+      final activeQuery =
+          controllerText.isNotEmpty ? controllerText : currentQuery.trim();
+      if (activeQuery.isNotEmpty) {
+        if (_searchController.text != activeQuery) {
+          _searchController.text = activeQuery;
+          _searchController.selection = TextSelection.fromPosition(
+            TextPosition(offset: activeQuery.length),
+          );
+        }
+        ref.read(ytmSearchQueryProvider.notifier).setQuery(activeQuery);
+      } else {
+        final ytmQuery = ref.read(ytmSearchQueryProvider).trim();
+        if (ytmQuery.isNotEmpty) {
+          _searchController.text = ytmQuery;
+          _searchController.selection = TextSelection.fromPosition(
+            TextPosition(offset: ytmQuery.length),
+          );
+          ref.read(searchQueryProvider.notifier).state = ytmQuery;
+        } else {
+          _searchController.clear();
+        }
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(ytmSearchQueryProvider, (prev, next) {
+      if (_selectedFilter != _SearchFilter.youtubeMusic || !mounted) return;
+      final trimmedNext = next.trim();
+      if (trimmedNext.isEmpty) {
+        if (_searchController.text.isNotEmpty ||
+            ref.read(searchQueryProvider).isNotEmpty) {
+          _searchController.clear();
+          ref.read(searchQueryProvider.notifier).state = '';
+        }
+      } else if (_searchController.text.trim() != trimmedNext) {
+        _searchController.text = trimmedNext;
+        _searchController.selection = TextSelection.fromPosition(
+          TextPosition(offset: trimmedNext.length),
+        );
+        ref.read(searchQueryProvider.notifier).state = trimmedNext;
+      }
+    });
+
     final query = ref.watch(searchQueryProvider);
     final searchResultsAsync = ref.watch(searchResultsProvider);
     final recentSearchesAsync = ref.watch(recentSearchesProvider);
