@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -10,79 +11,223 @@ import '../../services/database/app_database.dart';
 import 'audio_player_service.dart';
 
 /// Listens to the audio player and automatically records:
-/// - Play history (recently played)
-/// - Play count increments
-/// - Playback position (for continue listening)
+/// - Play history (recently played) and play count increments once actual
+///   continuous listening crosses the play threshold
+/// - Playback position (for continue listening), throttled/debounced during
+///   rapid seeks or pauses so SQLite is not hammered while scrubbing.
 class PlaybackTracker {
   PlaybackTracker({
     required this.playerService,
     required this.historyRepository,
     required this.playbackPositionRepository,
     required this.database,
-  });
+    this.minPlayThresholdMs,
+    this.stateStreamOverride,
+    DateTime Function()? clock,
+    this.positionSaveInterval = const Duration(seconds: 5),
+    this.seekQuietWindow = const Duration(milliseconds: 1500),
+  }) : _clock = clock ?? DateTime.now;
+
+  static const int defaultUnknownDurationThresholdMs = 30000;
+  static const int maxPlayThresholdMs = 30000;
+  static const int minShortTrackFloorMs = 5000;
 
   final AudioPlayerService playerService;
   final HistoryRepository historyRepository;
   final PlaybackPositionRepository playbackPositionRepository;
   final AppDatabase database;
 
+  /// Optional explicit threshold override (primarily for tests).
+  /// When null, [computePlayThresholdMs] is used.
+  final int? minPlayThresholdMs;
+
+  final Stream<PlayerStateModel>? stateStreamOverride;
+  final DateTime Function() _clock;
+  final Duration positionSaveInterval;
+  final Duration seekQuietWindow;
+
   StreamSubscription<PlayerStateModel>? _subscription;
-  String? _lastRecordedSongId;
   Timer? _positionSaveTimer;
-  int _lastKnownPositionMs = 0;
+  Timer? _seekSettleTimer;
+
   String? _currentTrackingSongId;
+  int _lastKnownPositionMs = 0;
+  int _listenedMs = 0;
+  bool _recordedForCurrentSession = false;
+  bool _lastWasPlaying = false;
+  DateTime? _lastSampleTime;
+
+  bool _isSeekingOrScrubbing = false;
+  DateTime? _lastSeekAt;
+  String? _lastSavedSongId;
+  int? _lastSavedPositionMs;
   bool _disposed = false;
+
+  @visibleForTesting
+  int get currentListenedMs => _listenedMs;
+
+  @visibleForTesting
+  bool get isSeekingSuppressed => _isSeekingOrScrubbing;
+
+  /// Computes the minimum continuous listening duration (in ms) required before
+  /// a track counts as a play.
+  ///
+  /// Production default: `min(30000, durationMs ~/ 2)`, with a 5000ms floor for
+  /// tracks >= 10s and `durationMs ~/ 2` (floored at 1000ms) for very short
+  /// tracks so short tracks can still record plays without 0ms glitches.
+  int computePlayThresholdMs(int durationMs) {
+    final override = minPlayThresholdMs;
+    if (override != null) {
+      return override < 0 ? 0 : override;
+    }
+    if (durationMs <= 0) {
+      return defaultUnknownDurationThresholdMs;
+    }
+    if (durationMs < minShortTrackFloorMs * 2) {
+      return (durationMs ~/ 2).clamp(math.min(1000, durationMs), durationMs);
+    }
+    return math.min(
+      maxPlayThresholdMs,
+      math.max(minShortTrackFloorMs, durationMs ~/ 2),
+    );
+  }
 
   void start() {
     _disposed = false;
     _subscription?.cancel();
-    _subscription = playerService.stateStream.listen(_onStateChanged);
+    final stream = stateStreamOverride ?? playerService.stateStream;
+    _subscription = stream.listen(_onStateChanged);
   }
 
   void _onStateChanged(PlayerStateModel state) {
+    if (_disposed) return;
     final song = state.currentSong;
+    final now = _clock();
 
     if (song == null) {
-      _lastKnownPositionMs = 0;
+      _resetTrackingState();
       _stopPositionTimer();
-      _currentTrackingSongId = null;
+      _cancelSeekSettleTimer();
       return;
     }
 
-    if (song.id != _currentTrackingSongId) {
+    final posMs = math.max(0, state.position.inMilliseconds);
+    final durationMs = state.duration.inMilliseconds > 0
+        ? state.duration.inMilliseconds
+        : song.duration;
+
+    final songChanged = song.id != _currentTrackingSongId;
+    if (songChanged) {
       _currentTrackingSongId = song.id;
-      _lastKnownPositionMs = state.position.inMilliseconds;
+      _lastKnownPositionMs = posMs;
+      _listenedMs = 0;
+      _recordedForCurrentSession = false;
+      _lastWasPlaying = false;
+      _lastSampleTime = now;
+      _isSeekingOrScrubbing = false;
+      _lastSeekAt = null;
+      _lastSavedSongId = null;
+      _lastSavedPositionMs = null;
+      _cancelSeekSettleTimer();
     } else {
-      // Always track latest position
-      _lastKnownPositionMs = state.position.inMilliseconds;
+      final posDelta = posMs - _lastKnownPositionMs;
+      final wallDelta = _lastSampleTime != null
+          ? math.max(0, now.difference(_lastSampleTime!).inMilliseconds)
+          : 0;
+      final speed = state.speed.isFinite ? state.speed.clamp(0.25, 3.0) : 1.0;
+
+      final isSeekJump = state.isPlaying
+          ? (posDelta < -500 || posDelta > (wallDelta * speed).round() + 2500)
+          : (posDelta.abs() > 500);
+
+      if (isSeekJump) {
+        _markRapidSeek(now);
+      } else if (state.isPlaying && _lastWasPlaying && posDelta > 0) {
+        _listenedMs += posDelta;
+      }
+
+      _lastKnownPositionMs = posMs;
+      _lastSampleTime = now;
+    }
+
+    // Check play threshold while actively playing (or right as it completes)
+    final shouldEvaluatePlay = state.isPlaying ||
+        (state.processingState == ProcessingState.completed && _lastWasPlaying);
+    if (shouldEvaluatePlay && !_recordedForCurrentSession) {
+      final thresholdMs = computePlayThresholdMs(durationMs);
+      if (_listenedMs >= thresholdMs) {
+        _recordedForCurrentSession = true;
+        unawaited(_recordSongPlayed(song.id));
+      }
     }
 
     // Clear saved resume position when track completes naturally
     if (state.processingState == ProcessingState.completed) {
       _stopPositionTimer();
+      _cancelSeekSettleTimer();
+      _isSeekingOrScrubbing = false;
       _lastKnownPositionMs = 0;
+      _listenedMs = 0;
+      _recordedForCurrentSession = false;
+      _lastWasPlaying = false;
+      _lastSavedSongId = null;
+      _lastSavedPositionMs = null;
       unawaited(_clearPositionSafely(song.id));
       return;
     }
 
-    // New song started playing — record history and increment play count
-    if (song.id != _lastRecordedSongId && state.isPlaying) {
-      _lastRecordedSongId = song.id;
-      _currentTrackingSongId = song.id;
-      unawaited(_recordSongPlayed(song.id));
-    }
+    _lastWasPlaying = state.isPlaying;
 
     // Started playing (resume) — start periodic position saving
     if (state.isPlaying && _positionSaveTimer == null) {
-      _currentTrackingSongId = song.id;
       _startPositionTimer();
     }
 
-    // Paused — save position immediately, stop timer
-    if (!state.isPlaying && _positionSaveTimer != null) {
-      unawaited(_saveCurrentPosition());
+    // Paused — stop periodic timer; save position only if not scrubbing/seeking
+    // and only when the position actually changed since last save.
+    if (!state.isPlaying) {
       _stopPositionTimer();
+      if (!_isSeekingOrScrubbing) {
+        unawaited(_saveCurrentPositionIfChanged());
+      }
     }
+  }
+
+  void _resetTrackingState() {
+    _currentTrackingSongId = null;
+    _lastKnownPositionMs = 0;
+    _listenedMs = 0;
+    _recordedForCurrentSession = false;
+    _lastWasPlaying = false;
+    _lastSampleTime = null;
+    _isSeekingOrScrubbing = false;
+    _lastSeekAt = null;
+    _lastSavedSongId = null;
+    _lastSavedPositionMs = null;
+  }
+
+  void _markRapidSeek(DateTime now) {
+    _isSeekingOrScrubbing = true;
+    _lastSeekAt = now;
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = Timer(seekQuietWindow, () {
+      _seekSettleTimer = null;
+      if (_disposed) return;
+      _isSeekingOrScrubbing = false;
+      unawaited(_saveCurrentPositionIfChanged());
+    });
+  }
+
+  void _cancelSeekSettleTimer() {
+    _seekSettleTimer?.cancel();
+    _seekSettleTimer = null;
+  }
+
+  bool _isSeekWindowActive() {
+    if (_isSeekingOrScrubbing) return true;
+    final lastSeek = _lastSeekAt;
+    if (lastSeek == null) return false;
+    return _clock().difference(lastSeek) < seekQuietWindow;
   }
 
   Future<bool> _songExistsInDatabase(String songId) async {
@@ -122,8 +267,13 @@ class PlaybackTracker {
     _stopPositionTimer();
     if (_disposed) return;
     _positionSaveTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => unawaited(_saveCurrentPosition()),
+      positionSaveInterval,
+      (_) {
+        if (_disposed || !_lastWasPlaying || _isSeekWindowActive()) {
+          return;
+        }
+        unawaited(_saveCurrentPositionIfChanged());
+      },
     );
   }
 
@@ -132,17 +282,18 @@ class PlaybackTracker {
     _positionSaveTimer = null;
   }
 
-  Future<void> _saveCurrentPosition() async {
-    if (_disposed) return;
+  Future<void> _saveCurrentPositionIfChanged() async {
+    if (_disposed || _isSeekWindowActive()) return;
     final songId = _currentTrackingSongId;
-    if (songId == null || _lastKnownPositionMs <= 0) return;
+    final posMs = _lastKnownPositionMs;
+    if (songId == null || posMs <= 0) return;
+    if (_lastSavedSongId == songId && _lastSavedPositionMs == posMs) return;
 
     try {
       if (!await _songExistsInDatabase(songId) || _disposed) return;
-      await playbackPositionRepository.savePosition(
-        songId,
-        _lastKnownPositionMs,
-      );
+      await playbackPositionRepository.savePosition(songId, posMs);
+      _lastSavedSongId = songId;
+      _lastSavedPositionMs = posMs;
     } catch (e) {
       debugPrint('[PlaybackTracker] Failed to save playback position: $e');
     }
@@ -160,5 +311,6 @@ class PlaybackTracker {
     _subscription?.cancel();
     _subscription = null;
     _stopPositionTimer();
+    _cancelSeekSettleTimer();
   }
 }

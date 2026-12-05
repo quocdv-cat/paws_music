@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../diagnostics/app_logger.dart';
 import 'youtube_music_service.dart';
 
 /// Local loopback HTTP proxy that translates ExoPlayer unbounded or large
@@ -16,23 +17,9 @@ class YouTubeStreamProxy {
   static const int maxRegisteredStreams = 16;
   static const Duration _chunkReadTimeout = Duration(seconds: 20);
 
-  static final RegExp _sensitiveQueryParamRegex = RegExp(
-    r'([?&](?:sig|lsig|ip|expire|token)=)([^&\s]+)',
-    caseSensitive: false,
-  );
-
   @visibleForTesting
   static String redactSensitiveParams(String input) {
-    return input.replaceAllMapped(
-      _sensitiveQueryParamRegex,
-      (m) => '${m.group(1)}[REDACTED]',
-    );
-  }
-
-  void _logDebug(String message) {
-    if (kDebugMode) {
-      debugPrint(redactSensitiveParams(message));
-    }
+    return AppLogger.scrub(input);
   }
 
   final int chunkSizeBytes;
@@ -66,7 +53,10 @@ class YouTubeStreamProxy {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server = server;
     unawaited(server.forEach(_handleRequest));
-    _logDebug('[YTM-Proxy] Listening on 127.0.0.1:${server.port}');
+    AppLogger.instance.debug(
+      'Listening on 127.0.0.1:${server.port}',
+      tag: 'YTM-Proxy',
+    );
   }
 
   /// Registers [stream] under [key] and returns its loopback playback URI.
@@ -166,8 +156,9 @@ class YouTubeStreamProxy {
             (upRes.statusCode != HttpStatus.partialContent &&
                 upRes.statusCode != HttpStatus.ok)) {
           final status = upRes?.statusCode;
-          _logDebug(
-            '[YTM-Proxy] Upstream failed ($status) for $key [$cursor-$chunkEnd]',
+          AppLogger.instance.warn(
+            'Upstream failed ($status) for $key [$cursor-$chunkEnd]',
+            tag: 'YTM-Proxy',
           );
           if (upRes != null) {
             await _abortResponseBody(upRes);
@@ -248,7 +239,11 @@ class YouTubeStreamProxy {
         try {
           await completer.future;
         } catch (e) {
-          _logDebug('[YTM-Proxy] Upstream chunk stream error: $e');
+          AppLogger.instance.error(
+            'Upstream chunk stream error',
+            tag: 'YTM-Proxy',
+            error: e,
+          );
           await _closeResponseSafely(response);
           return;
         } finally {
@@ -265,7 +260,11 @@ class YouTubeStreamProxy {
     } on HttpException {
       // Client disconnected before response completed.
     } catch (e) {
-      _logDebug('[YTM-Proxy] Error serving request: $e');
+      AppLogger.instance.error(
+        'Error serving request',
+        tag: 'YTM-Proxy',
+        error: e,
+      );
       if (!headersSent) {
         try {
           response.statusCode = HttpStatus.badGateway;
@@ -357,7 +356,11 @@ class YouTubeStreamProxy {
       req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       return await req.close().timeout(const Duration(seconds: 15));
     } catch (e) {
-      _logDebug('[YTM-Proxy] Upstream request error: $e');
+      AppLogger.instance.warn(
+        'Upstream request error',
+        tag: 'YTM-Proxy',
+        error: e,
+      );
       return null;
     }
   }

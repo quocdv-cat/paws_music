@@ -770,7 +770,19 @@ class SongRepository {
     String? genre,
     int? year,
     int? trackNumber,
+    int? discNumber,
+    String? artworkPath,
+    bool clearArtwork = false,
   }) async {
+    final Value<String?> artworkValue;
+    if (clearArtwork || (artworkPath != null && artworkPath.trim().isEmpty)) {
+      artworkValue = const Value<String?>(null);
+    } else if (artworkPath != null) {
+      artworkValue = Value(artworkPath.trim());
+    } else {
+      artworkValue = const Value.absent();
+    }
+
     await (database.update(database.musicSongs)..where((tbl) => tbl.id.equals(id)))
         .write(
       MusicSongsCompanion(
@@ -781,6 +793,8 @@ class SongRepository {
         genre: genre != null ? Value(genre) : const Value.absent(),
         year: year != null ? Value(year) : const Value.absent(),
         trackNumber: trackNumber != null ? Value(trackNumber) : const Value.absent(),
+        discNumber: discNumber != null ? Value(discNumber) : const Value.absent(),
+        artworkPath: artworkValue,
       ),
     );
   }
