@@ -2,11 +2,30 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
 import '../core/services/database/app_database.dart';
 import '../models/song.dart';
 import 'lyrics_repository.dart';
+
+enum DuplicateMatchReason {
+  exactPath,
+  contentUriAndPath,
+  metadataFingerprint,
+}
+
+class DuplicateGroup {
+  const DuplicateGroup({
+    required this.canonical,
+    required this.duplicates,
+    required this.reason,
+  });
+
+  final Song canonical;
+  final List<Song> duplicates;
+  final DuplicateMatchReason reason;
+}
 
 class SongRepository {
   SongRepository(this.database, {this._lyricsRepository});
@@ -72,6 +91,48 @@ class SongRepository {
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))
+        .get();
+
+    return rows.map(Song.fromDriftRow).toList();
+  }
+
+  Future<int> getSongCount() async {
+    final countCol = database.musicSongs.id.count();
+    final row = await (database.selectOnly(database.musicSongs)
+          ..addColumns([countCol]))
+        .getSingle();
+    return row.read(countCol) ?? 0;
+  }
+
+  Future<List<Song>> getSongsPage({
+    required int limit,
+    required int offset,
+    String sortBy = 'title',
+    bool ascending = true,
+  }) async {
+    if (limit <= 0) return const [];
+    final safeOffset = offset < 0 ? 0 : offset;
+    final mode = ascending ? OrderingMode.asc : OrderingMode.desc;
+
+    final rows = await (database.select(database.musicSongs)
+          ..orderBy([
+            (tbl) => switch (sortBy) {
+                  'dateAdded' ||
+                  'date_added' ||
+                  'recentlyAdded' =>
+                    OrderingTerm(expression: tbl.dateAdded, mode: mode),
+                  'playCount' ||
+                  'play_count' ||
+                  'mostPlayed' =>
+                    OrderingTerm(expression: tbl.playCount, mode: mode),
+                  'artist' => OrderingTerm(expression: tbl.artist, mode: mode),
+                  'album' => OrderingTerm(expression: tbl.album, mode: mode),
+                  'duration' => OrderingTerm(expression: tbl.duration, mode: mode),
+                  _ => OrderingTerm(expression: tbl.title, mode: mode),
+                },
+            (tbl) => OrderingTerm(expression: tbl.id, mode: OrderingMode.asc),
+          ])
+          ..limit(limit, offset: safeOffset))
         .get();
 
     return rows.map(Song.fromDriftRow).toList();
@@ -391,43 +452,313 @@ class SongRepository {
     return missingIds.length;
   }
 
-  Future<int> deduplicateSongs() async {
-    final allSongs = await getAllSongs();
-    final seenPaths = <String, Song>{};
-    final duplicateIds = <String>[];
+  static const Set<String> _unknownTitles = {
+    'unknown title',
+    '<unknown>',
+    'unknown',
+  };
 
+  static const Set<String> _unknownArtists = {
+    'unknown artist',
+    '<unknown>',
+    'unknown',
+  };
+
+  static bool _isContentUri(String path) =>
+      path.trim().toLowerCase().startsWith('content://');
+
+  static bool _isLocalFilesystemPath(String path) =>
+      path.trim().isNotEmpty && !isRemoteOrContentUri(path);
+
+  static String _normalizedFileName(Song song) {
+    final raw =
+        song.fileName.trim().isNotEmpty ? song.fileName : p.basename(song.filePath);
+    return raw.trim().toLowerCase();
+  }
+
+  static String? _normalizeTagForFingerprint(
+    String raw,
+    Set<String> unknownValues,
+  ) {
+    final normalized = raw.trim().toLowerCase();
+    if (normalized.isEmpty || unknownValues.contains(normalized)) {
+      return null;
+    }
+    return normalized;
+  }
+
+  static int _compareCanonicalPriority(Song a, Song b) {
+    final aLocal = _isLocalFilesystemPath(a.filePath);
+    final bLocal = _isLocalFilesystemPath(b.filePath);
+    if (aLocal != bLocal) return aLocal ? -1 : 1;
+
+    final aContent = _isContentUri(a.filePath);
+    final bContent = _isContentUri(b.filePath);
+    if (aContent != bContent) return !aContent ? -1 : 1;
+
+    if (a.playCount != b.playCount) {
+      return b.playCount.compareTo(a.playCount);
+    }
+    if (a.isFavorite != b.isFavorite) {
+      return a.isFavorite ? -1 : 1;
+    }
+
+    final aHasArt = a.artworkPath != null && a.artworkPath!.trim().isNotEmpty;
+    final bHasArt = b.artworkPath != null && b.artworkPath!.trim().isNotEmpty;
+    if (aHasArt != bHasArt) return aHasArt ? -1 : 1;
+
+    final dateCmp = a.dateAdded.compareTo(b.dateAdded);
+    if (dateCmp != 0) return dateCmp;
+    return a.id.compareTo(b.id);
+  }
+
+  static DuplicateGroup _buildDuplicateGroup(
+    List<Song> songs,
+    DuplicateMatchReason reason,
+  ) {
+    final sorted = List<Song>.from(songs)..sort(_compareCanonicalPriority);
+    return DuplicateGroup(
+      canonical: sorted.first,
+      duplicates: sorted.sublist(1),
+      reason: reason,
+    );
+  }
+
+  Future<List<DuplicateGroup>> findDuplicateGroups() async {
+    final allSongs = await getAllSongs();
+    if (allSongs.length < 2) return const [];
+
+    final groups = <DuplicateGroup>[];
+    final consumedIds = <String>{};
+
+    // (a) Exact normalized file path
+    final byExactPath = <String, List<Song>>{};
     for (final song in allSongs) {
       final key = song.filePath.trim().toLowerCase();
       if (key.isEmpty) continue;
-
-      if (seenPaths.containsKey(key)) {
-        final existing = seenPaths[key]!;
-        // Keep the record with higher playCount or if it is a favorite
-        if (song.playCount > existing.playCount || (song.isFavorite && !existing.isFavorite)) {
-          duplicateIds.add(existing.id);
-          seenPaths[key] = song;
-        } else {
-          duplicateIds.add(song.id);
-        }
-      } else {
-        seenPaths[key] = song;
+      byExactPath.putIfAbsent(key, () => []).add(song);
+    }
+    for (final bucket in byExactPath.values) {
+      if (bucket.length < 2) continue;
+      groups.add(_buildDuplicateGroup(bucket, DuplicateMatchReason.exactPath));
+      for (final s in bucket) {
+        consumedIds.add(s.id);
       }
     }
 
-    if (duplicateIds.isEmpty) return 0;
+    // (b) content:// URI vs filesystem path sharing fileName + similar duration (<= 2000ms)
+    final byFileName = <String, List<Song>>{};
+    for (final song in allSongs) {
+      if (consumedIds.contains(song.id)) continue;
+      if (!_isContentUri(song.filePath) && !_isLocalFilesystemPath(song.filePath)) {
+        continue;
+      }
+      final nameKey = _normalizedFileName(song);
+      if (nameKey.isEmpty) continue;
+      byFileName.putIfAbsent(nameKey, () => []).add(song);
+    }
+    for (final bucket in byFileName.values) {
+      if (bucket.length < 2) continue;
+      bucket.sort((a, b) => a.duration.compareTo(b.duration));
+
+      final clusters = <List<Song>>[];
+      for (final song in bucket) {
+        if (clusters.isEmpty ||
+            (song.duration - clusters.last.first.duration).abs() > 2000) {
+          clusters.add([song]);
+        } else {
+          clusters.last.add(song);
+        }
+      }
+
+      for (final cluster in clusters) {
+        if (cluster.length < 2) continue;
+        final hasContent = cluster.any((s) => _isContentUri(s.filePath));
+        final hasLocal = cluster.any((s) => _isLocalFilesystemPath(s.filePath));
+        if (!hasContent || !hasLocal) continue;
+
+        groups.add(
+          _buildDuplicateGroup(cluster, DuplicateMatchReason.contentUriAndPath),
+        );
+        for (final s in cluster) {
+          consumedIds.add(s.id);
+        }
+      }
+    }
+
+    // (c) Metadata fingerprint: normalized title + artist + duration ~/ 2000
+    final byFingerprint = <String, List<Song>>{};
+    for (final song in allSongs) {
+      if (consumedIds.contains(song.id)) continue;
+      final titleKey = _normalizeTagForFingerprint(song.title, _unknownTitles);
+      final artistKey = _normalizeTagForFingerprint(song.artist, _unknownArtists);
+      if (titleKey == null || artistKey == null) continue;
+      final fpKey = '$titleKey\u0000$artistKey\u0000${song.duration ~/ 2000}';
+      byFingerprint.putIfAbsent(fpKey, () => []).add(song);
+    }
+    for (final bucket in byFingerprint.values) {
+      if (bucket.length < 2) continue;
+      groups.add(
+        _buildDuplicateGroup(bucket, DuplicateMatchReason.metadataFingerprint),
+      );
+      for (final s in bucket) {
+        consumedIds.add(s.id);
+      }
+    }
+
+    return groups;
+  }
+
+  Future<int> deduplicateSongs({List<DuplicateGroup>? groups}) async {
+    final targetGroups = groups ?? await findDuplicateGroups();
+    if (targetGroups.isEmpty) return 0;
+
+    final allDeletedIds = <String>[];
+    final deletedIdSet = <String>{};
 
     await database.transaction(() async {
-      for (var i = 0; i < duplicateIds.length; i += _chunkSize) {
-        final end = (i + _chunkSize).clamp(0, duplicateIds.length);
-        final chunk = duplicateIds.sublist(i, end);
-        await (database.delete(database.musicSongs)
-              ..where((tbl) => tbl.id.isIn(chunk)))
-            .go();
+      for (final group in targetGroups) {
+        if (group.duplicates.isEmpty) continue;
+
+        final canonical = group.canonical;
+        final dupIds = <String>[];
+        for (final dup in group.duplicates) {
+          if (dup.id != canonical.id && deletedIdSet.add(dup.id)) {
+            dupIds.add(dup.id);
+          }
+        }
+        if (dupIds.isEmpty) continue;
+
+        final allInGroup = [canonical, ...group.duplicates];
+        final mergedPlayCount =
+            allInGroup.fold<int>(0, (sum, s) => sum + s.playCount);
+        final mergedIsFavorite = allInGroup.any((s) => s.isFavorite);
+
+        DateTime? mergedLastPlayed;
+        for (final s in allInGroup) {
+          final lp = s.lastPlayed;
+          if (lp != null &&
+              (mergedLastPlayed == null || lp.isAfter(mergedLastPlayed))) {
+            mergedLastPlayed = lp;
+          }
+        }
+
+        var mergedDateAdded = canonical.dateAdded;
+        for (final s in allInGroup) {
+          if (s.dateAdded.isBefore(mergedDateAdded)) {
+            mergedDateAdded = s.dateAdded;
+          }
+        }
+
+        String? mergedArtworkPath;
+        for (final s in allInGroup) {
+          final art = s.artworkPath;
+          if (art != null && art.trim().isNotEmpty) {
+            mergedArtworkPath = art;
+            break;
+          }
+        }
+
+        await (database.update(database.musicSongs)
+              ..where((tbl) => tbl.id.equals(canonical.id)))
+            .write(
+          MusicSongsCompanion(
+            playCount: Value(mergedPlayCount),
+            isFavorite: Value(mergedIsFavorite),
+            lastPlayed: Value(mergedLastPlayed),
+            dateAdded: Value(mergedDateAdded),
+            artworkPath: Value(mergedArtworkPath),
+          ),
+        );
+
+        // Migrate playlist entries to canonical.id without violating composite PK.
+        final canonicalEntries = await (database.select(database.playlistEntries)
+              ..where((tbl) => tbl.songId.equals(canonical.id)))
+            .get();
+        final canonicalPlaylistIds =
+            canonicalEntries.map((e) => e.playlistId).toSet();
+
+        for (var i = 0; i < dupIds.length; i += _chunkSize) {
+          final end = (i + _chunkSize).clamp(0, dupIds.length);
+          final chunk = dupIds.sublist(i, end);
+
+          final dupEntries = await (database.select(database.playlistEntries)
+                ..where((tbl) => tbl.songId.isIn(chunk)))
+              .get();
+
+          for (final entry in dupEntries) {
+            if (canonicalPlaylistIds.add(entry.playlistId)) {
+              await database.into(database.playlistEntries).insert(
+                    PlaylistEntriesCompanion(
+                      playlistId: Value(entry.playlistId),
+                      songId: Value(canonical.id),
+                      position: Value(entry.position),
+                    ),
+                    mode: InsertMode.insertOrIgnore,
+                  );
+            }
+          }
+
+          await (database.delete(database.playlistEntries)
+                ..where((tbl) => tbl.songId.isIn(chunk)))
+              .go();
+
+          await (database.update(database.recentlyPlayedHistory)
+                ..where((tbl) => tbl.songId.isIn(chunk)))
+              .write(
+            RecentlyPlayedHistoryCompanion(songId: Value(canonical.id)),
+          );
+        }
+
+        // Migrate playback positions, retaining the most recently updated entry.
+        final groupIds = [canonical.id, ...dupIds];
+        final posRows = <PlaybackPosition>[];
+        for (var i = 0; i < groupIds.length; i += _chunkSize) {
+          final end = (i + _chunkSize).clamp(0, groupIds.length);
+          final chunk = groupIds.sublist(i, end);
+          final rows = await (database.select(database.playbackPositions)
+                ..where((tbl) => tbl.songId.isIn(chunk)))
+              .get();
+          posRows.addAll(rows);
+        }
+
+        if (posRows.isNotEmpty) {
+          posRows.sort((a, b) => b.lastUpdated.compareTo(a.lastUpdated));
+          final latest = posRows.first;
+          if (latest.songId != canonical.id) {
+            await database.into(database.playbackPositions).insertOnConflictUpdate(
+                  PlaybackPositionsCompanion(
+                    songId: Value(canonical.id),
+                    positionMs: Value(latest.positionMs),
+                    lastUpdated: Value(latest.lastUpdated),
+                  ),
+                );
+          }
+          for (var i = 0; i < dupIds.length; i += _chunkSize) {
+            final end = (i + _chunkSize).clamp(0, dupIds.length);
+            final chunk = dupIds.sublist(i, end);
+            await (database.delete(database.playbackPositions)
+                  ..where((tbl) => tbl.songId.isIn(chunk)))
+                .go();
+          }
+        }
+
+        for (var i = 0; i < dupIds.length; i += _chunkSize) {
+          final end = (i + _chunkSize).clamp(0, dupIds.length);
+          final chunk = dupIds.sublist(i, end);
+          await (database.delete(database.musicSongs)
+                ..where((tbl) => tbl.id.isIn(chunk)))
+              .go();
+        }
+
+        allDeletedIds.addAll(dupIds);
       }
     });
 
-    await _deleteLyricsBestEffort(duplicateIds);
-    return duplicateIds.length;
+    if (allDeletedIds.isNotEmpty) {
+      await _deleteLyricsBestEffort(allDeletedIds);
+    }
+    return allDeletedIds.length;
   }
 
   Future<void> updateSongMetadata({
