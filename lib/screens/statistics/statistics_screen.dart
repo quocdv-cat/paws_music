@@ -4,9 +4,17 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../providers/advanced_features_provider.dart';
+import '../../providers/library_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../repositories/history_repository.dart';
 import '../../widgets/error_state_view.dart';
+import '../../widgets/listening_activity_chart.dart';
+import '../../widgets/loading_skeletons.dart';
 import '../../widgets/song_list_tile.dart';
+
+final listeningInsightsProvider = FutureProvider<ListeningInsights>((ref) async {
+  return ref.watch(historyRepositoryProvider).getListeningInsights();
+});
 
 class StatisticsScreen extends ConsumerStatefulWidget {
   const StatisticsScreen({super.key});
@@ -22,7 +30,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
   }
 
   @override
@@ -34,6 +42,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
   @override
   Widget build(BuildContext context) {
     final statsAsync = ref.watch(detailedStatisticsProvider);
+    final insightsAsync = ref.watch(listeningInsightsProvider);
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -41,74 +50,40 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
         title: const Text('Statistics & Insights'),
       ),
       body: statsAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
+        loading: () => const _StatisticsLoadingSkeleton(),
         error: (e, _) => ErrorStateView(
           title: 'Statistics Error',
           message: e.toString(),
-          onRetry: () => ref.invalidate(detailedStatisticsProvider),
+          onRetry: () {
+            ref.invalidate(detailedStatisticsProvider);
+            ref.invalidate(listeningInsightsProvider);
+          },
         ),
         data: (stats) {
-          final totalHours = (stats.totalListeningTimeMs / (1000 * 60 * 60)).toStringAsFixed(1);
+          final totalHours =
+              (stats.totalListeningTimeMs / (1000 * 60 * 60)).toStringAsFixed(1);
 
           return NestedScrollView(
             headerSliverBuilder: (context, innerBoxIsScrolled) {
               return [
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Overview Stats Card
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Column(
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                                children: [
-                                  _buildStatItem('Songs', '${stats.totalSongs}'),
-                                  _buildStatItem('Albums', '${stats.totalAlbums}'),
-                                  _buildStatItem('Artists', '${stats.totalArtists}'),
-                                  _buildStatItem('Time', '$totalHours hrs'),
-                                ],
-                              ),
-                              if (stats.mostPlayedSong != null ||
-                                  stats.mostPlayedArtist != null ||
-                                  stats.mostPlayedAlbum != null) ...[
-                                const SizedBox(height: 12),
-                                const Divider(),
-                                const SizedBox(height: 8),
-                                if (stats.mostPlayedSong != null)
-                                  _buildHighlightRow(
-                                    Icons.music_note_rounded,
-                                    'Top Song',
-                                    stats.mostPlayedSong!.title,
-                                    '${stats.mostPlayedSong!.playCount} plays',
-                                  ),
-                                if (stats.mostPlayedArtist != null)
-                                  _buildHighlightRow(
-                                    Icons.person_rounded,
-                                    'Top Artist',
-                                    stats.mostPlayedArtist!.key,
-                                    '${stats.mostPlayedArtist!.value} plays',
-                                  ),
-                                if (stats.mostPlayedAlbum != null)
-                                  _buildHighlightRow(
-                                    Icons.album_rounded,
-                                    'Top Album',
-                                    stats.mostPlayedAlbum!.key,
-                                    '${stats.mostPlayedAlbum!.value} plays',
-                                  ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          Expanded(child: _buildStatItem('Songs', '${stats.totalSongs}')),
+                          Expanded(child: _buildStatItem('Albums', '${stats.totalAlbums}')),
+                          Expanded(child: _buildStatItem('Artists', '${stats.totalArtists}')),
+                          Expanded(child: _buildStatItem('Time', '$totalHours hrs')),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -117,7 +92,10 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                   delegate: _SliverAppBarDelegate(
                     TabBar(
                       controller: _tabController,
+                      isScrollable: true,
+                      tabAlignment: TabAlignment.start,
                       tabs: const [
+                        Tab(text: 'Insights'),
                         Tab(text: 'Top Songs'),
                         Tab(text: 'Top Artists'),
                         Tab(text: 'Top Albums'),
@@ -131,6 +109,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
             body: TabBarView(
               controller: _tabController,
               children: [
+                _buildInsightsTab(stats, insightsAsync),
                 _buildSongsTab(stats),
                 _buildArtistsTab(stats),
                 _buildAlbumsTab(stats),
@@ -142,11 +121,92 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
     );
   }
 
+  Widget _buildInsightsTab(
+    DetailedStatistics stats,
+    AsyncValue<ListeningInsights> insightsAsync,
+  ) {
+    final theme = Theme.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        insightsAsync.when(
+          loading: () => const ShimmerSkeleton(
+            child: Column(
+              children: [
+                SkeletonBox(width: double.infinity, height: 76, borderRadius: 16),
+                SizedBox(height: 12),
+                SkeletonBox(width: double.infinity, height: 220, borderRadius: 16),
+              ],
+            ),
+          ),
+          error: (_, _) => const SizedBox.shrink(),
+          data: (insights) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _InsightsSummaryCard(insights: insights),
+              const SizedBox(height: 12),
+              ListeningActivityChart(
+                dailyActivity: insights.dailyActivity,
+              ),
+            ],
+          ),
+        ),
+        if (stats.mostPlayedSong != null ||
+            stats.mostPlayedArtist != null ||
+            stats.mostPlayedAlbum != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'All-Time Highlights',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (stats.mostPlayedSong != null)
+                  _buildHighlightRow(
+                    Icons.music_note_rounded,
+                    'Top Song',
+                    stats.mostPlayedSong!.title,
+                    '${stats.mostPlayedSong!.playCount} plays',
+                  ),
+                if (stats.mostPlayedArtist != null)
+                  _buildHighlightRow(
+                    Icons.person_rounded,
+                    'Top Artist',
+                    stats.mostPlayedArtist!.key,
+                    '${stats.mostPlayedArtist!.value} plays',
+                  ),
+                if (stats.mostPlayedAlbum != null)
+                  _buildHighlightRow(
+                    Icons.album_rounded,
+                    'Top Album',
+                    stats.mostPlayedAlbum!.key,
+                    '${stats.mostPlayedAlbum!.value} plays',
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildStatItem(String label, String value) {
     return Column(
       children: [
         Text(
           value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
@@ -355,5 +415,125 @@ class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(_SliverAppBarDelegate oldDelegate) {
     return oldDelegate._backgroundColor != _backgroundColor ||
         oldDelegate._tabBar != _tabBar;
+  }
+}
+
+class _InsightsSummaryCard extends StatelessWidget {
+  const _InsightsSummaryCard({required this.insights});
+
+  final ListeningInsights insights;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final periodMinutes =
+        (insights.totalTimeMsInPeriod / 60000).round();
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _InsightMetricTile(
+              icon: Icons.local_fire_department_rounded,
+              label: 'Streak',
+              value: '${insights.currentStreakDays}d',
+            ),
+          ),
+          Expanded(
+            child: _InsightMetricTile(
+              icon: Icons.emoji_events_rounded,
+              label: 'Best',
+              value: '${insights.longestStreakDays}d',
+            ),
+          ),
+          Expanded(
+            child: _InsightMetricTile(
+              icon: Icons.schedule_rounded,
+              label: 'Peak Hour',
+              value: insights.formattedPeakHour,
+            ),
+          ),
+          Expanded(
+            child: _InsightMetricTile(
+              icon: Icons.headphones_rounded,
+              label: '14d Min',
+              value: '${periodMinutes}m',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InsightMetricTile extends StatelessWidget {
+  const _InsightMetricTile({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: theme.colorScheme.primary),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatisticsLoadingSkeleton extends StatelessWidget {
+  const _StatisticsLoadingSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return ShimmerSkeleton(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        physics: const NeverScrollableScrollPhysics(),
+        children: const [
+          SkeletonBox(width: double.infinity, height: 132, borderRadius: 16),
+          SizedBox(height: 12),
+          SkeletonBox(width: double.infinity, height: 76, borderRadius: 16),
+          SizedBox(height: 12),
+          SkeletonBox(width: double.infinity, height: 220, borderRadius: 16),
+          SizedBox(height: 16),
+          SongListTileSkeleton(),
+          SongListTileSkeleton(),
+          SongListTileSkeleton(),
+          SongListTileSkeleton(),
+        ],
+      ),
+    );
   }
 }

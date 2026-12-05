@@ -400,69 +400,163 @@ class _SmartPlaylistsSection extends ConsumerWidget {
       loading: () => const SizedBox.shrink(),
       error: (_, _) => const SizedBox.shrink(),
       data: (smartPlaylists) {
-        if (smartPlaylists.isEmpty) return const SizedBox.shrink();
-
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Smart Playlists',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Smart Playlists',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => showSmartPlaylistRuleDialog(context, ref),
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                  label: const Text('New Rule'),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 112,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: smartPlaylists.length,
-                itemBuilder: (context, index) {
-                  final sp = smartPlaylists[index];
-                  return Container(
-                    width: 170,
-                    margin: const EdgeInsets.only(right: 10),
-                    child: Card(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () => _showSmartPlaylistSheet(context, ref, sp),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Icon(sp.icon, color: theme.colorScheme.primary),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    sp.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
+            if (smartPlaylists.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 118,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: smartPlaylists.length,
+                  itemBuilder: (context, index) {
+                    final sp = smartPlaylists[index];
+                    return Container(
+                      width: 176,
+                      margin: const EdgeInsets.only(right: 10),
+                      child: Card(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => _showSmartPlaylistSheet(context, ref, sp),
+                          onLongPress: sp.isCustom && sp.rule != null
+                              ? () => _showCustomRuleActions(
+                                    context,
+                                    ref,
+                                    sp.rule!,
+                                  )
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Icon(
+                                      sp.icon,
+                                      color: theme.colorScheme.primary,
                                     ),
-                                  ),
-                                  Text(
-                                    sp.subtitle,
-                                    style: theme.textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ],
+                                    if (sp.isCustom)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: theme
+                                              .colorScheme.primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          'Custom',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: theme
+                                                .colorScheme.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      sp.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      sp.subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
-            const SizedBox(height: 18),
+            ],
+            const SizedBox(height: 14),
           ],
         );
       },
+    );
+  }
+
+  void _showCustomRuleActions(
+    BuildContext context,
+    WidgetRef ref,
+    SmartPlaylistRule rule,
+  ) {
+    final theme = Theme.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.tune_rounded),
+              title: const Text('Edit Smart Rule'),
+              onTap: () {
+                Navigator.pop(ctx);
+                showSmartPlaylistRuleDialog(context, ref, existingRule: rule);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline, color: theme.colorScheme.error),
+              title: Text(
+                'Delete Smart Playlist',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await ref
+                    .read(smartPlaylistRepositoryProvider)
+                    .deleteCustomRule(rule.id);
+                ref.invalidate(smartPlaylistsProvider);
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -494,15 +588,50 @@ class _SmartPlaylistsSection extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(sp.title, style: Theme.of(ctx).textTheme.titleLarge),
-                        Text(sp.subtitle, style: Theme.of(ctx).textTheme.bodySmall),
+                        Text(
+                          sp.subtitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
                       ],
                     ),
                   ),
+                  if (sp.isCustom && sp.rule != null) ...[
+                    IconButton(
+                      tooltip: 'Edit rule',
+                      icon: const Icon(Icons.edit_rounded),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        showSmartPlaylistRuleDialog(
+                          context,
+                          ref,
+                          existingRule: sp.rule,
+                        );
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Delete rule',
+                      icon: Icon(
+                        Icons.delete_outline,
+                        color: Theme.of(ctx).colorScheme.error,
+                      ),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await ref
+                            .read(smartPlaylistRepositoryProvider)
+                            .deleteCustomRule(sp.rule!.id);
+                        ref.invalidate(smartPlaylistsProvider);
+                      },
+                    ),
+                  ],
                   FilledButton.icon(
-                    onPressed: () {
-                      playerSvc.playQueue(sp.songs, startIndex: 0);
-                      Navigator.pop(ctx);
-                    },
+                    onPressed: sp.songs.isEmpty
+                        ? null
+                        : () {
+                            playerSvc.playQueue(sp.songs, startIndex: 0);
+                            Navigator.pop(ctx);
+                          },
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: const Text('Play All'),
                   ),
@@ -511,35 +640,473 @@ class _SmartPlaylistsSection extends ConsumerWidget {
             ),
             const Divider(height: 1),
             Expanded(
-              child: ListView.builder(
-                controller: scrollController,
-                itemCount: sp.songs.length,
-                itemBuilder: (ctx, idx) {
-                  final song = sp.songs[idx];
-                  return ListTile(
-                    leading: ArtworkImage(
-                      artworkPath: song.artworkPath,
-                      size: 44,
-                      borderRadius: BorderRadius.circular(8),
+              child: sp.songs.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'No tracks match these rules yet.',
+                          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(ctx)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: scrollController,
+                      itemCount: sp.songs.length,
+                      itemBuilder: (ctx, idx) {
+                        final song = sp.songs[idx];
+                        return ListTile(
+                          leading: ArtworkImage(
+                            artworkPath: song.artworkPath,
+                            size: 44,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          title: Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () {
+                            playerSvc.playQueue(sp.songs, startIndex: idx);
+                            Navigator.pop(ctx);
+                          },
+                        );
+                      },
                     ),
-                    title: Text(
-                      song.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the dialog to create or edit a custom [SmartPlaylistRule].
+Future<void> showSmartPlaylistRuleDialog(
+  BuildContext context,
+  WidgetRef ref, {
+  SmartPlaylistRule? existingRule,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (_) => _SmartPlaylistRuleDialog(
+      ref: ref,
+      existingRule: existingRule,
+    ),
+  );
+}
+
+class _ConditionDraft {
+  _ConditionDraft({
+    required this.field,
+    String textValue = '',
+    int intValue = 0,
+    this.boolValue = true,
+  })  : textController = TextEditingController(text: textValue),
+        intController = TextEditingController(text: '$intValue');
+
+  factory _ConditionDraft.fromCondition(SmartRuleCondition cond) {
+    return _ConditionDraft(
+      field: cond.field,
+      textValue: cond.textValue,
+      intValue: cond.intValue,
+      boolValue: cond.boolValue,
+    );
+  }
+
+  SmartRuleField field;
+  final TextEditingController textController;
+  final TextEditingController intController;
+  bool boolValue;
+
+  SmartRuleCondition toCondition() {
+    return SmartRuleCondition(
+      field: field,
+      textValue: textController.text.trim(),
+      intValue: int.tryParse(intController.text.trim()) ?? 0,
+      boolValue: boolValue,
+    );
+  }
+
+  void dispose() {
+    textController.dispose();
+    intController.dispose();
+  }
+}
+
+class _SmartPlaylistRuleDialog extends StatefulWidget {
+  const _SmartPlaylistRuleDialog({
+    required this.ref,
+    this.existingRule,
+  });
+
+  final WidgetRef ref;
+  final SmartPlaylistRule? existingRule;
+
+  @override
+  State<_SmartPlaylistRuleDialog> createState() =>
+      _SmartPlaylistRuleDialogState();
+}
+
+class _SmartPlaylistRuleDialogState extends State<_SmartPlaylistRuleDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late SmartRuleMatchMode _matchMode;
+  late SmartRuleSortBy _sortBy;
+  late int _limit;
+  late final List<_ConditionDraft> _drafts;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existingRule;
+    _nameController = TextEditingController(text: existing?.name ?? '');
+    _matchMode = existing?.matchMode ?? SmartRuleMatchMode.all;
+    _sortBy = existing?.sortBy ?? SmartRuleSortBy.playCountDesc;
+    _limit = existing?.limit ?? 50;
+    if (existing != null && existing.conditions.isNotEmpty) {
+      _drafts = existing.conditions
+          .map(_ConditionDraft.fromCondition)
+          .toList();
+    } else {
+      _drafts = [
+        _ConditionDraft(
+          field: SmartRuleField.minPlayCount,
+          intValue: 1,
+        ),
+      ];
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    for (final d in _drafts) {
+      d.dispose();
+    }
+    super.dispose();
+  }
+
+  String _fieldLabel(SmartRuleField field) {
+    return switch (field) {
+      SmartRuleField.artist => 'Artist contains',
+      SmartRuleField.genre => 'Genre contains',
+      SmartRuleField.minPlayCount => 'Min play count',
+      SmartRuleField.maxPlayCount => 'Max play count',
+      SmartRuleField.recentlyAdded => 'Added within (days)',
+      SmartRuleField.minDuration => 'Min duration (sec)',
+      SmartRuleField.favorite => 'Favorite status',
+    };
+  }
+
+  String _sortLabel(SmartRuleSortBy sort) {
+    return switch (sort) {
+      SmartRuleSortBy.playCountDesc => 'Most Played',
+      SmartRuleSortBy.dateAddedDesc => 'Recently Added',
+      SmartRuleSortBy.titleAsc => 'Title (A-Z)',
+      SmartRuleSortBy.durationDesc => 'Longest Duration',
+      SmartRuleSortBy.lastPlayedDesc => 'Last Played',
+    };
+  }
+
+  bool _isTextField(SmartRuleField field) =>
+      field == SmartRuleField.artist || field == SmartRuleField.genre;
+
+  bool _isBoolField(SmartRuleField field) => field == SmartRuleField.favorite;
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate() || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final id = widget.existingRule?.id ??
+          'smart_${DateTime.now().microsecondsSinceEpoch}';
+      final rule = SmartPlaylistRule(
+        id: id,
+        name: _nameController.text.trim(),
+        matchMode: _matchMode,
+        conditions: _drafts.map((d) => d.toCondition()).toList(),
+        sortBy: _sortBy,
+        limit: _limit,
+      );
+      await widget.ref
+          .read(smartPlaylistRepositoryProvider)
+          .saveCustomRule(rule);
+      widget.ref.invalidate(smartPlaylistsProvider);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEditing = widget.existingRule != null;
+
+    return AlertDialog(
+      title: Text(isEditing ? 'Edit Smart Playlist' : 'New Smart Playlist'),
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextFormField(
+                  controller: _nameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Playlist Name',
+                    hintText: 'e.g. Late Night Chill',
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Please enter a playlist name';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Match Mode',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                SegmentedButton<SmartRuleMatchMode>(
+                  segments: const [
+                    ButtonSegment(
+                      value: SmartRuleMatchMode.all,
+                      label: Text('All (AND)'),
                     ),
-                    subtitle: Text(
-                      '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    ButtonSegment(
+                      value: SmartRuleMatchMode.any,
+                      label: Text('Any (OR)'),
                     ),
-                    onTap: () {
-                      playerSvc.playQueue(sp.songs, startIndex: idx);
-                      Navigator.pop(ctx);
+                  ],
+                  selected: {_matchMode},
+                  onSelectionChanged: (selected) {
+                    if (selected.isNotEmpty) {
+                      setState(() => _matchMode = selected.first);
+                    }
+                  },
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Rules',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _drafts.add(
+                            _ConditionDraft(field: SmartRuleField.genre),
+                          );
+                        });
+                      },
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Add Rule'),
+                    ),
+                  ],
+                ),
+                for (var i = 0; i < _drafts.length; i++) ...[
+                  _buildConditionRow(i),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: DropdownButtonFormField<SmartRuleSortBy>(
+                        initialValue: _sortBy,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Sort By',
+                          isDense: true,
+                        ),
+                        items: SmartRuleSortBy.values
+                            .map(
+                              (s) => DropdownMenuItem(
+                                value: s,
+                                child: Text(
+                                  _sortLabel(s),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null) setState(() => _sortBy = val);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: DropdownButtonFormField<int>(
+                        initialValue: _limit,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Max Tracks',
+                          isDense: true,
+                        ),
+                        items: const [15, 25, 50, 100]
+                            .map(
+                              (n) => DropdownMenuItem(
+                                value: n,
+                                child: Text('$n'),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null) setState(() => _limit = val);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(isEditing ? 'Save' : 'Create'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConditionRow(int index) {
+    final draft = _drafts[index];
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<SmartRuleField>(
+                    initialValue: draft.field,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Condition',
+                      isDense: true,
+                    ),
+                    items: SmartRuleField.values
+                        .map(
+                          (f) => DropdownMenuItem(
+                            value: f,
+                            child: Text(_fieldLabel(f)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() {
+                          draft.field = val;
+                          if (val == SmartRuleField.recentlyAdded &&
+                              (int.tryParse(draft.intController.text) ?? 0) <=
+                                  0) {
+                            draft.intController.text = '30';
+                          } else if (val == SmartRuleField.minDuration &&
+                              (int.tryParse(draft.intController.text) ?? 0) <=
+                                  0) {
+                            draft.intController.text = '180';
+                          }
+                        });
+                      }
                     },
-                  );
+                  ),
+                ),
+                if (_drafts.length > 1)
+                  IconButton(
+                    tooltip: 'Remove rule',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      setState(() {
+                        final removed = _drafts.removeAt(index);
+                        removed.dispose();
+                      });
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_isTextField(draft.field))
+              TextFormField(
+                controller: draft.textController,
+                decoration: InputDecoration(
+                  labelText: draft.field == SmartRuleField.artist
+                      ? 'Artist keyword'
+                      : 'Genre keyword',
+                  isDense: true,
+                ),
+                validator: (val) {
+                  if (val == null || val.trim().isEmpty) {
+                    return 'Enter a value';
+                  }
+                  return null;
+                },
+              )
+            else if (_isBoolField(draft.field))
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  draft.boolValue ? 'Only Favorites' : 'Exclude Favorites',
+                ),
+                value: draft.boolValue,
+                onChanged: (val) => setState(() => draft.boolValue = val),
+              )
+            else
+              TextFormField(
+                controller: draft.intController,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: switch (draft.field) {
+                    SmartRuleField.minPlayCount => 'Minimum plays',
+                    SmartRuleField.maxPlayCount => 'Maximum plays',
+                    SmartRuleField.recentlyAdded => 'Days',
+                    SmartRuleField.minDuration => 'Seconds',
+                    _ => 'Value',
+                  },
+                  isDense: true,
+                ),
+                validator: (val) {
+                  final parsed = int.tryParse(val?.trim() ?? '');
+                  if (parsed == null || parsed < 0) {
+                    return 'Enter a valid number';
+                  }
+                  return null;
                 },
               ),
-            ),
           ],
         ),
       ),

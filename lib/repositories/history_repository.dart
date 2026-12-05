@@ -22,13 +22,57 @@ class HistoryEntry {
   final DateTime playedAt;
 }
 
+class DailyListeningActivity {
+  const DailyListeningActivity({
+    required this.date,
+    required this.playCount,
+    required this.listeningTimeMs,
+  });
+
+  final DateTime date;
+  final int playCount;
+  final int listeningTimeMs;
+
+  double get minutes => listeningTimeMs / 60000.0;
+}
+
+class ListeningInsights {
+  const ListeningInsights({
+    required this.currentStreakDays,
+    required this.longestStreakDays,
+    required this.dailyActivity,
+    required this.totalPlaysInPeriod,
+    required this.totalTimeMsInPeriod,
+    this.peakListeningHour,
+    this.peakHourPlayCount = 0,
+    this.activeDaysCount = 0,
+  });
+
+  final int currentStreakDays;
+  final int longestStreakDays;
+  final List<DailyListeningActivity> dailyActivity;
+  final int totalPlaysInPeriod;
+  final int totalTimeMsInPeriod;
+  final int? peakListeningHour;
+  final int peakHourPlayCount;
+  final int activeDaysCount;
+
+  String get formattedPeakHour {
+    final hour = peakListeningHour;
+    if (hour == null) return '--';
+    final period = hour >= 12 ? 'PM' : 'AM';
+    final hour12 = hour % 12 == 0 ? 12 : hour % 12;
+    return '$hour12 $period';
+  }
+}
+
 class HistoryRepository {
   final AppDatabase _db;
 
   HistoryRepository(this._db);
 
   /// Record a song as recently played (no-op if song is not in music_songs, e.g., unpersisted ytm:// stream)
-  Future<void> recordPlayedSong(String songId) async {
+  Future<void> recordPlayedSong(String songId, {DateTime? playedAt}) async {
     await _db.transaction(() async {
       final existingSong = await (_db.select(_db.musicSongs)
             ..where((s) => s.id.equals(songId)))
@@ -37,17 +81,17 @@ class HistoryRepository {
         return;
       }
 
-      final now = DateTime.now();
+      final timestamp = playedAt ?? DateTime.now();
       await _db.into(_db.recentlyPlayedHistory).insert(
             RecentlyPlayedHistoryCompanion(
               songId: Value(songId),
-              playedAt: Value(now),
+              playedAt: Value(timestamp),
             ),
           );
 
       // Update lastPlayed in MusicSongs
       await (_db.update(_db.musicSongs)..where((s) => s.id.equals(songId)))
-          .write(MusicSongsCompanion(lastPlayed: Value(now)));
+          .write(MusicSongsCompanion(lastPlayed: Value(timestamp)));
     });
   }
 
@@ -192,5 +236,129 @@ class HistoryRepository {
           ]))
         .getSingle();
     return row.read(countCol) ?? 0;
+  }
+
+  /// Computes listening streaks, daily activity over the last [days] days,
+  /// and peak listening hour directly from `recently_played_history` joined
+  /// with `music_songs`.
+  Future<ListeningInsights> getListeningInsights({
+    int days = 14,
+    DateTime? nowOverride,
+  }) async {
+    final safeDays = days.clamp(1, 90);
+    final now = (nowOverride ?? DateTime.now()).toLocal();
+    final today = DateTime(now.year, now.month, now.day);
+    final periodStart = DateTime(today.year, today.month, today.day - (safeDays - 1));
+
+    final query = _db.selectOnly(_db.recentlyPlayedHistory)
+      ..addColumns([
+        _db.recentlyPlayedHistory.playedAt,
+        _db.musicSongs.duration,
+      ])
+      ..join([
+        innerJoin(
+          _db.musicSongs,
+          _db.musicSongs.id.equalsExp(_db.recentlyPlayedHistory.songId),
+        ),
+      ]);
+
+    final rows = await query.get();
+
+    final activeDays = <DateTime>{};
+    final hourCounts = <int, int>{};
+    final dailyPlays = <DateTime, int>{};
+    final dailyMs = <DateTime, int>{};
+
+    for (final row in rows) {
+      final playedAt = row.read(_db.recentlyPlayedHistory.playedAt)?.toLocal();
+      if (playedAt == null) continue;
+      final durationMs = row.read(_db.musicSongs.duration) ?? 0;
+      final day = DateTime(playedAt.year, playedAt.month, playedAt.day);
+
+      activeDays.add(day);
+      hourCounts[playedAt.hour] = (hourCounts[playedAt.hour] ?? 0) + 1;
+
+      if (!day.isBefore(periodStart) && !day.isAfter(today)) {
+        dailyPlays[day] = (dailyPlays[day] ?? 0) + 1;
+        dailyMs[day] = (dailyMs[day] ?? 0) + (durationMs > 0 ? durationMs : 0);
+      }
+    }
+
+    // Compute longest streak across all recorded active days.
+    final sortedDays = activeDays.toList()..sort();
+    var longestStreak = 0;
+    var runningStreak = 0;
+    DateTime? prevDay;
+    for (final day in sortedDays) {
+      if (prevDay != null &&
+          day == DateTime(prevDay.year, prevDay.month, prevDay.day + 1)) {
+        runningStreak++;
+      } else {
+        runningStreak = 1;
+      }
+      if (runningStreak > longestStreak) {
+        longestStreak = runningStreak;
+      }
+      prevDay = day;
+    }
+
+    // Compute current streak ending today (or yesterday if nothing played today yet).
+    var currentStreak = 0;
+    final yesterday = DateTime(today.year, today.month, today.day - 1);
+    DateTime? cursor;
+    if (activeDays.contains(today)) {
+      cursor = today;
+    } else if (activeDays.contains(yesterday)) {
+      cursor = yesterday;
+    }
+    while (cursor != null && activeDays.contains(cursor)) {
+      currentStreak++;
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
+    }
+
+    // Peak listening hour.
+    int? peakHour;
+    var peakHourCount = 0;
+    for (var h = 0; h < 24; h++) {
+      final count = hourCounts[h] ?? 0;
+      if (count > peakHourCount) {
+        peakHourCount = count;
+        peakHour = h;
+      }
+    }
+
+    // Build chronological daily buckets for the requested window.
+    final dailyActivity = <DailyListeningActivity>[];
+    var totalPlays = 0;
+    var totalTimeMs = 0;
+    for (var i = 0; i < safeDays; i++) {
+      final day = DateTime(
+        periodStart.year,
+        periodStart.month,
+        periodStart.day + i,
+      );
+      final plays = dailyPlays[day] ?? 0;
+      final ms = dailyMs[day] ?? 0;
+      totalPlays += plays;
+      totalTimeMs += ms;
+      dailyActivity.add(
+        DailyListeningActivity(
+          date: day,
+          playCount: plays,
+          listeningTimeMs: ms,
+        ),
+      );
+    }
+
+    return ListeningInsights(
+      currentStreakDays: currentStreak,
+      longestStreakDays: longestStreak,
+      dailyActivity: dailyActivity,
+      totalPlaysInPeriod: totalPlays,
+      totalTimeMsInPeriod: totalTimeMs,
+      peakListeningHour: peakHour,
+      peakHourPlayCount: peakHourCount,
+      activeDaysCount: activeDays.length,
+    );
   }
 }
