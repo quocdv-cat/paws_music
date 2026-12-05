@@ -1,16 +1,16 @@
 {
-  "versionCode": 11,
-  "versionName": "1.7.0",
+  "versionCode": 12,
+  "versionName": "1.8.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.7.0/app-release.apk",
-  "sha256": "4851D6A59EB44129622519DE33CDE03C343AC152C3AED015FD3FA4F4565E69F2",
-  "fileSize": 75828876,
-  "releaseDate": "2026-12-03",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.0/app-release.apk",
+  "sha256": "8F402A8D6E64D8AF96BBEC022A007FA776EF1283EC2354256D04EF3D4F8AB571",
+  "fileSize": 76173516,
+  "releaseDate": "2026-12-05",
   "changelog": [
-    "Khắc phục nút Next/Previous trên Notification, Lock Screen & Bluetooth AVRCP cùng xin quyền POST_NOTIFICATIONS trên Android 13+",
-    "Triển khai DSP phần cứng thật (BassBoost, Virtualizer, PresetReverb) và đồng bộ đầy đủ cài đặt phát nhạc (AutoPlay, Resume Playback, Notification, Shuffle/Repeat)",
-    "Bảo toàn lượt nghe, yêu thích, ảnh bìa và tag đã sửa khi quét lại thư viện; nâng cấp SQLite v3 với ON DELETE CASCADE, index bảng lịch sử và SQL aggregation cho Album/Artist/Thống kê/Smart Playlist",
-    "Mã hóa session YouTube Music bằng Android Keystore, tắt Auto Backup, xử lý hết hạn 401/403, hợp nhất cache stream và bỏ tự động resolve ytm:// khi khởi động offline",
-    "Vá crash trùng Hero tag, hoàn thiện Reduce Motion, tăng cường fail-closed cho Updater và vượt qua 212/212 bài kiểm thử tự động + integration smoke test"
+    "Hỗ trợ Gapless Playback liền mạch cho chuỗi bài local và đọc dải Equalizer N-band động kèm debounce ghi cấu hình 300ms",
+    "Nâng cấp Duplicate Detection gộp lượt nghe, yêu thích và playlist trong transaction kèm giao diện xem trước trước khi gộp",
+    "Phân trang SQL thư viện nhạc lớn (page 200), nút Mở Cài đặt khi thiếu quyền vĩnh viễn và sao lưu/khôi phục kèm lời bài hát .lrc",
+    "Tích hợp CrashReporter cục bộ tự ẩn cookie/URL nhạy cảm, Disk Cache 100 MB LRU cho ảnh bìa YTM và loại bỏ double-fade khi chuyển bài",
+    "Thêm banner hết phiên YouTube Music 401/403 + SnackBar lỗi toàn cục trên AppShell, tối ưu cô lập rebuild PlayerScreen và hoàn thiện kiểm thử 244/244 tests"
   ]
 }
