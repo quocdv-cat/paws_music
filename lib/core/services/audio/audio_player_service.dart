@@ -16,6 +16,7 @@ import '../youtube/youtube_music_service.dart';
 import '../youtube/youtube_stream_proxy.dart';
 import 'equalizer_service.dart';
 import 'native_audio_effects_service.dart';
+import 'replay_gain_parser.dart';
 
 enum RepeatMode { off, all, one }
 
@@ -39,12 +40,15 @@ class AudioCrossfadeConfig {
   final int steps;
 
   Duration get clampedFadeOut => Duration(
-        milliseconds: fadeOutDuration.inMilliseconds.clamp(0, 4000),
+        milliseconds: fadeOutDuration.inMilliseconds.clamp(0, 6000),
       );
 
   Duration get clampedFadeIn => Duration(
-        milliseconds: fadeInDuration.inMilliseconds.clamp(0, 4000),
+        milliseconds: fadeInDuration.inMilliseconds.clamp(0, 6000),
       );
+
+  Duration get totalDuration =>
+      enabled ? clampedFadeOut + clampedFadeIn : Duration.zero;
 
   int get clampedSteps => steps.clamp(1, 30);
 
@@ -56,9 +60,10 @@ class AudioCrossfadeConfig {
     return AudioCrossfadeConfig(
       enabled: true,
       fadeOutDuration:
-          Duration(milliseconds: (clamped * 350).clamp(180, 2500)),
+          Duration(milliseconds: (clamped * 500).clamp(200, 6000)),
       fadeInDuration:
-          Duration(milliseconds: (clamped * 450).clamp(220, 3000)),
+          Duration(milliseconds: (clamped * 500).clamp(200, 6000)),
+      steps: (clamped * 3).clamp(6, 24),
     );
   }
 
@@ -227,7 +232,33 @@ class AudioPlayerService {
   int _crossfadeSeconds = 0;
   AudioCrossfadeConfig _crossfadeConfig = const AudioCrossfadeConfig();
   bool _volumeNormalization = false;
+  ReplayGainMode _replayGainMode = ReplayGainMode.off;
+  double _currentReplayGainDb = 0.0;
+  double _currentReplayGainMultiplier = 1.0;
+  final Map<String, ReplayGainData> _replayGainCache = {};
+  final Map<String, double> _ytmLoudnessCache = {};
+  static const int _maxReplayGainCacheEntries = 128;
+
   double _baseVolume = 1.0;
+  double _crossfadeEnvelope = 1.0;
+  double _sleepFadeEnvelope = 1.0;
+  double _lastAppliedPlayerVolume = 1.0;
+  int _crossfadeGeneration = 0;
+  bool _endOfTrackCrossfadeActive = false;
+  bool _hasCrossfadeTriggeredForCurrentLoad = false;
+  Timer? _crossfadeTimer;
+  Completer<void>? _crossfadeTimerCompleter;
+
+  /// Optional resolver invoked when Smart Queue is enabled and playback
+  /// approaches or reaches the end of a non-repeating queue.
+  Future<List<Song>> Function(Song currentSong, List<Song> currentQueue)?
+      smartQueueResolver;
+  bool _smartQueueEnabled = false;
+  Future<int>? _inflightSmartQueueFuture;
+  int _smartQueueGeneration = 0;
+  final List<String> _recentSmartQueueKeys = [];
+  bool _proactiveSmartQueueAttemptedForLoad = false;
+
   StreamQuality _streamQuality = StreamQuality.high;
   bool _fadeCancelled = false;
   bool _isSleepFading = false;
@@ -278,6 +309,8 @@ class AudioPlayerService {
   static const _keyAdvGapless = 'adv_gapless_playback';
   static const _keyAdvCrossfade = 'adv_crossfade_seconds';
   static const _keyAdvVolumeNorm = 'adv_volume_normalization';
+  static const _keyAdvReplayGainMode = 'adv_replay_gain_mode';
+  static const _keyAdvSmartQueue = 'adv_smart_queue_enabled';
 
   StreamQuality get streamQuality => _streamQuality;
   AudioCrossfadeConfig get crossfadeConfig => _crossfadeConfig;
@@ -287,6 +320,43 @@ class AudioPlayerService {
   bool get enableNotification => _enableNotification;
   bool get gaplessPlayback => _gaplessPlayback;
   bool get hasUserInteraction => _hasUserInteraction;
+  ReplayGainMode get replayGainMode => _effectiveReplayGainMode;
+  bool get smartQueueEnabled => _smartQueueEnabled;
+  double get currentReplayGainDb => _currentReplayGainDb;
+  double get currentReplayGainMultiplier => _currentReplayGainMultiplier;
+  bool get isEndOfTrackCrossfading => _endOfTrackCrossfadeActive;
+
+  @visibleForTesting
+  double get currentAppliedVolumeForTest => _lastAppliedPlayerVolume;
+
+  @visibleForTesting
+  double get crossfadeEnvelopeForTest => _crossfadeEnvelope;
+
+  @visibleForTesting
+  void setReplayGainCacheForTest(String filePath, ReplayGainData data) {
+    _putBoundedReplayGainCache(filePath, data);
+  }
+
+  @visibleForTesting
+  void setYtmLoudnessCacheForTest(String videoId, double loudnessDb) {
+    _cacheYtmLoudness(videoId, loudnessDb);
+  }
+
+  @visibleForTesting
+  void clearReplayGainCachesForTest() {
+    _replayGainCache.clear();
+    _ytmLoudnessCache.clear();
+  }
+
+  ReplayGainMode get _effectiveReplayGainMode {
+    if (!_volumeNormalization && _replayGainMode == ReplayGainMode.off) {
+      return ReplayGainMode.off;
+    }
+    if (_volumeNormalization && _replayGainMode == ReplayGainMode.off) {
+      return ReplayGainMode.track;
+    }
+    return _replayGainMode;
+  }
 
   Future<void> ensureInitialized() => _initCompleter.future;
 
@@ -303,9 +373,34 @@ class AudioPlayerService {
     _crossfadeConfig = config;
     if (!config.enabled) {
       _crossfadeSeconds = 0;
+      _cancelCrossfade(resetEnvelope: true);
     } else if (_crossfadeSeconds == 0) {
       _crossfadeSeconds =
-          (config.clampedFadeOut.inMilliseconds / 350).round().clamp(1, 12);
+          (config.clampedFadeOut.inMilliseconds / 500).round().clamp(1, 12);
+    }
+  }
+
+  Future<void> setReplayGainMode(ReplayGainMode mode) async {
+    _replayGainMode = mode;
+    _volumeNormalization = mode != ReplayGainMode.off;
+    final currentSong = _stateController.value.currentSong;
+    if (currentSong != null) {
+      await _resolveAndApplyReplayGainForSong(
+        currentSong,
+        songId: currentSong.id,
+      );
+    } else {
+      _currentReplayGainDb = 0.0;
+      _currentReplayGainMultiplier = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
+    }
+  }
+
+  Future<void> setSmartQueueEnabled(bool enabled) async {
+    _smartQueueEnabled = enabled;
+    if (!enabled) {
+      ++_smartQueueGeneration;
+      _proactiveSmartQueueAttemptedForLoad = false;
     }
   }
 
@@ -360,6 +455,7 @@ class AudioPlayerService {
               _lastPositionPersistMs = pos.inMilliseconds;
               unawaited(_persistSavedPositionMs(pos.inMilliseconds));
             }
+            _onPlaybackPositionUpdate(pos);
           },
           onError: (Object error, StackTrace stackTrace) {
             debugPrint(
@@ -454,6 +550,8 @@ class AudioPlayerService {
                 _activeWindowSlot = newIdx;
                 final nextSong = _queue[targetQueueIdx];
                 _lastPositionPersistMs = -1;
+                _hasCrossfadeTriggeredForCurrentLoad = false;
+                _proactiveSmartQueueAttemptedForLoad = false;
                 _emitState(
                   _stateController.value.copyWith(
                     currentSong: nextSong,
@@ -465,6 +563,10 @@ class AudioPlayerService {
                     clearError: true,
                   ),
                 );
+                unawaited(_resolveAndApplyReplayGainForSong(
+                  nextSong,
+                  songId: nextSong.id,
+                ));
                 unawaited(_saveQueueState());
                 return;
               }
@@ -563,6 +665,19 @@ class AudioPlayerService {
 
         _gaplessPlayback = prefs.getBool(_keyAdvGapless) ?? true;
         _volumeNormalization = prefs.getBool(_keyAdvVolumeNorm) ?? false;
+        final rgStr = prefs.getString(_keyAdvReplayGainMode);
+        if (rgStr != null) {
+          _replayGainMode = ReplayGainMode.values.firstWhere(
+            (m) => m.name == rgStr,
+            orElse: () =>
+                _volumeNormalization ? ReplayGainMode.track : ReplayGainMode.off,
+          );
+          _volumeNormalization = _replayGainMode != ReplayGainMode.off;
+        } else {
+          _replayGainMode =
+              _volumeNormalization ? ReplayGainMode.track : ReplayGainMode.off;
+        }
+        _smartQueueEnabled = prefs.getBool(_keyAdvSmartQueue) ?? false;
         _crossfadeSeconds = (prefs.getInt(_keyAdvCrossfade) ?? 0).clamp(0, 12);
         _crossfadeConfig = AudioCrossfadeConfig.fromSeconds(_crossfadeSeconds);
 
@@ -631,7 +746,7 @@ class AudioPlayerService {
         case AudioInterruptionType.duck:
           if (!_isDucking) {
             _isDucking = true;
-            unawaited(_setPlayerVolumeSafely((_baseVolume * 0.25).clamp(0.0, 1.0)));
+            unawaited(_applyEffectiveVolumeAndLoudness());
           }
         case AudioInterruptionType.pause:
         case AudioInterruptionType.unknown:
@@ -648,7 +763,7 @@ class AudioPlayerService {
           if (_isDucking) {
             _isDucking = false;
             if (!_isSleepFading) {
-              unawaited(_setPlayerVolumeSafely(_baseVolume));
+              unawaited(_applyEffectiveVolumeAndLoudness());
             }
           }
         case AudioInterruptionType.pause:
@@ -756,6 +871,9 @@ class AudioPlayerService {
   Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
     _hasUserInteraction = true;
     _pendingRestorePositionMs = null;
+    ++_smartQueueGeneration;
+    _recentSmartQueueKeys.clear();
+    _proactiveSmartQueueAttemptedForLoad = false;
     if (songs.isEmpty) {
       await clearQueue();
       return;
@@ -763,6 +881,9 @@ class AudioPlayerService {
     _queue
       ..clear()
       ..addAll(songs);
+    for (final s in songs) {
+      _recordRecentSmartQueueSong(s);
+    }
     final clampedStart = startIndex.clamp(0, _queue.length - 1);
     _rebuildShuffledOrder(anchorIndex: clampedStart);
 
@@ -835,6 +956,7 @@ class AudioPlayerService {
     _hasUserInteraction = true;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
+    _cancelCrossfade(resetEnvelope: true);
     try {
       await _player.pause();
     } catch (_) {}
@@ -846,6 +968,8 @@ class AudioPlayerService {
   Future<void> stop() async {
     _hasUserInteraction = true;
     ++_loadGeneration;
+    _cancelCrossfade(resetEnvelope: true);
+    _hasCrossfadeTriggeredForCurrentLoad = false;
     _isLoadingSource = false;
     _isUpdatingSource = false;
     _playRequestedWhileLoading = false;
@@ -866,6 +990,8 @@ class AudioPlayerService {
   }
 
   Future<void> seek(Duration position) async {
+    _cancelCrossfade(resetEnvelope: true);
+    _hasCrossfadeTriggeredForCurrentLoad = false;
     try {
       await _player.seek(position);
     } catch (_) {}
@@ -876,11 +1002,7 @@ class AudioPlayerService {
     _hasUserInteraction = true;
     _hasVolumeOverride = true;
     _baseVolume = volume.isFinite ? volume.clamp(0.0, 1.0) : 1.0;
-    if (!_isDucking) {
-      try {
-        await _player.setVolume(_baseVolume);
-      } catch (_) {}
-    }
+    await _applyEffectiveVolumeAndLoudness();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble('player_volume', _baseVolume);
@@ -971,14 +1093,8 @@ class AudioPlayerService {
       ),
     );
 
-    // Reserve AndroidLoudnessEnhancer strictly for Volume Normalization (ReplayGain)
-    final enhancer = _androidLoudnessEnhancer;
-    if (enhancer != null) {
-      try {
-        await enhancer.setEnabled(_volumeNormalization);
-        await enhancer.setTargetGain(_volumeNormalization ? 3.0 : 0.0);
-      } catch (_) {}
-    }
+    // Reserve AndroidLoudnessEnhancer strictly for ReplayGain positive headroom
+    await _syncLoudnessEnhancer();
   }
 
   Future<void> applyAdvancedSettings({
@@ -997,12 +1113,26 @@ class AudioPlayerService {
     if (crossfadeSeconds != null) {
       _crossfadeSeconds = crossfadeSeconds.clamp(0, 12);
       _crossfadeConfig = AudioCrossfadeConfig.fromSeconds(_crossfadeSeconds);
+      if (!_crossfadeConfig.enabled) {
+        _cancelCrossfade(resetEnvelope: true);
+      }
     }
     if (volumeNormalization != null) {
       _volumeNormalization = volumeNormalization;
-      final eqState =
-          _pendingEqualizerState ?? await EqualizerService.instance.loadState();
-      await applyEqualizerState(eqState);
+      if (!volumeNormalization) {
+        _replayGainMode = ReplayGainMode.off;
+      } else if (_replayGainMode == ReplayGainMode.off) {
+        _replayGainMode = ReplayGainMode.track;
+      }
+      final currentSong = _stateController.value.currentSong;
+      if (currentSong != null) {
+        await _resolveAndApplyReplayGainForSong(
+          currentSong,
+          songId: currentSong.id,
+        );
+      } else {
+        await _applyEffectiveVolumeAndLoudness();
+      }
     }
     if (playbackSpeed != null) {
       await setSpeed(playbackSpeed);
@@ -1131,6 +1261,19 @@ class AudioPlayerService {
       if (nextShufflePos >= _shuffledIndices.length) {
         if (s.repeatMode == RepeatMode.all) {
           nextShufflePos = 0;
+        } else if (_smartQueueEnabled &&
+            smartQueueResolver != null &&
+            s.currentSong != null) {
+          final appended =
+              await _fetchAndAppendSmartQueue(forSong: s.currentSong!);
+          if (_isDisposed) return;
+          if (appended > 0 && nextShufflePos < _shuffledIndices.length) {
+            final targetIndex = _shuffledIndices[nextShufflePos];
+            await playIndex(targetIndex.clamp(0, _queue.length - 1));
+            return;
+          }
+          await stop();
+          return;
         } else {
           await stop();
           return;
@@ -1145,6 +1288,18 @@ class AudioPlayerService {
     if (nextIndex >= _queue.length) {
       if (s.repeatMode == RepeatMode.all) {
         nextIndex = 0;
+      } else if (_smartQueueEnabled &&
+          smartQueueResolver != null &&
+          s.currentSong != null) {
+        final appended =
+            await _fetchAndAppendSmartQueue(forSong: s.currentSong!);
+        if (_isDisposed) return;
+        if (appended > 0 && nextIndex < _queue.length) {
+          await playIndex(nextIndex);
+          return;
+        }
+        await stop();
+        return;
       } else {
         await stop();
         return;
@@ -1206,6 +1361,9 @@ class AudioPlayerService {
   Future<void> setRepeatMode(RepeatMode mode) async {
     _hasUserInteraction = true;
     _hasRepeatOverride = true;
+    if (mode == RepeatMode.one) {
+      _cancelCrossfade(resetEnvelope: true);
+    }
     final s = _stateController.value;
     _emitState(s.copyWith(repeatMode: mode));
     try {
@@ -1346,6 +1504,13 @@ class AudioPlayerService {
     _hasUserInteraction = true;
     ++_queueCallSeq;
     ++_loadGeneration;
+    ++_smartQueueGeneration;
+    _cancelCrossfade(resetEnvelope: true);
+    _hasCrossfadeTriggeredForCurrentLoad = false;
+    _proactiveSmartQueueAttemptedForLoad = false;
+    _recentSmartQueueKeys.clear();
+    _currentReplayGainDb = 0.0;
+    _currentReplayGainMultiplier = 1.0;
     _isLoadingSource = false;
     _isUpdatingSource = false;
     _playRequestedWhileLoading = false;
@@ -1531,6 +1696,7 @@ class AudioPlayerService {
     final orderPos = useShuffleOrder ? _shuffledIndices.indexOf(index) : index;
 
     final canCheckContiguous = _gaplessPlayback &&
+        !_crossfadeConfig.enabled &&
         _queue.length > 1 &&
         index >= 0 &&
         index < _queue.length &&
@@ -1661,13 +1827,39 @@ class AudioPlayerService {
     }
   }
 
-  Future<void> _loadIndex(int index, {bool silentError = false}) async {
+  Future<void> _loadIndex(
+    int index, {
+    bool silentError = false,
+    bool skipFadeOut = false,
+  }) async {
     if (index < 0 || index >= _queue.length) return;
     var song = _queue[index];
     final gen = ++_loadGeneration;
     _isLoadingSource = true;
     _playRequestedWhileLoading = false;
     _lastPositionPersistMs = -1;
+    _hasCrossfadeTriggeredForCurrentLoad = false;
+    _proactiveSmartQueueAttemptedForLoad = false;
+
+    if (!skipFadeOut) {
+      _cancelCrossfade(resetEnvelope: true);
+    } else {
+      // End-of-track crossfade already ramped envelope down; cancel any lingering
+      // timer while preserving the 0.0 envelope until fade-in begins.
+      ++_crossfadeGeneration;
+      _endOfTrackCrossfadeActive = false;
+      _crossfadeTimer?.cancel();
+      _crossfadeTimer = null;
+      final completer = _crossfadeTimerCompleter;
+      _crossfadeTimerCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+
+    // Reset ReplayGain state for incoming track until resolved asynchronously.
+    _currentReplayGainDb = 0.0;
+    _currentReplayGainMultiplier = 1.0;
 
     // Reset position immediately on track switch (M-15)
     _emitState(
@@ -1683,7 +1875,9 @@ class AudioPlayerService {
     );
 
     // Opt-in gentle crossfade fade-out if enabled and currently playing
-    if (_crossfadeConfig.enabled && _stateController.value.isPlaying) {
+    if (!skipFadeOut &&
+        _crossfadeConfig.enabled &&
+        _stateController.value.isPlaying) {
       await fadeOutForTrackSwitch(generation: gen);
       if (gen != _loadGeneration || _isDisposed) return;
     }
@@ -1702,6 +1896,9 @@ class AudioPlayerService {
           quality: _streamQuality,
         );
         if (gen != _loadGeneration || _isDisposed) return;
+        if (resolved.loudnessDb != null) {
+          _cacheYtmLoudness(ytmVideoId, resolved.loudnessDb!);
+        }
         if (!resolved.requiresProxy ||
             Platform.environment.containsKey('FLUTTER_TEST')) {
           audioUri = Uri.parse(resolved.url);
@@ -1747,6 +1944,9 @@ class AudioPlayerService {
             forceRefresh: true,
           );
           if (gen != _loadGeneration || _isDisposed) return;
+          if (refreshed.loudnessDb != null) {
+            _cacheYtmLoudness(ytmVideoId, refreshed.loudnessDb!);
+          }
           final Uri retryUri;
           final Map<String, String> retryHeaders;
           if (!refreshed.requiresProxy ||
@@ -1797,6 +1997,9 @@ class AudioPlayerService {
         ),
       );
 
+      await _resolveAndApplyReplayGainForSong(song, songId: song.id);
+      if (gen != _loadGeneration || _isDisposed) return;
+
       if (_crossfadeConfig.enabled) {
         unawaited(fadeInForTrackSwitch(generation: gen));
       }
@@ -1846,9 +2049,8 @@ class AudioPlayerService {
           ),
         );
       }
-      try {
-        await _player.setVolume(_baseVolume);
-      } catch (_) {}
+      _crossfadeEnvelope = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
     } finally {
       if (gen == _loadGeneration) {
         _isUpdatingSource = false;
@@ -1864,9 +2066,335 @@ class AudioPlayerService {
   Future<void> _setPlayerVolumeSafely(double volume) async {
     if (_isDisposed) return;
     final safeVolume = volume.isFinite ? volume.clamp(0.0, 1.0) : _baseVolume;
+    _lastAppliedPlayerVolume = safeVolume;
     try {
       await _player.setVolume(safeVolume);
     } catch (_) {}
+  }
+
+  double get _effectiveTargetPlayerVolume {
+    final rgMultiplier = _effectiveReplayGainMode == ReplayGainMode.off
+        ? 1.0
+        : _currentReplayGainMultiplier;
+    return ReplayGainParser.combineWithVolumeAndEnvelope(
+      userVolume: _baseVolume,
+      replayGainMultiplier: rgMultiplier,
+      crossfadeEnvelope: _crossfadeEnvelope,
+      sleepFadeEnvelope: _sleepFadeEnvelope,
+      duckMultiplier: _isDucking ? 0.25 : 1.0,
+    );
+  }
+
+  Future<void> _applyEffectiveVolumeAndLoudness() async {
+    if (_isDisposed) return;
+    await _setPlayerVolumeSafely(_effectiveTargetPlayerVolume);
+    await _syncLoudnessEnhancer();
+  }
+
+  Future<void> _syncLoudnessEnhancer() async {
+    final enhancer = _androidLoudnessEnhancer;
+    if (enhancer == null || _isDisposed) return;
+    final mode = _effectiveReplayGainMode;
+    final rawCombined = _baseVolume *
+        (mode == ReplayGainMode.off ? 1.0 : _currentReplayGainMultiplier);
+    final shouldBoost = mode != ReplayGainMode.off &&
+        !_isDucking &&
+        _crossfadeEnvelope > 0.05 &&
+        _sleepFadeEnvelope > 0.05 &&
+        rawCombined > 1.005;
+    final excessDb = shouldBoost
+        ? (20.0 * math.log(rawCombined) / math.ln10)
+            .clamp(0.0, ReplayGainParser.maxGainDb)
+            .toDouble()
+        : 0.0;
+    try {
+      await enhancer.setEnabled(shouldBoost && excessDb > 0.05);
+      await enhancer.setTargetGain(shouldBoost ? excessDb : 0.0);
+    } catch (_) {}
+  }
+
+  void _putBoundedReplayGainCache(String key, ReplayGainData data) {
+    _replayGainCache.remove(key);
+    _replayGainCache[key] = data;
+    while (_replayGainCache.length > _maxReplayGainCacheEntries) {
+      _replayGainCache.remove(_replayGainCache.keys.first);
+    }
+  }
+
+  void _cacheYtmLoudness(String videoId, double loudnessDb) {
+    if (!loudnessDb.isFinite) return;
+    _ytmLoudnessCache.remove(videoId);
+    _ytmLoudnessCache[videoId] = loudnessDb;
+    while (_ytmLoudnessCache.length > _maxReplayGainCacheEntries) {
+      _ytmLoudnessCache.remove(_ytmLoudnessCache.keys.first);
+    }
+  }
+
+  Future<void> _resolveAndApplyReplayGainForSong(
+    Song song, {
+    required String songId,
+  }) async {
+    final mode = _effectiveReplayGainMode;
+    if (mode == ReplayGainMode.off) {
+      _currentReplayGainDb = 0.0;
+      _currentReplayGainMultiplier = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
+      return;
+    }
+
+    double? gainDb;
+    double? peak;
+
+    if (song.filePath.startsWith('ytm://')) {
+      final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+      if (videoId != null) {
+        final loudnessDb = _ytmLoudnessCache[videoId];
+        if (loudnessDb != null) {
+          gainDb = ReplayGainParser.gainFromYouTubeLoudnessDb(loudnessDb);
+        }
+      }
+    } else {
+      var data = _replayGainCache[song.filePath];
+      if (data == null) {
+        data = await ReplayGainParser.parseFile(song.filePath);
+        if (_isDisposed || _stateController.value.currentSong?.id != songId) {
+          return;
+        }
+        _putBoundedReplayGainCache(song.filePath, data);
+      }
+      gainDb = data.selectGainDb(mode);
+      peak = data.selectPeak(mode);
+    }
+
+    if (_isDisposed || _stateController.value.currentSong?.id != songId) {
+      return;
+    }
+
+    if (gainDb == null) {
+      _currentReplayGainDb = 0.0;
+      _currentReplayGainMultiplier = 1.0;
+    } else {
+      final clampedDb = ReplayGainParser.clampGainDb(gainDb);
+      _currentReplayGainDb = clampedDb;
+      _currentReplayGainMultiplier = ReplayGainParser.dbToLinearMultiplier(
+        clampedDb,
+        peak: peak,
+      );
+    }
+    await _applyEffectiveVolumeAndLoudness();
+  }
+
+  void _onPlaybackPositionUpdate(Duration pos) {
+    if (_isDisposed) return;
+    final s = _stateController.value;
+    final dur = s.duration;
+    if (dur <= const Duration(seconds: 2)) return;
+
+    // Proactive Smart Queue lookahead near end of non-repeating queue.
+    if (_smartQueueEnabled &&
+        smartQueueResolver != null &&
+        !_proactiveSmartQueueAttemptedForLoad &&
+        s.isPlaying &&
+        s.repeatMode == RepeatMode.off &&
+        s.currentSong != null &&
+        _resolveNeighborIndices(s.currentIndex).nextIndex == null) {
+      final remaining = dur - pos;
+      if (remaining > Duration.zero &&
+          remaining <= const Duration(seconds: 15)) {
+        _proactiveSmartQueueAttemptedForLoad = true;
+        unawaited(_fetchAndAppendSmartQueue(forSong: s.currentSong!));
+      }
+    }
+
+    _maybeTriggerEndOfTrackCrossfade(pos, dur);
+  }
+
+  /// True end-of-track crossfade (single-player architecture):
+  ///
+  /// `just_audio` + `just_audio_background` binds a single `AudioPlayer` and
+  /// `AudioPipeline` (`AndroidEqualizer` + `AndroidLoudnessEnhancer`) to the
+  /// Android MediaSession. Using a second concurrent player causes MediaSession
+  /// ownership conflicts and duplicate AudioSessionId DSP bindings. Instead, we
+  /// monitor remaining duration and run a smooth cosine volume ramp down before
+  /// switching tracks, followed by a smooth ramp up on the incoming track.
+  void _maybeTriggerEndOfTrackCrossfade(Duration pos, Duration dur) {
+    if (_isDisposed ||
+        !_crossfadeConfig.enabled ||
+        _endOfTrackCrossfadeActive ||
+        _hasCrossfadeTriggeredForCurrentLoad ||
+        _isLoadingSource ||
+        _isUpdatingSource ||
+        _isSleepFading) {
+      return;
+    }
+
+    final s = _stateController.value;
+    if (!s.isPlaying ||
+        s.processingState != ProcessingState.ready ||
+        s.repeatMode == RepeatMode.one) {
+      return;
+    }
+
+    final nextIdx = _resolveNeighborIndices(s.currentIndex).nextIndex;
+    if (nextIdx == null || nextIdx < 0 || nextIdx >= _queue.length) {
+      return;
+    }
+
+    final maxAllowedFadeMs = (dur.inMilliseconds * 0.45).round();
+    final effectiveFadeOutMs = math.min(
+      _crossfadeConfig.clampedFadeOut.inMilliseconds,
+      maxAllowedFadeMs,
+    );
+    if (effectiveFadeOutMs <= 0) return;
+
+    final remaining = dur - pos;
+    if (remaining > Duration.zero &&
+        remaining.inMilliseconds <= effectiveFadeOutMs) {
+      unawaited(
+        _performEndOfTrackCrossfade(
+          nextIndex: nextIdx,
+          fadeOutDuration: Duration(milliseconds: effectiveFadeOutMs),
+          expectedLoadGen: _loadGeneration,
+        ),
+      );
+    }
+  }
+
+  Future<void> _performEndOfTrackCrossfade({
+    required int nextIndex,
+    required Duration fadeOutDuration,
+    required int expectedLoadGen,
+  }) async {
+    if (_isDisposed ||
+        _endOfTrackCrossfadeActive ||
+        expectedLoadGen != _loadGeneration) {
+      return;
+    }
+    _hasCrossfadeTriggeredForCurrentLoad = true;
+    _endOfTrackCrossfadeActive = true;
+    final crossfadeGen = ++_crossfadeGeneration;
+
+    final completed = await _runCrossfadeEnvelopeRamp(
+      from: _crossfadeEnvelope,
+      to: 0.0,
+      duration: fadeOutDuration,
+      steps: _crossfadeConfig.clampedSteps,
+      crossfadeGen: crossfadeGen,
+      loadGen: expectedLoadGen,
+    );
+
+    if (!completed ||
+        _isDisposed ||
+        crossfadeGen != _crossfadeGeneration ||
+        expectedLoadGen != _loadGeneration ||
+        !_stateController.value.isPlaying ||
+        nextIndex < 0 ||
+        nextIndex >= _queue.length) {
+      if (crossfadeGen == _crossfadeGeneration) {
+        _endOfTrackCrossfadeActive = false;
+        _crossfadeEnvelope = 1.0;
+        if (!_isDisposed) {
+          unawaited(_applyEffectiveVolumeAndLoudness());
+        }
+      }
+      return;
+    }
+
+    _endOfTrackCrossfadeActive = false;
+    await _loadIndex(nextIndex, skipFadeOut: true);
+    if (_isDisposed || nextIndex >= _queue.length) return;
+    await play();
+  }
+
+  void _cancelCrossfade({bool resetEnvelope = true}) {
+    ++_crossfadeGeneration;
+    _endOfTrackCrossfadeActive = false;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final completer = _crossfadeTimerCompleter;
+    _crossfadeTimerCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+    if (resetEnvelope) {
+      _crossfadeEnvelope = 1.0;
+      if (!_isDisposed) {
+        unawaited(_applyEffectiveVolumeAndLoudness());
+      }
+    }
+  }
+
+  Future<bool> _runCrossfadeEnvelopeRamp({
+    required double from,
+    required double to,
+    required Duration duration,
+    required int steps,
+    required int crossfadeGen,
+    required int loadGen,
+  }) async {
+    if (_isDisposed ||
+        crossfadeGen != _crossfadeGeneration ||
+        loadGen != _loadGeneration) {
+      return false;
+    }
+    final safeFrom = from.isFinite ? from.clamp(0.0, 1.0) : 1.0;
+    final safeTo = to.isFinite ? to.clamp(0.0, 1.0) : 1.0;
+
+    if (duration <= Duration.zero) {
+      _crossfadeEnvelope = safeTo;
+      await _applyEffectiveVolumeAndLoudness();
+      return true;
+    }
+
+    _crossfadeTimer?.cancel();
+    final prevCompleter = _crossfadeTimerCompleter;
+    if (prevCompleter != null && !prevCompleter.isCompleted) {
+      prevCompleter.complete();
+    }
+
+    final safeSteps = steps.clamp(1, 30);
+    final stepMs = (duration.inMilliseconds / safeSteps).round().clamp(1, 250);
+    final completer = Completer<void>();
+    _crossfadeTimerCompleter = completer;
+
+    var step = 0;
+    _crossfadeTimer = Timer.periodic(Duration(milliseconds: stepMs), (timer) {
+      if (_isDisposed ||
+          _isSleepFading ||
+          crossfadeGen != _crossfadeGeneration ||
+          loadGen != _loadGeneration) {
+        timer.cancel();
+        if (identical(_crossfadeTimer, timer)) {
+          _crossfadeTimer = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+        return;
+      }
+
+      step++;
+      final t = (step / safeSteps).clamp(0.0, 1.0);
+      final eased = 0.5 - 0.5 * math.cos(math.pi * t);
+      _crossfadeEnvelope = (safeFrom + (safeTo - safeFrom) * eased).clamp(0.0, 1.0);
+      unawaited(_applyEffectiveVolumeAndLoudness());
+
+      if (step >= safeSteps) {
+        timer.cancel();
+        if (identical(_crossfadeTimer, timer)) {
+          _crossfadeTimer = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      }
+    });
+
+    await completer.future;
+    return !_isDisposed &&
+        !_isSleepFading &&
+        crossfadeGen == _crossfadeGeneration &&
+        loadGen == _loadGeneration;
   }
 
   Future<void> fadeOutForTrackSwitch({int? generation}) async {
@@ -1877,12 +2405,15 @@ class AudioPlayerService {
     }
     final dur = _crossfadeConfig.clampedFadeOut;
     if (dur <= Duration.zero) return;
-    await fadeVolumeRange(
-      from: _baseVolume,
+    final loadGen = generation ?? _loadGeneration;
+    final crossfadeGen = ++_crossfadeGeneration;
+    await _runCrossfadeEnvelopeRamp(
+      from: _crossfadeEnvelope,
       to: 0.0,
       duration: dur,
       steps: _crossfadeConfig.clampedSteps,
-      generation: generation,
+      crossfadeGen: crossfadeGen,
+      loadGen: loadGen,
     );
   }
 
@@ -1890,18 +2421,28 @@ class AudioPlayerService {
     if (!_crossfadeConfig.enabled || _isDisposed) {
       return;
     }
+    final loadGen = generation ?? _loadGeneration;
     final dur = _crossfadeConfig.clampedFadeIn;
     if (dur <= Duration.zero) {
-      await _setPlayerVolumeSafely(_baseVolume);
+      _crossfadeEnvelope = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
       return;
     }
-    await fadeVolumeRange(
+    final crossfadeGen = ++_crossfadeGeneration;
+    _crossfadeEnvelope = 0.0;
+    await _applyEffectiveVolumeAndLoudness();
+    final completed = await _runCrossfadeEnvelopeRamp(
       from: 0.0,
-      to: _baseVolume,
+      to: 1.0,
       duration: dur,
       steps: _crossfadeConfig.clampedSteps,
-      generation: generation,
+      crossfadeGen: crossfadeGen,
+      loadGen: loadGen,
     );
+    if (!completed && crossfadeGen == _crossfadeGeneration && !_isDisposed) {
+      _crossfadeEnvelope = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
+    }
   }
 
   /// Smoothly interpolates player volume from [from] to [to] over [duration].
@@ -1962,7 +2503,8 @@ class AudioPlayerService {
       if (fadeGen == _sleepFadeGeneration) {
         _isSleepFading = false;
       }
-      await _setPlayerVolumeSafely(_baseVolume);
+      _sleepFadeEnvelope = 1.0;
+      await _applyEffectiveVolumeAndLoudness();
       return;
     }
 
@@ -1976,11 +2518,12 @@ class AudioPlayerService {
         if (fadeGen == _sleepFadeGeneration) {
           _isSleepFading = false;
         }
-        await _setPlayerVolumeSafely(_baseVolume);
+        _sleepFadeEnvelope = 1.0;
+        await _applyEffectiveVolumeAndLoudness();
         return;
       }
-      final vol = (_baseVolume * (1.0 - (i / steps))).clamp(0.0, 1.0);
-      await _setPlayerVolumeSafely(vol);
+      _sleepFadeEnvelope = (1.0 - (i / steps)).clamp(0.0, 1.0);
+      await _applyEffectiveVolumeAndLoudness();
       await Future<void>.delayed(Duration(milliseconds: stepMs));
     }
     if (!_isDisposed && !_fadeCancelled && fadeGen == _sleepFadeGeneration) {
@@ -1989,15 +2532,125 @@ class AudioPlayerService {
     if (fadeGen == _sleepFadeGeneration) {
       _isSleepFading = false;
     }
-    await _setPlayerVolumeSafely(_baseVolume);
+    _sleepFadeEnvelope = 1.0;
+    await _applyEffectiveVolumeAndLoudness();
   }
 
   void cancelSleepFade() {
     _fadeCancelled = true;
     _sleepFadeGeneration++;
     _isSleepFading = false;
+    _sleepFadeEnvelope = 1.0;
     if (!_isDisposed) {
-      unawaited(_setPlayerVolumeSafely(_baseVolume));
+      unawaited(_applyEffectiveVolumeAndLoudness());
+    }
+  }
+
+  String _songDedupKey(Song song) {
+    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    if (videoId != null) return 'ytm:$videoId';
+    final path = song.filePath.trim().toLowerCase();
+    if (path.isNotEmpty) return 'path:$path';
+    return 'meta:${song.title.trim().toLowerCase()}|${song.artist.trim().toLowerCase()}';
+  }
+
+  void _recordRecentSmartQueueSong(Song song) {
+    final keys = [
+      'id:${song.id}',
+      _songDedupKey(song),
+    ];
+    for (final k in keys) {
+      _recentSmartQueueKeys.remove(k);
+      _recentSmartQueueKeys.add(k);
+    }
+    while (_recentSmartQueueKeys.length > 200) {
+      _recentSmartQueueKeys.removeAt(0);
+    }
+  }
+
+  Future<int> _fetchAndAppendSmartQueue({required Song forSong}) async {
+    if (_isDisposed || !_smartQueueEnabled) return 0;
+    final resolver = smartQueueResolver;
+    if (resolver == null) return 0;
+
+    final inflight = _inflightSmartQueueFuture;
+    if (inflight != null) {
+      return inflight;
+    }
+
+    final gen = _smartQueueGeneration;
+    final future = _runSmartQueueFetch(
+      resolver: resolver,
+      forSong: forSong,
+      generation: gen,
+    );
+    _inflightSmartQueueFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inflightSmartQueueFuture, future)) {
+        _inflightSmartQueueFuture = null;
+      }
+    }
+  }
+
+  Future<int> _runSmartQueueFetch({
+    required Future<List<Song>> Function(Song currentSong, List<Song> currentQueue)
+        resolver,
+    required Song forSong,
+    required int generation,
+  }) async {
+    try {
+      final candidates = await resolver(
+        forSong,
+        List<Song>.unmodifiable(_queue),
+      );
+      if (_isDisposed ||
+          !_smartQueueEnabled ||
+          generation != _smartQueueGeneration) {
+        return 0;
+      }
+
+      final existingIds = _queue.map((s) => s.id).toSet();
+      final existingKeys = _queue.map(_songDedupKey).toSet();
+      final recentSet = _recentSmartQueueKeys.toSet();
+      final toAppend = <Song>[];
+
+      for (final candidate in candidates) {
+        final dedupKey = _songDedupKey(candidate);
+        if (existingIds.contains(candidate.id) ||
+            existingKeys.contains(dedupKey) ||
+            recentSet.contains('id:${candidate.id}') ||
+            recentSet.contains(dedupKey)) {
+          continue;
+        }
+        existingIds.add(candidate.id);
+        existingKeys.add(dedupKey);
+        toAppend.add(candidate);
+        if (toAppend.length >= 20) break;
+      }
+
+      if (toAppend.isEmpty) return 0;
+
+      for (final song in toAppend) {
+        _queue.add(song);
+        _recordRecentSmartQueueSong(song);
+        final newIdx = _queue.length - 1;
+        if (_stateController.value.shuffleMode == ShuffleMode.on &&
+            _shuffledIndices.isNotEmpty) {
+          _shuffledIndices.add(newIdx);
+        } else {
+          _shuffledIndices.add(newIdx);
+        }
+      }
+      _syncShuffledSongsList();
+      _updateState();
+      return toAppend.length;
+    } catch (e) {
+      debugPrint(
+        '[AudioPlayerService] Smart Queue fetch failed: ${_sanitizeError(e)}',
+      );
+      return 0;
     }
   }
 
@@ -2126,6 +2779,8 @@ class AudioPlayerService {
     _fadeCancelled = true;
     _sleepFadeGeneration++;
     _isSleepFading = false;
+    ++_smartQueueGeneration;
+    _cancelCrossfade(resetEnvelope: false);
     for (final sub in _subscriptions) {
       sub.cancel();
     }

@@ -462,6 +462,53 @@ class YouTubeBackend {
     return songs;
   }
 
+  /// Resolves related tracks for Smart Queue / Auto-Radio from a seed [song].
+  ///
+  /// Uses YouTube related videos for `ytm://` tracks and falls back to an
+  /// artist/title search query when needed, filtering out the seed track.
+  Future<List<Song>> getRelatedTracksForSong(
+    Song song, {
+    int limit = 15,
+    bool forceRefresh = false,
+  }) async {
+    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    if (videoId != null) {
+      try {
+        final related = await getRelatedTracks(
+          videoId,
+          limit: limit,
+          forceRefresh: forceRefresh,
+        );
+        final filtered = related
+            .where((s) => s.id != song.id && s.filePath != song.filePath)
+            .toList(growable: false);
+        if (filtered.isNotEmpty) return filtered;
+      } catch (_) {}
+    }
+
+    final cleanArtist = song.artist.trim();
+    final hasArtist = cleanArtist.isNotEmpty &&
+        cleanArtist.toLowerCase() != 'unknown artist' &&
+        cleanArtist.toLowerCase() != 'youtube music';
+    final query = hasArtist
+        ? '$cleanArtist ${song.title}'.trim()
+        : song.title.trim();
+    if (query.isEmpty) return const [];
+
+    try {
+      final results = await searchTracks(
+        query,
+        limit: limit,
+        forceRefresh: forceRefresh,
+      );
+      return results
+          .where((s) => s.id != song.id && s.filePath != song.filePath)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<Song> downloadToLocal(
     Song ytmSong, {
     void Function(double progress)? onProgress,

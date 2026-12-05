@@ -20,6 +20,7 @@ class ResolvedAudioStream {
     this.contentLength = 0,
     this.mimeType = 'audio/mp4',
     this.requiresProxy = false,
+    this.loudnessDb,
   });
 
   final String url;
@@ -29,6 +30,7 @@ class ResolvedAudioStream {
   final int contentLength;
   final String mimeType;
   final bool requiresProxy;
+  final double? loudnessDb;
 }
 
 class _CachedStreamEntry {
@@ -96,6 +98,20 @@ class YouTubeMusicService {
     if (!filePath.startsWith('ytm://')) return null;
     final id = filePath.substring(6).trim();
     return id.isEmpty ? null : id;
+  }
+
+  /// Extracts `playerConfig.audioConfig.loudnessDb` (or `perceptualLoudnessDb`)
+  /// from an InnerTube `/player` JSON response when present.
+  static double? extractLoudnessDb(Map<String, dynamic> playerJson) {
+    final playerConfig = playerJson['playerConfig'];
+    if (playerConfig is! Map<String, dynamic>) return null;
+    final audioConfig = playerConfig['audioConfig'];
+    if (audioConfig is! Map<String, dynamic>) return null;
+    final raw = audioConfig['loudnessDb'] ?? audioConfig['perceptualLoudnessDb'];
+    if (raw is num && raw.isFinite) {
+      return raw.toDouble();
+    }
+    return null;
   }
 
   static Song videoToSong(Video video) {
@@ -376,6 +392,8 @@ class YouTubeMusicService {
           (json['playabilityStatus'] as Map<String, dynamic>?)?['status'];
       if (status != 'OK') return null;
 
+      final loudnessDb = extractLoudnessDb(json);
+
       final streamingData = json['streamingData'] as Map<String, dynamic>?;
       if (streamingData == null) return null;
 
@@ -433,6 +451,7 @@ class YouTubeMusicService {
           contentLength: contentLength,
           mimeType: mimeBase,
           requiresProxy: false,
+          loudnessDb: loudnessDb,
         );
       }
 
@@ -454,6 +473,7 @@ class YouTubeMusicService {
             contentLength: 0,
             mimeType: 'application/x-mpegURL',
             requiresProxy: false,
+            loudnessDb: loudnessDb,
           );
         }
       }

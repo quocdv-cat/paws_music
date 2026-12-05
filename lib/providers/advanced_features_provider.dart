@@ -6,7 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/audio/equalizer_service.dart';
 import '../core/services/audio/native_audio_effects_service.dart';
+import '../core/services/audio/replay_gain_parser.dart';
 import '../models/song.dart';
+
+export '../core/services/audio/replay_gain_parser.dart' show ReplayGainMode;
 import '../repositories/history_repository.dart';
 import 'database_provider.dart';
 import 'discovery_provider.dart';
@@ -417,6 +420,8 @@ class AdvancedPlaybackSettings {
     this.gaplessPlayback = true,
     this.crossfadeSeconds = 0,
     this.volumeNormalization = false,
+    this.replayGainMode = ReplayGainMode.off,
+    this.smartQueueEnabled = false,
   });
 
   final double playbackSpeed;
@@ -424,6 +429,8 @@ class AdvancedPlaybackSettings {
   final bool gaplessPlayback;
   final int crossfadeSeconds;
   final bool volumeNormalization;
+  final ReplayGainMode replayGainMode;
+  final bool smartQueueEnabled;
 
   AdvancedPlaybackSettings copyWith({
     double? playbackSpeed,
@@ -431,13 +438,29 @@ class AdvancedPlaybackSettings {
     bool? gaplessPlayback,
     int? crossfadeSeconds,
     bool? volumeNormalization,
+    ReplayGainMode? replayGainMode,
+    bool? smartQueueEnabled,
   }) {
+    final resolvedMode = replayGainMode ??
+        (volumeNormalization == null
+            ? this.replayGainMode
+            : (volumeNormalization
+                ? (this.replayGainMode == ReplayGainMode.off
+                    ? ReplayGainMode.track
+                    : this.replayGainMode)
+                : ReplayGainMode.off));
+    final resolvedNorm = volumeNormalization ??
+        (replayGainMode != null
+            ? replayGainMode != ReplayGainMode.off
+            : this.volumeNormalization);
     return AdvancedPlaybackSettings(
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
       pitch: pitch ?? this.pitch,
       gaplessPlayback: gaplessPlayback ?? this.gaplessPlayback,
       crossfadeSeconds: crossfadeSeconds ?? this.crossfadeSeconds,
-      volumeNormalization: volumeNormalization ?? this.volumeNormalization,
+      volumeNormalization: resolvedNorm,
+      replayGainMode: resolvedMode,
+      smartQueueEnabled: smartQueueEnabled ?? this.smartQueueEnabled,
     );
   }
 }
@@ -448,6 +471,8 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
   static const _keyGapless = 'adv_gapless_playback';
   static const _keyCrossfade = 'adv_crossfade_seconds';
   static const _keyVolumeNorm = 'adv_volume_normalization';
+  static const _keyReplayGainMode = 'adv_replay_gain_mode';
+  static const _keySmartQueue = 'adv_smart_queue_enabled';
 
   bool _hasUserMutation = false;
   bool _disposed = false;
@@ -472,7 +497,17 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
       final pitch = (prefs.getDouble(_keyPitch) ?? 1.0).clamp(0.5, 2.0);
       final gapless = prefs.getBool(_keyGapless) ?? true;
       final crossfade = (prefs.getInt(_keyCrossfade) ?? 0).clamp(0, 12);
-      final volumeNorm = prefs.getBool(_keyVolumeNorm) ?? false;
+      var volumeNorm = prefs.getBool(_keyVolumeNorm) ?? false;
+      final rgStr = prefs.getString(_keyReplayGainMode);
+      final replayGainMode = rgStr != null
+          ? ReplayGainMode.values.firstWhere(
+              (m) => m.name == rgStr,
+              orElse: () =>
+                  volumeNorm ? ReplayGainMode.track : ReplayGainMode.off,
+            )
+          : (volumeNorm ? ReplayGainMode.track : ReplayGainMode.off);
+      volumeNorm = replayGainMode != ReplayGainMode.off;
+      final smartQueue = prefs.getBool(_keySmartQueue) ?? false;
 
       final loaded = AdvancedPlaybackSettings(
         playbackSpeed: speed,
@@ -480,17 +515,22 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
         gaplessPlayback: gapless,
         crossfadeSeconds: crossfade,
         volumeNormalization: volumeNorm,
+        replayGainMode: replayGainMode,
+        smartQueueEnabled: smartQueue,
       );
       if (_disposed || _hasUserMutation) return;
       state = loaded;
 
-      await ref.read(audioPlayerServiceProvider).applyAdvancedSettings(
-            crossfadeSeconds: crossfade,
-            volumeNormalization: volumeNorm,
-            playbackSpeed: speed,
-            pitch: pitch,
-            gaplessPlayback: gapless,
-          );
+      final playerSvc = ref.read(audioPlayerServiceProvider);
+      await playerSvc.applyAdvancedSettings(
+        crossfadeSeconds: crossfade,
+        volumeNormalization: volumeNorm,
+        playbackSpeed: speed,
+        pitch: pitch,
+        gaplessPlayback: gapless,
+      );
+      await playerSvc.setReplayGainMode(replayGainMode);
+      await playerSvc.setSmartQueueEnabled(smartQueue);
     } catch (_) {}
   }
 
@@ -502,6 +542,8 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
       await prefs.setBool(_keyGapless, settings.gaplessPlayback);
       await prefs.setInt(_keyCrossfade, settings.crossfadeSeconds);
       await prefs.setBool(_keyVolumeNorm, settings.volumeNormalization);
+      await prefs.setString(_keyReplayGainMode, settings.replayGainMode.name);
+      await prefs.setBool(_keySmartQueue, settings.smartQueueEnabled);
     } catch (_) {}
   }
 
@@ -546,13 +588,30 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
   }
 
   void toggleVolumeNormalization() {
+    final nextMode =
+        state.volumeNormalization ? ReplayGainMode.off : ReplayGainMode.track;
+    setReplayGainMode(nextMode);
+  }
+
+  void setReplayGainMode(ReplayGainMode mode) {
     _hasUserMutation = true;
-    final next = !state.volumeNormalization;
-    state = state.copyWith(volumeNormalization: next);
+    state = state.copyWith(
+      replayGainMode: mode,
+      volumeNormalization: mode != ReplayGainMode.off,
+    );
+    unawaited(ref.read(audioPlayerServiceProvider).setReplayGainMode(mode));
+    unawaited(_persist(state));
+  }
+
+  void toggleSmartQueue() {
+    setSmartQueueEnabled(!state.smartQueueEnabled);
+  }
+
+  void setSmartQueueEnabled(bool enabled) {
+    _hasUserMutation = true;
+    state = state.copyWith(smartQueueEnabled: enabled);
     unawaited(
-      ref
-          .read(audioPlayerServiceProvider)
-          .applyAdvancedSettings(volumeNormalization: next),
+      ref.read(audioPlayerServiceProvider).setSmartQueueEnabled(enabled),
     );
     unawaited(_persist(state));
   }

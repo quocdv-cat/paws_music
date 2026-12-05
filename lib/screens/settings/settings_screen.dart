@@ -378,6 +378,16 @@ class SettingsScreen extends ConsumerWidget {
                 .toggleVolumeNormalization(),
           ),
           ListTile(
+            title: const Text('ReplayGain Mode'),
+            subtitle: Text(_getReplayGainModeName(advancedPlayback.replayGainMode)),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showReplayGainModeDialog(
+              ctx,
+              ref,
+              advancedPlayback.replayGainMode,
+            ),
+          ),
+          ListTile(
             title: const Text('Crossfade Duration'),
             subtitle: Text(
               advancedPlayback.crossfadeSeconds == 0
@@ -390,6 +400,16 @@ class SettingsScreen extends ConsumerWidget {
               ref,
               advancedPlayback.crossfadeSeconds,
             ),
+          ),
+          SwitchListTile(
+            title: const Text('Smart Queue (Auto-Radio)'),
+            subtitle: const Text(
+              'Automatically append related tracks when the queue ends',
+            ),
+            value: advancedPlayback.smartQueueEnabled,
+            onChanged: (_) => ref
+                .read(advancedPlaybackSettingsProvider.notifier)
+                .toggleSmartQueue(),
           ),
           ListTile(
             title: const Text('Default Playback Speed'),
@@ -1067,6 +1087,76 @@ class SettingsScreen extends ConsumerWidget {
                 onChanged: (val) {
                   if (val != null) {
                     ref.read(playbackSettingsProvider.notifier).setDefaultRepeat(val);
+                    Navigator.pop(context);
+                  }
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  String _getReplayGainModeName(ReplayGainMode mode) {
+    switch (mode) {
+      case ReplayGainMode.off:
+        return 'Off';
+      case ReplayGainMode.track:
+        return 'Track Gain';
+      case ReplayGainMode.album:
+        return 'Album Gain';
+    }
+  }
+
+  void _showReplayGainModeDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ReplayGainMode currentMode,
+  ) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('ReplayGain Mode'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RadioListTile<ReplayGainMode>(
+                title: const Text('Off'),
+                value: ReplayGainMode.off,
+                groupValue: currentMode,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref
+                        .read(advancedPlaybackSettingsProvider.notifier)
+                        .setReplayGainMode(val);
+                    Navigator.pop(context);
+                  }
+                },
+              ),
+              RadioListTile<ReplayGainMode>(
+                title: const Text('Track Gain'),
+                value: ReplayGainMode.track,
+                groupValue: currentMode,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref
+                        .read(advancedPlaybackSettingsProvider.notifier)
+                        .setReplayGainMode(val);
+                    Navigator.pop(context);
+                  }
+                },
+              ),
+              RadioListTile<ReplayGainMode>(
+                title: const Text('Album Gain'),
+                value: ReplayGainMode.album,
+                groupValue: currentMode,
+                onChanged: (val) {
+                  if (val != null) {
+                    ref
+                        .read(advancedPlaybackSettingsProvider.notifier)
+                        .setReplayGainMode(val);
                     Navigator.pop(context);
                   }
                 },
