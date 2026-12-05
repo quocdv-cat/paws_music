@@ -11,6 +11,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../models/song.dart';
+import '../diagnostics/app_logger.dart';
 import '../youtube/youtube_backend.dart';
 import '../youtube/youtube_music_service.dart';
 import '../youtube/youtube_stream_proxy.dart';
@@ -458,11 +459,15 @@ class AudioPlayerService {
             _onPlaybackPositionUpdate(pos);
           },
           onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              '[AudioPlayerService] positionStream error: ${_sanitizeError(error)}',
+            final sanitized = _sanitizeError(error);
+            unawaited(
+              AppLogger.w(
+                'positionStream error: $sanitized',
+                tag: 'AudioPlayerService',
+              ),
             );
             _emitState(
-              _stateController.value.copyWith(lastError: _sanitizeError(error)),
+              _stateController.value.copyWith(lastError: sanitized),
             );
           },
         ),
@@ -477,11 +482,15 @@ class AudioPlayerService {
             _emitState(s.copyWith(duration: normalized));
           },
           onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              '[AudioPlayerService] durationStream error: ${_sanitizeError(error)}',
+            final sanitized = _sanitizeError(error);
+            unawaited(
+              AppLogger.w(
+                'durationStream error: $sanitized',
+                tag: 'AudioPlayerService',
+              ),
             );
             _emitState(
-              _stateController.value.copyWith(lastError: _sanitizeError(error)),
+              _stateController.value.copyWith(lastError: sanitized),
             );
           },
         ),
@@ -508,14 +517,18 @@ class AudioPlayerService {
             }
           },
           onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              '[AudioPlayerService] playerStateStream error: ${_sanitizeError(error)}',
+            final sanitized = _sanitizeError(error);
+            unawaited(
+              AppLogger.w(
+                'playerStateStream error: $sanitized',
+                tag: 'AudioPlayerService',
+              ),
             );
             _emitState(
               _stateController.value.copyWith(
                 isPlaying: false,
                 processingState: ProcessingState.idle,
-                lastError: _sanitizeError(error),
+                lastError: sanitized,
               ),
             );
           },
@@ -527,7 +540,12 @@ class AudioPlayerService {
           (_) {},
           onError: (Object error, StackTrace stackTrace) {
             final sanitized = _sanitizeError(error);
-            debugPrint('[AudioPlayerService] playbackEventStream error: $sanitized');
+            unawaited(
+              AppLogger.w(
+                'playbackEventStream error: $sanitized',
+                tag: 'AudioPlayerService',
+              ),
+            );
             _handlePlaybackStreamError(sanitized);
           },
         ),
@@ -578,8 +596,11 @@ class AudioPlayerService {
             }
           },
           onError: (Object error, StackTrace stackTrace) {
-            debugPrint(
-              '[AudioPlayerService] currentIndexStream error: ${_sanitizeError(error)}',
+            unawaited(
+              AppLogger.w(
+                'currentIndexStream error: ${_sanitizeError(error)}',
+                tag: 'AudioPlayerService',
+              ),
             );
           },
         ),
@@ -601,8 +622,11 @@ class AudioPlayerService {
               }
             },
             onError: (Object error, StackTrace stackTrace) {
-              debugPrint(
-                '[AudioPlayerService] androidAudioSessionIdStream error: ${_sanitizeError(error)}',
+              unawaited(
+                AppLogger.w(
+                  'androidAudioSessionIdStream error: ${_sanitizeError(error)}',
+                  tag: 'AudioPlayerService',
+                ),
               );
             },
           ),
@@ -622,8 +646,11 @@ class AudioPlayerService {
               unawaited(pause());
             },
             onError: (Object error, StackTrace stackTrace) {
-              debugPrint(
-                '[AudioPlayerService] becomingNoisyStream error: ${_sanitizeError(error)}',
+              unawaited(
+                AppLogger.w(
+                  'becomingNoisyStream error: ${_sanitizeError(error)}',
+                  tag: 'AudioPlayerService',
+                ),
               );
             },
           ),
@@ -634,8 +661,11 @@ class AudioPlayerService {
           session.interruptionEventStream.listen(
             _handleAudioInterruption,
             onError: (Object error, StackTrace stackTrace) {
-              debugPrint(
-                '[AudioPlayerService] interruptionStream error: ${_sanitizeError(error)}',
+              unawaited(
+                AppLogger.w(
+                  'interruptionStream error: ${_sanitizeError(error)}',
+                  tag: 'AudioPlayerService',
+                ),
               );
             },
           ),
@@ -947,7 +977,9 @@ class AudioPlayerService {
       await _player.play();
     } catch (e) {
       final sanitized = _sanitizeError(e);
-      debugPrint('[AudioPlayerService] play() failed: $sanitized');
+      unawaited(
+        AppLogger.e('play() failed: $sanitized', tag: 'AudioPlayerService'),
+      );
       _emitState(_stateController.value.copyWith(lastError: sanitized));
     }
   }
@@ -1059,8 +1091,11 @@ class AudioPlayerService {
         }
       } catch (e) {
         eqSupported = false;
-        debugPrint(
-          '[AudioPlayerService] AndroidEqualizer apply failed: ${_sanitizeError(e)}',
+        unawaited(
+          AppLogger.w(
+            'AndroidEqualizer apply failed: ${_sanitizeError(e)}',
+            tag: 'AudioPlayerService',
+          ),
         );
       }
     }
@@ -2022,15 +2057,21 @@ class AudioPlayerService {
         try {
           await _player.play();
         } catch (e) {
-          debugPrint(
-            '[AudioPlayerService] Deferred play() failed: ${_sanitizeError(e)}',
+          unawaited(
+            AppLogger.w(
+              'Deferred play() failed: ${_sanitizeError(e)}',
+              tag: 'AudioPlayerService',
+            ),
           );
         }
       }
     } catch (e) {
       final sanitized = _sanitizeError(e);
-      debugPrint(
-        '[AudioPlayerService] Failed to load "${song.title}": $sanitized',
+      unawaited(
+        AppLogger.e(
+          'Failed to load "${song.title}": $sanitized',
+          tag: 'AudioPlayerService',
+        ),
       );
       if (gen == _loadGeneration && !_isDisposed) {
         _playRequestedWhileLoading = false;
@@ -2647,8 +2688,11 @@ class AudioPlayerService {
       _updateState();
       return toAppend.length;
     } catch (e) {
-      debugPrint(
-        '[AudioPlayerService] Smart Queue fetch failed: ${_sanitizeError(e)}',
+      unawaited(
+        AppLogger.w(
+          'Smart Queue fetch failed: ${_sanitizeError(e)}',
+          tag: 'AudioPlayerService',
+        ),
       );
       return 0;
     }

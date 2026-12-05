@@ -13,6 +13,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
+import '../../core/services/diagnostics/app_logger.dart';
 import '../../core/services/diagnostics/crash_reporter.dart';
 import '../../core/services/music/music_library_service.dart';
 import '../../core/services/update/app_update_service.dart';
@@ -763,6 +764,7 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => context.push(AppRoutes.history),
           ),
           _CrashReportsTile(isVi: strings.language == AppLanguage.vi),
+          _DiagnosticLogsTile(isVi: strings.language == AppLanguage.vi),
           if (!kReleaseMode)
             ListTile(
               leading: const Icon(Icons.link_rounded),
@@ -1947,16 +1949,101 @@ class _SettingsSubPage extends ConsumerWidget {
   }
 }
 
-class _CrashReportsTile extends StatefulWidget {
+class _CrashReportsTile extends StatelessWidget {
   const _CrashReportsTile({required this.isVi});
 
   final bool isVi;
 
   @override
-  State<_CrashReportsTile> createState() => _CrashReportsTileState();
+  Widget build(BuildContext context) {
+    return _LogFileInspectorTile(
+      tileKey: const ValueKey('settings_crash_reports_tile'),
+      icon: Icons.bug_report_outlined,
+      title: isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports',
+      emptyText: isVi
+          ? 'Chưa có nhật ký lỗi nào được ghi nhận.'
+          : 'No crash logs recorded.',
+      clearedText: isVi ? 'Đã xóa nhật ký lỗi' : 'Crash logs cleared',
+      shareSubject: 'Pawse Crash Reports',
+      isVi: isVi,
+      readLogs: () => CrashReporter.instance.readCrashLogs(),
+      getSizeBytes: () => CrashReporter.instance.getCrashLogSizeBytes(),
+      getLogFile: () => CrashReporter.instance.getCrashLogFile(),
+      clearLogs: () => CrashReporter.instance.clearCrashLogs(),
+      countEntries: CrashReporter.countEntries,
+    );
+  }
 }
 
-class _CrashReportsTileState extends State<_CrashReportsTile> {
+class _DiagnosticLogsTile extends StatelessWidget {
+  const _DiagnosticLogsTile({required this.isVi});
+
+  final bool isVi;
+
+  static int _countDiagnosticLines(String logs) {
+    final trimmed = logs.trim();
+    if (trimmed.isEmpty) return 0;
+    return trimmed
+        .split('\n')
+        .where((line) => line.startsWith('['))
+        .length;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _LogFileInspectorTile(
+      tileKey: const ValueKey('settings_diagnostic_logs_tile'),
+      icon: Icons.article_outlined,
+      title: isVi ? 'Nhật ký hệ thống (Diagnostic Log)' : 'Diagnostic Logs',
+      emptyText: isVi
+          ? 'Chưa có nhật ký hệ thống nào được ghi nhận.'
+          : 'No diagnostic logs recorded.',
+      clearedText: isVi ? 'Đã xóa nhật ký hệ thống' : 'Diagnostic logs cleared',
+      shareSubject: 'Pawse Diagnostic Logs',
+      isVi: isVi,
+      readLogs: () => AppLogger.instance.readLogs(),
+      getSizeBytes: () => AppLogger.instance.getLogSizeBytes(),
+      getLogFile: () => AppLogger.instance.exportLogFile(),
+      clearLogs: () => AppLogger.instance.clearLogs(),
+      countEntries: _countDiagnosticLines,
+    );
+  }
+}
+
+class _LogFileInspectorTile extends StatefulWidget {
+  const _LogFileInspectorTile({
+    required this.tileKey,
+    required this.icon,
+    required this.title,
+    required this.emptyText,
+    required this.clearedText,
+    required this.shareSubject,
+    required this.isVi,
+    required this.readLogs,
+    required this.getSizeBytes,
+    required this.getLogFile,
+    required this.clearLogs,
+    required this.countEntries,
+  });
+
+  final Key tileKey;
+  final IconData icon;
+  final String title;
+  final String emptyText;
+  final String clearedText;
+  final String shareSubject;
+  final bool isVi;
+  final Future<String> Function() readLogs;
+  final Future<int> Function() getSizeBytes;
+  final Future<File> Function() getLogFile;
+  final Future<void> Function() clearLogs;
+  final int Function(String logs) countEntries;
+
+  @override
+  State<_LogFileInspectorTile> createState() => _LogFileInspectorTileState();
+}
+
+class _LogFileInspectorTileState extends State<_LogFileInspectorTile> {
   int _logCount = 0;
   int _sizeBytes = 0;
   bool _loaded = false;
@@ -1968,11 +2055,11 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
   }
 
   Future<void> _refreshSummary() async {
-    final logs = await CrashReporter.instance.readCrashLogs();
-    final size = await CrashReporter.instance.getCrashLogSizeBytes();
+    final logs = await widget.readLogs();
+    final size = await widget.getSizeBytes();
     if (!mounted) return;
     setState(() {
-      _logCount = CrashReporter.countEntries(logs);
+      _logCount = widget.countEntries(logs);
       _sizeBytes = size;
       _loaded = true;
     });
@@ -1987,7 +2074,7 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
   }
 
   Future<void> _openInspectorDialog(BuildContext context) async {
-    var logs = await CrashReporter.instance.readCrashLogs();
+    var logs = await widget.readLogs();
     if (!context.mounted) return;
 
     await showDialog<void>(
@@ -1995,14 +2082,9 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
       builder: (dialogCtx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final hasLogs = logs.trim().isNotEmpty;
-          final title =
-              widget.isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports';
-          final emptyText = widget.isVi
-              ? 'Chưa có nhật ký lỗi nào được ghi nhận.'
-              : 'No crash logs recorded.';
 
           return AlertDialog(
-            title: Text(title),
+            title: Text(widget.title),
             content: SizedBox(
               width: double.maxFinite,
               child: ConstrainedBox(
@@ -2015,7 +2097,7 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
                   ),
                   child: SingleChildScrollView(
                     child: SelectableText(
-                      hasLogs ? logs : emptyText,
+                      hasLogs ? logs : widget.emptyText,
                       style: TextStyle(
                         fontFamily: 'monospace',
                         fontSize: 12,
@@ -2033,12 +2115,11 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
                 onPressed: hasLogs
                     ? () async {
                         try {
-                          final file =
-                              await CrashReporter.instance.getCrashLogFile();
+                          final file = await widget.getLogFile();
                           await SharePlus.instance.share(
                             ShareParams(
                               files: [XFile(file.path)],
-                              text: 'Pawse Crash Reports',
+                              text: widget.shareSubject,
                             ),
                           );
                         } catch (e) {
@@ -2056,19 +2137,13 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
               TextButton.icon(
                 onPressed: hasLogs
                     ? () async {
-                        await CrashReporter.instance.clearCrashLogs();
+                        await widget.clearLogs();
                         logs = '';
                         setDialogState(() {});
                         await _refreshSummary();
                         if (ctx.mounted) {
                           ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                widget.isVi
-                                    ? 'Đã xóa nhật ký lỗi'
-                                    : 'Crash logs cleared',
-                              ),
-                            ),
+                            SnackBar(content: Text(widget.clearedText)),
                           );
                         }
                       }
@@ -2090,7 +2165,6 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
 
   @override
   Widget build(BuildContext context) {
-    final title = widget.isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports';
     final sizeText = _formatBytes(_sizeBytes);
     final subtitle = !_loaded
         ? (widget.isVi ? 'Đang tải...' : 'Loading...')
@@ -2099,9 +2173,9 @@ class _CrashReportsTileState extends State<_CrashReportsTile> {
             : '$_logCount ${_logCount == 1 ? 'log' : 'logs'} • $sizeText');
 
     return ListTile(
-      key: const ValueKey('settings_crash_reports_tile'),
-      leading: const Icon(Icons.bug_report_outlined),
-      title: Text(title),
+      key: widget.tileKey,
+      leading: Icon(widget.icon),
+      title: Text(widget.title),
       subtitle: Text(subtitle),
       trailing: const Icon(Icons.chevron_right_rounded),
       onTap: () => _openInspectorDialog(context),

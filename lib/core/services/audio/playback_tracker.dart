@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 
 import '../../../repositories/history_repository.dart';
 import '../../../repositories/playback_position_repository.dart';
 import '../../services/database/app_database.dart';
+import '../diagnostics/app_logger.dart';
 import 'audio_player_service.dart';
 
 /// Listens to the audio player and automatically records:
@@ -258,8 +259,15 @@ class PlaybackTracker {
           ),
         );
       });
-    } catch (e) {
-      debugPrint('[PlaybackTracker] Failed to record song played: $e');
+    } catch (e, st) {
+      unawaited(
+        AppLogger.w(
+          'Failed to record song played',
+          tag: 'PlaybackTracker',
+          error: e,
+          stackTrace: st,
+        ),
+      );
     }
   }
 
@@ -294,8 +302,15 @@ class PlaybackTracker {
       await playbackPositionRepository.savePosition(songId, posMs);
       _lastSavedSongId = songId;
       _lastSavedPositionMs = posMs;
-    } catch (e) {
-      debugPrint('[PlaybackTracker] Failed to save playback position: $e');
+    } catch (e, st) {
+      unawaited(
+        AppLogger.w(
+          'Failed to save playback position',
+          tag: 'PlaybackTracker',
+          error: e,
+          stackTrace: st,
+        ),
+      );
     }
   }
 

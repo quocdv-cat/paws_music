@@ -7,8 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'core/routes/app_router.dart';
+import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
+import 'models/song.dart';
+import 'providers/database_provider.dart';
 import 'providers/library_provider.dart';
+import 'providers/online_music_provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/settings_provider.dart';
 import 'repositories/settings_repository.dart';
@@ -33,6 +37,7 @@ class _AppState extends ConsumerState<App> {
     if (!mounted) return;
     try {
       final playerService = ref.read(audioPlayerServiceProvider);
+      playerService.smartQueueResolver = _resolveSmartQueueTracks;
       await playerService.ensureInitialized();
       if (!mounted) return;
 
@@ -79,6 +84,76 @@ class _AppState extends ConsumerState<App> {
     } catch (_) {
       // Ignore startup errors in unit/widget test environments without platform channels.
     }
+  }
+
+  Future<List<Song>> _resolveSmartQueueTracks(
+    Song currentSong,
+    List<Song> currentQueue,
+  ) async {
+    final existingIds = currentQueue.map((s) => s.id).toSet();
+    final existingPaths = currentQueue.map((s) => s.filePath).toSet();
+    final isOnlineSeed =
+        YouTubeMusicService.extractVideoId(currentSong.filePath) != null;
+
+    if (isOnlineSeed) {
+      try {
+        final related = await ref
+            .read(youtubeBackendProvider)
+            .getRelatedTracksForSong(currentSong, limit: 15);
+        final filtered = related
+            .where((s) =>
+                !existingIds.contains(s.id) &&
+                !existingPaths.contains(s.filePath))
+            .toList(growable: false);
+        if (filtered.isNotEmpty) return filtered;
+      } catch (_) {}
+    }
+
+    try {
+      final allSongs = await ref.read(songRepositoryProvider).getAllSongs();
+      final seedArtist = currentSong.artist.trim().toLowerCase();
+      final seedGenre = currentSong.genre.trim().toLowerCase();
+      final localCandidates = <Song>[];
+      final fallbackCandidates = <Song>[];
+
+      for (final song in allSongs) {
+        if (song.duration <= 0 || song.filePath.trim().isEmpty) continue;
+        if (existingIds.contains(song.id) ||
+            existingPaths.contains(song.filePath)) {
+          continue;
+        }
+        final sameArtist =
+            seedArtist.isNotEmpty && song.artist.trim().toLowerCase() == seedArtist;
+        final sameGenre =
+            seedGenre.isNotEmpty && song.genre.trim().toLowerCase() == seedGenre;
+        if (sameArtist || sameGenre) {
+          localCandidates.add(song);
+        } else {
+          fallbackCandidates.add(song);
+        }
+      }
+
+      if (localCandidates.isNotEmpty) {
+        return localCandidates.take(15).toList(growable: false);
+      }
+      if (fallbackCandidates.isNotEmpty) {
+        return fallbackCandidates.take(10).toList(growable: false);
+      }
+    } catch (_) {}
+
+    if (!isOnlineSeed) {
+      try {
+        final related = await ref
+            .read(youtubeBackendProvider)
+            .getRelatedTracksForSong(currentSong, limit: 10);
+        return related
+            .where((s) =>
+                !existingIds.contains(s.id) &&
+                !existingPaths.contains(s.filePath))
+            .toList(growable: false);
+      } catch (_) {}
+    }
+    return const [];
   }
 
   Future<void> _requestNotificationPermissionGracefully() async {
