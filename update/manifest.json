@@ -4,8 +4,8 @@
   "versionName": "1.8.2",
   "minimumSupportedVersionCode": 1,
   "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.2/app-release.apk",
-  "sha256": "30F74B95CE80052DF0E7549DF4A42E1A05166557DC9BE9CADC743C06469CB9DC",
-  "fileSize": 77228881,
+  "sha256": "E1C17A361C8A2A13F90A6F819735A6FA69EC728588538BA710430CD2211854A7",
+  "fileSize": 77228665,
   "releaseDate": "2026-12-06",
   "changelog": [
     "Hoàn thiện thông báo phát nhạc MediaStyle & điều khiển màn hình khóa Android qua audio_service (ảnh bìa fallback, Play/Pause/Next/Previous, tai nghe Bluetooth và khôi phục phát từ trạng thái dừng)",
@@ -14,5 +14,5 @@
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "5ap3D0e6QcAIgFdfUbtxGFKmEdh/iwGScp/13qTgAdkwr+ME0dPmMA1NIKedftPB04IOcHD2QWZMJSlFvtYxCg=="
+  "manifestSignature": "pf8trUx81zZLFzfjVnc//T9txENmALUACf9kplweFPsnOGthDJZ+Vwmb+yZgdBaAXS4iK2X8wZ2Mpiqm4KD/DQ=="
 }
