@@ -304,7 +304,7 @@ void main() {
     );
 
     testWidgets(
-      'switches inline tabs with header updates, active capsule highlight, Effects presets/sliders/timer, Credits + Driving Mode, and Favorite toggle',
+      'switches inline tabs with header updates, active capsule highlight, Effects presets/sliders/timer, Credits (311synd., no Driving Mode), and Favorite toggle',
       (tester) async {
         await setViewport(
           tester,
@@ -431,27 +431,29 @@ void main() {
         SleepTimerService.instance.cancel();
         await tester.pumpAndSettle();
 
-        // Tab 4: Credits (metadata + Driving Mode entry & exit)
+        // Tab 4: Credits (only Artists, Songwriters, Producers, 311synd. — no Driving Mode)
         await tester.tap(find.byTooltip('Credits'));
         await tester.pumpAndSettle();
         expect(isTabPillActive('Credits'), isTrue);
         expect(find.text('Credits'), findsOneWidget);
         expect(find.byType(PlayerCreditsTab), findsOneWidget);
         expect(find.text('Artists:'), findsOneWidget);
-        expect(find.text('Album:'), findsOneWidget);
-        expect(find.text('Audio Quality:'), findsOneWidget);
-        expect(find.text('Tag Editor'), findsOneWidget);
-        expect(find.text('Driving Mode'), findsOneWidget);
+        expect(find.text('Songwriters:'), findsOneWidget);
+        expect(find.text('Producers:'), findsOneWidget);
+        expect(find.text('Music data provider:'), findsOneWidget);
+        expect(find.text('311synd.'), findsOneWidget);
+        expect(find.text('Album:'), findsNothing);
+        expect(find.text('Audio Quality:'), findsNothing);
+        expect(find.text('Tag Editor'), findsNothing);
+        expect(find.text('Driving Mode'), findsNothing);
 
-        await tester.ensureVisible(find.text('Driving Mode'));
+        // Verify Driving Mode is also removed from More options bottom sheet
+        await tester.tap(find.byTooltip('More options'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Driving Mode'));
+        expect(find.text('Song Details'), findsOneWidget);
+        expect(find.text('Driving Mode'), findsNothing);
+        await tester.tapAt(const Offset(50, 50));
         await tester.pumpAndSettle();
-        expect(find.text('Exit'), findsOneWidget);
-        await tester.tap(find.text('Exit'));
-        await tester.pumpAndSettle();
-        expect(find.byType(PlayerProgressBar), findsOneWidget);
-        expect(find.byType(PlayerCreditsTab), findsOneWidget);
 
         // Return to Tab 0 (Now Playing)
         await tester.tap(find.byTooltip('Now Playing'));

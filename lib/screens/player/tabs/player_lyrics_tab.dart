@@ -47,7 +47,7 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
     setState(() => _isFetchingOnline = true);
     try {
       final repo = ref.read(lyricsRepositoryProvider);
-      final parsed = await repo.fetchAndCacheFromLrcLib(widget.song);
+      final parsed = await repo.refreshFromLrcLib(widget.song);
       ref.invalidate(songLyricsProvider(widget.song));
       ref.invalidate(currentSongLyricsProvider);
       if (!mounted) return;

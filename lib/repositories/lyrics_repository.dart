@@ -11,12 +11,22 @@ import '../models/song.dart';
 import 'song_repository.dart';
 
 class LyricsRepository {
-  LyricsRepository({LrcLibService? lrcLibService})
-      : _ownsService = lrcLibService == null,
-        _lrcLibService = lrcLibService ?? LrcLibService();
+  LyricsRepository({
+    LrcLibService? lrcLibService,
+    bool? autoFetchByDefault,
+    this.lyricsDirProvider,
+  })  : _ownsService = lrcLibService == null,
+        _lrcLibService = lrcLibService ?? LrcLibService(),
+        _autoFetchByDefault = autoFetchByDefault ??
+            !Platform.environment.containsKey('FLUTTER_TEST');
 
   final bool _ownsService;
   final LrcLibService _lrcLibService;
+  final bool _autoFetchByDefault;
+  final Future<Directory> Function()? lyricsDirProvider;
+  final Map<String, Future<ParsedLyrics?>> _inFlightFetches = {};
+  final Set<String> _notFoundCache = {};
+  static const int _maxNotFoundCacheEntries = 128;
   static const _keyLyricsDelayMs = 'lyrics_delay_ms';
 
   void close() {
@@ -35,8 +45,10 @@ class LyricsRepository {
     await prefs.setInt(_keyLyricsDelayMs, ms.clamp(-3000, 3000));
   }
   Future<Directory> _getLyricsDir() async {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.join(docs.path, 'lyrics'));
+    final customProvider = lyricsDirProvider;
+    final dir = customProvider != null
+        ? await customProvider()
+        : Directory(p.join((await getApplicationDocumentsDirectory()).path, 'lyrics'));
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -44,10 +56,11 @@ class LyricsRepository {
   }
 
   /// Get lyrics for a given song.
-  /// Checks local folder next to the audio file first, then app storage, and optionally LrcLib.
+  /// Checks local folder next to the audio file first, then app storage, and
+  /// automatically fetches from LrcLib when missing.
   Future<ParsedLyrics?> getLyricsForSong(
     Song song, {
-    bool autoFetchOnline = false,
+    bool autoFetchOnline = true,
   }) async {
     final isRemote = SongRepository.isRemoteOrContentUri(song.filePath);
 
@@ -99,29 +112,63 @@ class LyricsRepository {
       } catch (_) {}
     }
 
-    // 3. Optionally fetch from LrcLib and cache locally
-    if (autoFetchOnline) {
+    // 3. Auto-fetch from LrcLib and cache locally when enabled
+    final shouldAutoFetch = autoFetchOnline && _autoFetchByDefault;
+    if (shouldAutoFetch &&
+        song.format.toUpperCase() != 'RADIO' &&
+        !_notFoundCache.contains(song.id)) {
       return fetchAndCacheFromLrcLib(song);
     }
 
     return null;
   }
 
+  /// Explicitly retries fetching lyrics from LrcLib, bypassing negative cache.
+  Future<ParsedLyrics?> refreshFromLrcLib(Song song) {
+    _notFoundCache.remove(song.id);
+    return fetchAndCacheFromLrcLib(song);
+  }
+
   /// Fetch lyrics from LrcLib API and cache locally for offline reuse
   Future<ParsedLyrics?> fetchAndCacheFromLrcLib(Song song) async {
-    final raw = await _lrcLibService.fetchLyrics(
-      title: song.title,
-      artist: song.artist,
-      album: song.album,
-      durationSeconds: song.duration > 0 ? (song.duration / 1000).round() : null,
-    );
-    if (raw == null || raw.trim().isEmpty) return null;
-    await saveLyricsForSong(song.id, raw);
-    return LrcParser.parse(raw);
+    final inFlight = _inFlightFetches[song.id];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = () async {
+      final raw = await _lrcLibService.fetchLyrics(
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        durationSeconds:
+            song.duration > 0 ? (song.duration / 1000).round() : null,
+      );
+      if (raw == null || raw.trim().isEmpty) {
+        if (_notFoundCache.length >= _maxNotFoundCacheEntries) {
+          _notFoundCache.remove(_notFoundCache.first);
+        }
+        _notFoundCache.add(song.id);
+        return null;
+      }
+      _notFoundCache.remove(song.id);
+      await saveLyricsForSong(song.id, raw);
+      return LrcParser.parse(raw);
+    }();
+
+    _inFlightFetches[song.id] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightFetches[song.id], future)) {
+        _inFlightFetches.remove(song.id);
+      }
+    }
   }
 
   /// Save raw lyrics text/LRC for a specific song ID
   Future<void> saveLyricsForSong(String songId, String rawContent) async {
+    _notFoundCache.remove(songId);
     final lyricsDir = await _getLyricsDir();
     final appLrcFile = File(p.join(lyricsDir.path, '$songId.lrc'));
     await appLrcFile.writeAsString(rawContent, encoding: utf8, flush: true);

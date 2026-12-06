@@ -110,7 +110,6 @@ class AppStrings {
   final String downloadLocal;
   final String addToPlaylist;
   final String nowPlaying;
-  final String drivingMode;
   final String speedAndPitch;
   final String audioQuality;
   final String sleepTimer;
@@ -239,7 +238,6 @@ class AppStrings {
         downloadLocal = 'Download to Library',
         addToPlaylist = 'Add to Playlist',
         nowPlaying = 'Now Playing',
-        drivingMode = 'Driving Mode',
         speedAndPitch = 'Speed & Pitch',
         audioQuality = 'Audio Quality',
         sleepTimer = 'Sleep Timer',
@@ -402,7 +400,6 @@ class AppStrings {
         downloadLocal = 'Tải về thư viện',
         addToPlaylist = 'Thêm vào Playlist',
         nowPlaying = 'Đang phát',
-        drivingMode = 'Chế độ lái xe',
         speedAndPitch = 'Tốc độ & Cao độ',
         audioQuality = 'Chất lượng âm thanh',
         sleepTimer = 'Hẹn giờ tắt',

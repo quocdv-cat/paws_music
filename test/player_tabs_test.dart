@@ -10,11 +10,13 @@ import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/audio/equalizer_service.dart';
 import 'package:paws_music/core/services/audio/sleep_timer_service.dart';
 import 'package:paws_music/core/services/lyrics/lrc_parser.dart';
+import 'package:paws_music/core/services/metadata/song_credits_service.dart';
 import 'package:paws_music/core/theme/app_theme.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/lyrics_provider.dart';
 import 'package:paws_music/providers/player_provider.dart';
 import 'package:paws_music/providers/settings_provider.dart';
+import 'package:paws_music/providers/song_credits_provider.dart';
 import 'package:paws_music/repositories/lyrics_repository.dart';
 import 'package:paws_music/screens/player/tabs/player_credits_tab.dart';
 import 'package:paws_music/screens/player/tabs/player_effects_tab.dart';
@@ -564,7 +566,7 @@ void main() {
 
   group('PlayerCreditsTab', () {
     testWidgets(
-      'splits artists cleanly and renders editorial metadata & action pills in VI and EN without overflow',
+      'renders only Artists, Songwriters, Producers, and 311synd. in VI and EN without Driving Mode or overflow',
       (tester) async {
         final song = _makeSong(
           'c1',
@@ -579,11 +581,13 @@ void main() {
           bitrate: 160,
           sampleRate: 48000,
         );
+        const resolvedCredits = SongCredits(
+          artists: ['ICM', 'Jack', 'Guest Artist'],
+          songwriters: ['Trịnh Trần Phương Tuấn'],
+          producers: ['K-ICM'],
+        );
 
-        var tagEditorTapped = 0;
-        var drivingTapped = 0;
-
-        // Vietnamese on 360x800
+        // Vietnamese on 1080x2400
         await setViewport(
           tester,
           physicalSize: const Size(1080, 2400),
@@ -591,12 +595,13 @@ void main() {
         );
         await tester.pumpWidget(
           buildTabHarness(
-            PlayerCreditsTab(
-              song: song,
-              onOpenSongDetails: () => tagEditorTapped++,
-              onOpenDrivingMode: () => drivingTapped++,
-            ),
+            PlayerCreditsTab(song: song),
+            scopeKey: const ValueKey('credits_vi'),
             language: AppLanguage.vi,
+            extraOverrides: [
+              songCreditsProvider(song)
+                  .overrideWith((ref) async => resolvedCredits),
+            ],
           ),
         );
         await tester.pumpAndSettle();
@@ -606,28 +611,29 @@ void main() {
         expect(find.text('ICM'), findsOneWidget);
         expect(find.text('Jack'), findsOneWidget);
         expect(find.text('Guest Artist'), findsOneWidget);
-        expect(find.text('Album:'), findsOneWidget);
-        expect(find.text('Kekekeke'), findsOneWidget);
-        expect(find.text('Nhạc sĩ / Nghệ sĩ album:'), findsOneWidget);
-        expect(find.text('ICM Entertainment'), findsOneWidget);
-        expect(find.text('Trinh Tran Phuong Tuan'), findsOneWidget);
-        expect(find.text('Thể loại & Năm:'), findsOneWidget);
-        expect(find.text('V-Pop · 2019'), findsOneWidget);
-        expect(find.text('Chất lượng âm thanh:'), findsOneWidget);
-        expect(find.text('YTM · OPUS · 48.0 kHz · 160 kbps'), findsOneWidget);
-        expect(find.text('Bên cung cấp siêu dữ liệu âm nhạc:'), findsOneWidget);
-        expect(find.text('YouTube Music'), findsOneWidget);
+        expect(find.text('Nhạc sĩ:'), findsOneWidget);
+        expect(find.text('Trịnh Trần Phương Tuấn'), findsOneWidget);
+        expect(find.text('Nhà sản xuất:'), findsOneWidget);
+        expect(find.text('K-ICM'), findsOneWidget);
+        expect(find.text('Bên cung cấp dữ liệu âm nhạc:'), findsOneWidget);
+        expect(find.text('311synd.'), findsOneWidget);
+        expect(find.text('Album:'), findsNothing);
+        expect(find.text('Thể loại & Năm:'), findsNothing);
+        expect(find.text('Chất lượng âm thanh:'), findsNothing);
+        expect(find.text('Sửa thẻ bài hát'), findsNothing);
+        expect(find.text('Chế độ lái xe'), findsNothing);
 
-        await tester.ensureVisible(find.text('Sửa thẻ bài hát'));
-        await tester.tap(find.text('Sửa thẻ bài hát'));
-        await tester.pumpAndSettle();
-        expect(tagEditorTapped, 1);
+        // English on compact 800x600 with unavailable writers/producers (never fabricated)
+        final localNoCreditsSong = song.copyWith(
+          id: 'c2',
+          filePath: '/music/local.flac',
+        );
+        const partialCredits = SongCredits(
+          artists: ['ICM', 'Jack'],
+          songwriters: [],
+          producers: [],
+        );
 
-        await tester.tap(find.text('Chế độ lái xe'));
-        await tester.pumpAndSettle();
-        expect(drivingTapped, 1);
-
-        // English on compact 800x600
         await setViewport(
           tester,
           physicalSize: const Size(800, 600),
@@ -635,26 +641,26 @@ void main() {
         );
         await tester.pumpWidget(
           buildTabHarness(
-            PlayerCreditsTab(
-              song: song.copyWith(filePath: '/music/local.flac'),
-              onOpenSongDetails: () => tagEditorTapped++,
-              onOpenDrivingMode: () => drivingTapped++,
-            ),
+            PlayerCreditsTab(song: localNoCreditsSong),
             scopeKey: const ValueKey('credits_en'),
             language: AppLanguage.en,
+            extraOverrides: [
+              songCreditsProvider(localNoCreditsSong)
+                  .overrideWith((ref) async => partialCredits),
+            ],
           ),
         );
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
         expect(find.text('Artists:'), findsOneWidget);
-        expect(find.text('Composers / Album Artist:'), findsOneWidget);
-        expect(find.text('Genre & Year:'), findsOneWidget);
-        expect(find.text('Audio Quality:'), findsOneWidget);
-        expect(find.text('Music metadata provided by:'), findsOneWidget);
-        expect(find.text('Pawse Local Library'), findsOneWidget);
-        expect(find.text('Tag Editor'), findsOneWidget);
-        expect(find.text('Driving Mode'), findsOneWidget);
+        expect(find.text('Songwriters:'), findsOneWidget);
+        expect(find.text('Producers:'), findsOneWidget);
+        expect(find.text('Not available'), findsNWidgets(2));
+        expect(find.text('Music data provider:'), findsOneWidget);
+        expect(find.text('311synd.'), findsOneWidget);
+        expect(find.text('Tag Editor'), findsNothing);
+        expect(find.text('Driving Mode'), findsNothing);
       },
     );
   });

@@ -55,7 +55,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   int _activeTabIndex = 0;
-  bool _isDrivingMode = false;
   String? _lastPaletteRequestKey;
   Color? _dynamicAccent;
   Color _dominantBackdropColor = DynamicArtworkPalette.defaultWarmBackdrop;
@@ -275,14 +274,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         ),
       4 => KeyedSubtree(
           key: const ValueKey('player_tab_credits'),
-          child: PlayerCreditsTab(
-            song: song,
-            onOpenSongDetails: () => _pushRoute(
-              context,
-              '${AppRoutes.songDetails}?songId=${Uri.encodeComponent(song.id)}',
-            ),
-            onOpenDrivingMode: () => setState(() => _isDrivingMode = true),
-          ),
+          child: PlayerCreditsTab(song: song),
         ),
       _ => _buildHeroGestureOverlay(
           song: song,
@@ -445,16 +437,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
             final effectiveAccentColor =
                 _dynamicAccent ?? theme.colorScheme.primary;
-
-            if (_isDrivingMode) {
-              return _buildDrivingMode(
-                context,
-                song,
-                playerSvc,
-                effectiveAccentColor,
-                strings,
-              );
-            }
 
             if (song == null) {
               return Container(
@@ -1316,14 +1298,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   );
                 },
               ),
-              ListTile(
-                leading: const Icon(Icons.directions_car_rounded),
-                title: Text(strings.drivingMode),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  setState(() => _isDrivingMode = true);
-                },
-              ),
             ],
           ),
         ),
@@ -1396,155 +1370,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
     ref.invalidate(isSongFavoriteProvider(song.id));
     ref.invalidate(favoriteSongsProvider);
-  }
-
-  Widget _buildDrivingMode(
-    BuildContext context,
-    Song? song,
-    AudioPlayerService playerSvc,
-    Color accentColor,
-    AppStrings strings,
-  ) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return SafeArea(
-      child: GestureDetector(
-        onHorizontalDragEnd: (details) {
-          final velocity = details.primaryVelocity;
-          if (velocity == null) return;
-          if (velocity < -250) {
-            playerSvc.next();
-          } else if (velocity > 250) {
-            playerSvc.previous();
-          }
-        },
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isCompact = constraints.maxHeight < 620;
-            return Container(
-              color: isDark ? Colors.black : theme.scaffoldBackgroundColor,
-              padding: EdgeInsets.all(isCompact ? 16 : 24),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: isDark
-                                    ? const Color(0xFF1A1A22)
-                                    : theme.colorScheme.surfaceContainerHighest,
-                              ),
-                              child: Icon(
-                                Icons.directions_car_rounded,
-                                color: accentColor,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: Text(
-                                strings.drivingMode,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton.tonalIcon(
-                        onPressed: () =>
-                            setState(() => _isDrivingMode = false),
-                        icon: const Icon(Icons.close_rounded),
-                        label: const Text('Exit'),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  Text(
-                    song?.title ?? 'No Song Selected',
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                    ),
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    song?.artist ?? '',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const Spacer(),
-                  PlayerProgressBar(accentColor: accentColor),
-                  SizedBox(height: isCompact ? 12 : 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      IconButton.filledTonal(
-                        iconSize: isCompact ? 38 : 48,
-                        padding: EdgeInsets.all(isCompact ? 14 : 20),
-                        icon: const Icon(Icons.skip_previous_rounded),
-                        tooltip: 'Previous song',
-                        onPressed: () => playerSvc.previous(),
-                      ),
-                      Consumer(
-                        builder: (context, ref, _) {
-                          final isPlaying = ref.watch(
-                            isPlayingProvider.select(
-                              (s) => s.asData?.value ?? false,
-                            ),
-                          );
-                          return AnimatedPlayPauseButton(
-                            isPlaying: isPlaying,
-                            size: isCompact ? 42 : 52,
-                            iconSize: isCompact ? 40 : 50,
-                            showBackground: true,
-                            backgroundColor:
-                                isDark ? Colors.white : accentColor,
-                            iconColor: isDark
-                                ? Colors.black
-                                : theme.colorScheme.onPrimary,
-                            onPressed: () => isPlaying
-                                ? playerSvc.pause()
-                                : playerSvc.play(),
-                          );
-                        },
-                      ),
-                      IconButton.filledTonal(
-                        iconSize: isCompact ? 38 : 48,
-                        padding: EdgeInsets.all(isCompact ? 14 : 20),
-                        icon: const Icon(Icons.skip_next_rounded),
-                        tooltip: 'Next song',
-                        onPressed: () => playerSvc.next(),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-    );
   }
 
   String _formatQualityBadge(Song song) {

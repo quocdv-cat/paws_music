@@ -569,7 +569,7 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
     setState(() => _isFetchingOnline = true);
     try {
       final repo = ref.read(lyricsRepositoryProvider);
-      final parsed = await repo.fetchAndCacheFromLrcLib(song);
+      final parsed = await repo.refreshFromLrcLib(song);
       ref.invalidate(currentSongLyricsProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

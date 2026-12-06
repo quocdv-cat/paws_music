@@ -27,16 +27,55 @@ class LrcLibService {
     int? durationSeconds,
   }) async {
     final cleanTitle = _cleanMetadata(title);
-    final cleanArtist = _cleanMetadata(artist);
+    final cleanArtist = _cleanArtistName(artist);
     if (cleanTitle.isEmpty) return null;
 
+    // Build ordered lookup candidates: primary metadata first, followed by
+    // inferred "Artist - Track" split when YouTube uploads embed artist in title.
+    final candidates = <({String title, String artist})>[
+      (title: cleanTitle, artist: cleanArtist),
+    ];
+
+    final dashSplit = _splitArtistDashTitle(title);
+    if (dashSplit != null) {
+      final inferredArtist = _cleanArtistName(dashSplit.artist);
+      final inferredTitle = _cleanMetadata(dashSplit.title);
+      if (inferredTitle.isNotEmpty &&
+          (inferredTitle != cleanTitle || inferredArtist != cleanArtist)) {
+        candidates.add((title: inferredTitle, artist: inferredArtist));
+      }
+    }
+
+    for (final candidate in candidates) {
+      final result = await _lookupCandidate(
+        title: candidate.title,
+        artist: candidate.artist,
+        album: album,
+        durationSeconds: durationSeconds,
+      );
+      if (result != null) {
+        return result;
+      }
+    }
+
+    return null;
+  }
+
+  Future<String?> _lookupCandidate({
+    required String title,
+    required String artist,
+    String? album,
+    int? durationSeconds,
+  }) async {
+    final hasArtist =
+        artist.isNotEmpty && artist.toLowerCase() != 'unknown artist';
+
     // 1. Exact lookup via /api/get
-    if (cleanArtist.isNotEmpty &&
-        cleanArtist.toLowerCase() != 'unknown artist') {
+    if (hasArtist) {
       try {
         final queryParams = <String, String>{
-          'track_name': cleanTitle,
-          'artist_name': cleanArtist,
+          'track_name': title,
+          'artist_name': artist,
           if (album != null &&
               album.trim().isNotEmpty &&
               album.toLowerCase() != 'unknown album' &&
@@ -60,10 +99,7 @@ class LrcLibService {
 
     // 2. Fallback search via /api/search
     try {
-      final q = (cleanArtist.isNotEmpty &&
-              cleanArtist.toLowerCase() != 'unknown artist')
-          ? '$cleanTitle $cleanArtist'
-          : cleanTitle;
+      final q = hasArtist ? '$title $artist' : title;
       final uri = Uri.https('lrclib.net', '/api/search', {'q': q});
       final response = await _client
           .get(uri, headers: _headers)
@@ -79,7 +115,9 @@ class LrcLibService {
             return synced.trim();
           }
           final plain = item['plainLyrics'] as String?;
-          if (plainFallback == null && plain != null && plain.trim().isNotEmpty) {
+          if (plainFallback == null &&
+              plain != null &&
+              plain.trim().isNotEmpty) {
             plainFallback = plain.trim();
           }
         }
@@ -88,6 +126,16 @@ class LrcLibService {
     } catch (_) {}
 
     return null;
+  }
+
+  ({String artist, String title})? _splitArtistDashTitle(String rawTitle) {
+    final withoutPipe = rawTitle.split('|').first.trim();
+    final match = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(withoutPipe);
+    if (match == null) return null;
+    final left = match.group(1)?.trim() ?? '';
+    final right = match.group(2)?.trim() ?? '';
+    if (left.isEmpty || right.isEmpty) return null;
+    return (artist: left, title: right);
   }
 
   String? _extractLyricsFromItem(Map<String, dynamic> data) {
@@ -102,12 +150,29 @@ class LrcLibService {
     return null;
   }
 
+  String _cleanArtistName(String input) {
+    final cleaned = _cleanMetadata(input)
+        .replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '')
+        .trim();
+    if (cleaned.toLowerCase() == 'youtube music') return '';
+    return cleaned;
+  }
+
   String _cleanMetadata(String input) {
     return input
+        .split('|')
+        .first
         .replaceAll(RegExp(r'\(Official.*?\)', caseSensitive: false), '')
         .replaceAll(RegExp(r'\[Official.*?\]', caseSensitive: false), '')
         .replaceAll(RegExp(r'\(Lyrics.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Lyrics.*?\]', caseSensitive: false), '')
         .replaceAll(RegExp(r'\(Audio.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Audio.*?\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(Visualizer.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Visualizer.*?\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(Music Video.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\bprod\.?\s+by\b.*$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\bprod\.\s*.*$', caseSensitive: false), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
