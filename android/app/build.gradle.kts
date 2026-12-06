@@ -1,5 +1,8 @@
+import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -7,30 +10,84 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseSigningErrors = mutableListOf<String>()
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
-    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+    if (!keystorePropertiesFile.isFile || !keystorePropertiesFile.canRead()) {
+        releaseSigningErrors.add(
+            "Release signing properties file '${keystorePropertiesFile.path}' is not a readable regular file."
+        )
+    } else {
+        try {
+            FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+        } catch (e: IOException) {
+            releaseSigningErrors.add(
+                "Failed to read release signing properties file '${keystorePropertiesFile.path}' (${e.javaClass.simpleName})."
+            )
+        }
+    }
 }
 
-val releaseStorePath = keystoreProperties.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: System.getenv("PAWS_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
-val releaseStorePassword = keystoreProperties.getProperty("storePassword")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: System.getenv("PAWS_KEYSTORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
-val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: System.getenv("PAWS_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
-val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")?.trim()?.takeIf { it.isNotEmpty() }
-    ?: System.getenv("PAWS_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+fun resolveSigningSetting(propertyKey: String, envKey: String): String? =
+    keystoreProperties.getProperty(propertyKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
 
-val releaseKeystoreFile = releaseStorePath?.let { path ->
-    val f = file(path)
-    if (f.exists()) f else rootProject.file(path)
-}?.takeIf { it.exists() }
+val releaseStorePath = resolveSigningSetting("storeFile", "PAWS_KEYSTORE_PATH")
+val releaseStorePassword = resolveSigningSetting("storePassword", "PAWS_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningSetting("keyAlias", "PAWS_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningSetting("keyPassword", "PAWS_KEY_PASSWORD")
 
-val hasReleaseSigningConfig = releaseKeystoreFile != null &&
-    releaseStorePassword != null &&
-    releaseKeyAlias != null &&
-    releaseKeyPassword != null
+if (releaseStorePath == null) {
+    releaseSigningErrors.add(
+        "Missing release keystore path (storeFile in android/key.properties or PAWS_KEYSTORE_PATH env var)."
+    )
+}
+if (releaseStorePassword == null) {
+    releaseSigningErrors.add(
+        "Missing release store password (storePassword in android/key.properties or PAWS_KEYSTORE_PASSWORD env var)."
+    )
+}
+if (releaseKeyAlias == null) {
+    releaseSigningErrors.add(
+        "Missing release key alias (keyAlias in android/key.properties or PAWS_KEY_ALIAS env var)."
+    )
+}
+if (releaseKeyPassword == null) {
+    releaseSigningErrors.add(
+        "Missing release key password (keyPassword in android/key.properties or PAWS_KEY_PASSWORD env var)."
+    )
+}
+
+val releaseKeystoreFile: File? = releaseStorePath?.let { path ->
+    val directFile = File(path)
+    val candidate = when {
+        directFile.isAbsolute -> directFile
+        file(path).exists() -> file(path)
+        else -> rootProject.file(path)
+    }
+    when {
+        !candidate.exists() -> {
+            releaseSigningErrors.add("Release keystore file does not exist at '${candidate.path}'.")
+            null
+        }
+        !candidate.isFile -> {
+            releaseSigningErrors.add("Release keystore path '${candidate.path}' is not a regular file.")
+            null
+        }
+        !candidate.canRead() -> {
+            releaseSigningErrors.add("Release keystore file '${candidate.path}' is not readable.")
+            null
+        }
+        candidate.length() <= 0L -> {
+            releaseSigningErrors.add("Release keystore file '${candidate.path}' is empty.")
+            null
+        }
+        else -> candidate
+    }
+}
+
+val hasReleaseSigningConfig = releaseSigningErrors.isEmpty() && releaseKeystoreFile != null
 
 android {
     namespace = "com.example.paws_music"
@@ -66,14 +123,38 @@ android {
 
     buildTypes {
         release {
-            if (hasReleaseSigningConfig) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (hasReleaseSigningConfig) {
+                signingConfigs.getByName("release")
             } else {
-                logger.warn(
-                    "WARNING: Release signing keystore is not configured (missing android/key.properties or PAWS_KEYSTORE_* env vars). Falling back to debug signingConfig."
-                )
-                signingConfig = signingConfigs.getByName("debug")
+                null
             }
+        }
+    }
+}
+
+if (!hasReleaseSigningConfig) {
+    val appProjectPath = path
+    val releaseTaskPattern = Regex(
+        "^(assemble|bundle|package|sign|install|publish|validateSigning|compileFlutterBuild).*Release.*"
+    )
+    val failureMessage = buildString {
+        appendLine("Release signing configuration is invalid or missing. Refusing to fall back to debug signing.")
+        appendLine("Validation error(s):")
+        releaseSigningErrors.forEach { appendLine("  - $it") }
+        appendLine("Configure release signing using one of:")
+        appendLine("  1. android/key.properties with storeFile, storePassword, keyAlias, keyPassword")
+        append(
+            "  2. CI environment variables: PAWS_KEYSTORE_PATH, PAWS_KEYSTORE_PASSWORD, PAWS_KEY_ALIAS, PAWS_KEY_PASSWORD"
+        )
+    }
+    gradle.taskGraph.whenReady {
+        val requestedReleaseTasks = allTasks
+            .filter { it.project.path == appProjectPath && releaseTaskPattern.matches(it.name) }
+            .map { it.path }
+        if (requestedReleaseTasks.isNotEmpty()) {
+            throw GradleException(
+                "$failureMessage\nBlocked release task(s): ${requestedReleaseTasks.joinToString(", ")}"
+            )
         }
     }
 }
@@ -86,4 +167,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/core/services/update/android_update_bridge.dart';
 import 'package:paws_music/core/services/update/app_update_service.dart';
+import 'package:paws_music/core/services/update/ota_manifest_verifier.dart';
 import 'package:paws_music/core/services/update/update_models.dart';
 import 'package:paws_music/providers/database_provider.dart';
 import 'package:paws_music/providers/settings_provider.dart';
@@ -107,6 +109,43 @@ void main() {
       'releaseDate': '2026-12-01',
       'changelog': ['Performance improvements', 'Bug fixes'],
     };
+  }
+
+  Future<({
+    Map<String, dynamic> signedMap,
+    Ed25519ManifestVerifier verifier,
+  })> signManifestWithEphemeralKey(
+    Map<String, dynamic> unsignedJson, {
+    String keyId = 'ephemeral-app-update-key',
+  }) async {
+    final ed25519 = Ed25519();
+    final keyPair = await ed25519.newKeyPair();
+    final publicKey = await keyPair.extractPublicKey();
+    final withMetadata = <String, dynamic>{
+      ...unsignedJson,
+      'signatureAlgorithm': 'ed25519',
+      'signingKeyId': keyId,
+    };
+    final manifest = UpdateManifest.fromJson(withMetadata);
+    final payload = OtaCanonicalPayload.encode(manifest);
+    final signature = await ed25519.sign(payload, keyPair: keyPair);
+
+    final signedMap = <String, dynamic>{
+      ...withMetadata,
+      'manifestSignature': base64Encode(signature.bytes),
+    };
+    final keyRing = OtaKeyRing(
+      keys: [
+        OtaSigningPublicKey(
+          keyId: keyId,
+          publicKeyBase64: base64Encode(publicKey.bytes),
+        ),
+      ],
+    );
+    return (
+      signedMap: signedMap,
+      verifier: Ed25519ManifestVerifier(keyRing: keyRing),
+    );
   }
 
   group('UpdateManifest Validation & Version Comparison', () {
@@ -227,6 +266,40 @@ void main() {
       await expectError(
         () => MockClient((_) async => http.Response('{invalid json', 200)),
         UpdateErrorType.invalidManifest,
+      );
+    });
+
+    test('default AppUpdateService fails closed on unsigned and unpinned manifests', () async {
+      final unsignedBody = jsonEncode(validManifestJson());
+      final unsignedService = AppUpdateService(
+        clientFactory: () => MockClient((_) async => http.Response(unsignedBody, 200)),
+        bridge: FakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+      );
+
+      await expectLater(
+        unsignedService.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>()
+              .having((e) => e.type, 'type', UpdateErrorType.invalidManifest),
+        ),
+      );
+
+      final signed = await signManifestWithEphemeralKey(validManifestJson());
+      final unpinnedService = AppUpdateService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response(jsonEncode(signed.signedMap), 200),
+        ),
+        bridge: FakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+      );
+
+      await expectLater(
+        unpinnedService.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>()
+              .having((e) => e.type, 'type', UpdateErrorType.invalidManifest),
+        ),
       );
     });
 
@@ -371,12 +444,12 @@ void main() {
     });
 
     test('handles awaitingPermission -> onAppResumed -> installing -> cancelled', () async {
-      final manifestMap = validManifestJson();
+      final signed = await signManifestWithEphemeralKey(validManifestJson());
       final bridge = FakeAndroidUpdateBridge(canInstall: false);
       final service = AppUpdateService(
         clientFactory: () => MockClient.streaming((request, bodyStream) async {
           if (request.url.path.endsWith('manifest.json')) {
-            final bytes = utf8.encode(jsonEncode(manifestMap));
+            final bytes = utf8.encode(jsonEncode(signed.signedMap));
             return http.StreamedResponse(Stream.value(bytes), 200);
           }
           return http.StreamedResponse(
@@ -387,6 +460,7 @@ void main() {
         }),
         bridge: bridge,
         cacheDirProvider: () async => tempDir,
+        signatureVerifier: signed.verifier.asVerifier(),
       );
 
       final container = ProviderContainer(
@@ -413,6 +487,95 @@ void main() {
       await notifier.onAppResumed();
       expect(container.read(updateStateProvider).status, UpdateStatus.updateCancelled);
       expect(container.read(updateStateProvider).verifiedApkPath, isNotNull);
+    });
+
+    test('tracks download progress, supports cancellation, and re-verifies in installReadyApk', () async {
+      final signed = await signManifestWithEphemeralKey(validManifestJson());
+      final bridge = FakeAndroidUpdateBridge(canInstall: false);
+      final chunk1 = sampleBytes.sublist(0, 20);
+      final chunk2 = sampleBytes.sublist(20);
+      final gate = Completer<void>();
+
+      final service = AppUpdateService(
+        clientFactory: () => MockClient.streaming((request, bodyStream) async {
+          if (request.url.path.endsWith('manifest.json')) {
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(jsonEncode(signed.signedMap))),
+              200,
+            );
+          }
+          Stream<List<int>> slowChunks() async* {
+            yield chunk1;
+            await gate.future;
+            yield chunk2;
+          }
+          return http.StreamedResponse(
+            slowChunks(),
+            200,
+            contentLength: sampleBytes.length,
+          );
+        }),
+        bridge: bridge,
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: signed.verifier.asVerifier(),
+      );
+
+      final container = ProviderContainer(
+        overrides: [appUpdateServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(updateStateProvider.notifier);
+      expect(await notifier.checkForUpdates(isManual: true), isTrue);
+
+      // Cancel mid-download
+      final downloadFuture = notifier.startDownloadAndInstall();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(container.read(updateStateProvider).status, UpdateStatus.downloading);
+      notifier.cancelDownload();
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+      await downloadFuture;
+      expect(container.read(updateStateProvider).status, UpdateStatus.updateCancelled);
+
+      // Complete a full download and verify installReadyApk invokes verifyPreparedApk
+      final fullService = AppUpdateService(
+        clientFactory: () => MockClient.streaming((request, bodyStream) async {
+          if (request.url.path.endsWith('manifest.json')) {
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(jsonEncode(signed.signedMap))),
+              200,
+            );
+          }
+          return http.StreamedResponse(
+            Stream.value(sampleBytes),
+            200,
+            contentLength: sampleBytes.length,
+          );
+        }),
+        bridge: bridge,
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: signed.verifier.asVerifier(),
+      );
+
+      final container2 = ProviderContainer(
+        overrides: [appUpdateServiceProvider.overrideWithValue(fullService)],
+      );
+      addTearDown(container2.dispose);
+
+      final notifier2 = container2.read(updateStateProvider.notifier);
+      expect(await notifier2.checkForUpdates(isManual: true), isTrue);
+      await notifier2.startDownloadAndInstall();
+      expect(container2.read(updateStateProvider).status, UpdateStatus.awaitingPermission);
+      final preparedPath = container2.read(updateStateProvider).verifiedApkPath!;
+      expect(await File(preparedPath).exists(), isTrue);
+
+      // With availableUpdate != null and valid APK, granting permission & installReadyApk verifies and installs
+      bridge.canInstall = true;
+      await notifier2.installReadyApk();
+      expect(container2.read(updateStateProvider).status, UpdateStatus.installing);
+      expect(bridge.installedPath, preparedPath);
     });
   });
 
@@ -458,29 +621,36 @@ void main() {
 
     testWidgets('AppUpdateDialog renders mandatory update without Later button',
         (tester) async {
-      final manifest = UpdateManifest.fromJson(
-        validManifestJson(versionCode: 5, versionName: '2.0.0', minSupported: 4),
-      );
-      final bridge = FakeAndroidUpdateBridge(
-        appInfo: const AppVersionInfo(
-          packageName: 'com.example.paws_music',
-          versionName: '1.1.0',
-          versionCode: 2,
-        ),
-      );
-      final service = AppUpdateService(
-        clientFactory: () => MockClient(
-          (_) async => http.Response(jsonEncode(manifest.toJson()), 200),
-        ),
-        bridge: bridge,
-      );
+      final container = await tester.runAsync(() async {
+        final signed = await signManifestWithEphemeralKey(
+          validManifestJson(versionCode: 5, versionName: '2.0.0', minSupported: 4),
+        );
+        final bridge = FakeAndroidUpdateBridge(
+          appInfo: const AppVersionInfo(
+            packageName: 'com.example.paws_music',
+            versionName: '1.1.0',
+            versionCode: 2,
+          ),
+        );
+        final service = AppUpdateService(
+          clientFactory: () => MockClient(
+            (_) async => http.Response(jsonEncode(signed.signedMap), 200),
+          ),
+          bridge: bridge,
+          signatureVerifier: signed.verifier.asVerifier(),
+        );
 
-      final container = ProviderContainer(
-        overrides: [appUpdateServiceProvider.overrideWithValue(service)],
-      );
-      addTearDown(container.dispose);
-
-      await container.read(updateStateProvider.notifier).checkForUpdates(isManual: true);
+        final c = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            settingsRepositoryProvider.overrideWithValue(settingsRepo),
+            appUpdateServiceProvider.overrideWithValue(service),
+          ],
+        );
+        await c.read(updateStateProvider.notifier).checkForUpdates(isManual: true);
+        return c;
+      });
+      addTearDown(container!.dispose);
 
       await tester.pumpWidget(
         UncontrolledProviderScope(

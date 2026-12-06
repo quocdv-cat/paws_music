@@ -53,3 +53,20 @@ app.*.map.json
 /android/.tmp/
 /android/android/
 /android/*.iml
+
+# Release signing secrets (never commit)
+key.properties
+android/key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pepk
+*.pk8
+
+# OTA manifest signing private keys (never commit)
+*.ed25519
+*.ed25519.key
+*ota*private*.key
+*ota*signing*.pem
+ota-private-key*

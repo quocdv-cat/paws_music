@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/update/app_update_service.dart';
+import '../core/services/update/ota_manifest_verifier.dart';
 import '../core/services/update/update_models.dart';
 
 final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
-  final service = AppUpdateService();
+  final service = AppUpdateService(
+    signatureVerifier:
+        Ed25519ManifestVerifier(keyRing: OtaKeyRing.production()).asVerifier(),
+    requireManifestSignature: true,
+  );
   ref.onDispose(service.cancelActiveDownload);
   return service;
 });
@@ -229,6 +234,41 @@ class UpdateNotifier extends Notifier<UpdateState> {
         clearError: true,
       );
       return;
+    }
+
+    final availableUpdate = state.availableUpdate;
+    if (availableUpdate != null) {
+      try {
+        final currentVersion =
+            state.currentVersion ?? await _service.getCurrentVersionInfo();
+        if (!ref.mounted) return;
+        await _service.verifyPreparedApk(
+          apkPath: apkPath,
+          manifest: availableUpdate,
+          currentVersion: currentVersion,
+        );
+        if (!ref.mounted) return;
+      } on AppUpdateException catch (e) {
+        if (!ref.mounted) return;
+        state = state.copyWith(
+          status: UpdateStatus.error,
+          errorType: e.type,
+          errorMessage: e.message,
+          clearVerifiedApkPath: true,
+          canRetry: true,
+        );
+        return;
+      } catch (e) {
+        if (!ref.mounted) return;
+        state = state.copyWith(
+          status: UpdateStatus.error,
+          errorType: UpdateErrorType.unknown,
+          errorMessage: 'Failed to verify APK before installation: $e',
+          clearVerifiedApkPath: true,
+          canRetry: true,
+        );
+        return;
+      }
     }
 
     state = state.copyWith(

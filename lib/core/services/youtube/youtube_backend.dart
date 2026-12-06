@@ -48,7 +48,7 @@ class YouTubeBackend {
   final YouTubeAuthService _authService;
   final YouTubeInnerTubeService _innerTubeService;
   final YouTubeMusicService _musicService;
-  final StreamResolverFn? streamResolverOverride;
+  StreamResolverFn? streamResolverOverride;
   void Function(YouTubeInnerTubeException error)? onAuthExpired;
 
   final StreamController<YouTubeInnerTubeException> _authExpiredController =

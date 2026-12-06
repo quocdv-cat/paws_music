@@ -10,6 +10,7 @@ import '../models/song.dart';
 import '../providers/database_provider.dart';
 import '../providers/discovery_provider.dart';
 import '../providers/music_library_provider.dart';
+import '../providers/player_provider.dart';
 import 'artwork_image.dart';
 
 Future<bool> showEditSongTagsDialog(
@@ -174,6 +175,34 @@ class _EditSongTagsDialogState extends ConsumerState<_EditSongTagsDialog> {
             artworkPath: persistedArtworkPath,
             clearArtwork: _artworkCleared,
           );
+
+      final effectiveArtwork = _artworkCleared
+          ? null
+          : (persistedArtworkPath ?? widget.song.artworkPath);
+      final updatedSong = Song(
+        id: widget.song.id,
+        title: title,
+        artist: artist,
+        album: album,
+        albumArtist: albumArtist,
+        genre: genre,
+        year: year,
+        trackNumber: track,
+        discNumber: disc,
+        duration: widget.song.duration,
+        filePath: widget.song.filePath,
+        fileName: widget.song.fileName,
+        format: widget.song.format,
+        bitrate: widget.song.bitrate,
+        sampleRate: widget.song.sampleRate,
+        fileSize: widget.song.fileSize,
+        artworkPath: effectiveArtwork,
+        dateAdded: widget.song.dateAdded,
+        lastPlayed: widget.song.lastPlayed,
+        playCount: widget.song.playCount,
+        isFavorite: widget.song.isFavorite,
+      );
+      ref.read(audioPlayerServiceProvider).updateSongMetadata(updatedSong);
 
       if (!mounted) return;
       ref.invalidate(librarySongsProvider);

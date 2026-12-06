@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'android_update_bridge.dart';
+import 'ota_manifest_verifier.dart';
 import 'update_models.dart';
 
 class AppUpdateException implements Exception {
@@ -53,11 +56,30 @@ class AppUpdateService {
     http.Client Function()? clientFactory,
     AndroidUpdateBridge? bridge,
     Future<Directory> Function()? cacheDirProvider,
-    this.signatureVerifier,
-    this.requireManifestSignature = false,
+    ManifestSignatureVerifier? signatureVerifier,
+    bool requireManifestSignature = true,
+    DateTime Function()? clock,
   })  : _clientFactory = clientFactory ?? http.Client.new,
         _bridge = bridge ?? MethodChannelAndroidUpdateBridge(),
-        _cacheDirProvider = cacheDirProvider ?? getTemporaryDirectory;
+        _cacheDirProvider = cacheDirProvider ?? getTemporaryDirectory,
+        _clock = clock ?? DateTime.now,
+        requireManifestSignature =
+            kReleaseMode ? true : requireManifestSignature {
+    if (signatureVerifier != null) {
+      this.signatureVerifier = signatureVerifier;
+      _defaultManifestVerifier = null;
+    } else if (this.requireManifestSignature) {
+      final defaultVerifier = Ed25519ManifestVerifier(
+        keyRing: OtaKeyRing.production(),
+        clock: _clock,
+      );
+      _defaultManifestVerifier = defaultVerifier;
+      this.signatureVerifier = defaultVerifier.asVerifier();
+    } else {
+      _defaultManifestVerifier = null;
+      this.signatureVerifier = null;
+    }
+  }
 
   static const String defaultManifestUrl =
       'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json';
@@ -68,18 +90,25 @@ class AppUpdateService {
       'app_update_dismissed_version_code';
 
   static const int _extraStorageBufferBytes = 20 * 1024 * 1024; // 20 MB
+  static const int maxManifestBytes = 256 * 1024; // 256 KB
   static const int maxApkSizeBytes = 250 * 1024 * 1024; // 250 MB
   static const int maxRedirects = 5;
+  static const Set<String> _allowedRequestHeaders = {
+    'accept',
+    'cache-control',
+    'user-agent',
+  };
 
   final http.Client Function() _clientFactory;
   final AndroidUpdateBridge _bridge;
   final Future<Directory> Function() _cacheDirProvider;
-  final ManifestSignatureVerifier? signatureVerifier;
+  final DateTime Function() _clock;
+  late final ManifestSignatureVerifier? signatureVerifier;
+  late final Ed25519ManifestVerifier? _defaultManifestVerifier;
   final bool requireManifestSignature;
 
   http.Client? _activeDownloadClient;
-  File? _activePartFile;
-  File? _activeFinalApkFile;
+  File? _activeStagingFile;
   bool _cancelRequested = false;
 
   AndroidUpdateBridge get bridge => _bridge;
@@ -87,6 +116,7 @@ class AppUpdateService {
   Future<AppVersionInfo> getCurrentVersionInfo() => _bridge.getAppInfo();
 
   Future<String> getManifestUrl() async {
+    if (kReleaseMode) return defaultManifestUrl;
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_keyManifestUrl);
     if (saved != null && UpdateManifest.isValidUpdateUrl(saved)) {
@@ -96,6 +126,12 @@ class AppUpdateService {
   }
 
   Future<void> setManifestUrl(String url) async {
+    if (kReleaseMode) {
+      throw const AppUpdateException(
+        UpdateErrorType.invalidDownloadUrl,
+        'Custom manifest URLs are disabled in release builds.',
+      );
+    }
     final trimmed = url.trim();
     if (!UpdateManifest.isValidUpdateUrl(trimmed)) {
       throw const AppUpdateException(
@@ -159,8 +195,15 @@ class AppUpdateService {
     Map<String, String> headers = const {},
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    final safeHeaders = <String, String>{
+      for (final entry in headers.entries)
+        if (_allowedRequestHeaders.contains(entry.key.toLowerCase()))
+          entry.key: entry.value,
+    };
+
     var currentUri = initialUri;
     var hops = 0;
+    final visitedUris = <String>{};
 
     while (true) {
       if (!UpdateManifest.isValidUpdateUrl(currentUri.toString())) {
@@ -170,10 +213,12 @@ class AppUpdateService {
         );
       }
 
+      visitedUris.add(currentUri.toString());
+
       final request = http.Request('GET', currentUri)
         ..followRedirects = false
         ..maxRedirects = 0
-        ..headers.addAll(headers);
+        ..headers.addAll(safeHeaders);
 
       final response = await client.send(request).timeout(timeout);
       if (!_isRedirectStatus(response.statusCode)) {
@@ -195,6 +240,13 @@ class AppUpdateService {
         throw AppUpdateException(
           UpdateErrorType.invalidDownloadUrl,
           'Redirect target URL is not allowed: ${nextUri.host}',
+        );
+      }
+
+      if (visitedUris.contains(nextUri.toString())) {
+        throw const AppUpdateException(
+          UpdateErrorType.downloadFailed,
+          'Redirect loop detected while contacting update server.',
         );
       }
 
@@ -231,29 +283,52 @@ class AppUpdateService {
         },
         timeout: const Duration(seconds: 12),
       );
-      final response = await http.Response.fromStream(streamed)
-          .timeout(const Duration(seconds: 12));
 
-      if (response.statusCode == 404) {
+      if (streamed.statusCode == 404) {
+        await streamed.stream.drain<void>().catchError((_) {});
         throw const AppUpdateException(
           UpdateErrorType.manifestNotFound,
           'Update manifest was not found on the server (HTTP 404).',
         );
       }
-      if (response.statusCode >= 500) {
+      if (streamed.statusCode >= 500) {
+        await streamed.stream.drain<void>().catchError((_) {});
         throw AppUpdateException(
           UpdateErrorType.serverUnreachable,
-          'GitHub update server returned HTTP ${response.statusCode}.',
+          'GitHub update server returned HTTP ${streamed.statusCode}.',
         );
       }
-      if (response.statusCode != 200) {
+      if (streamed.statusCode != 200) {
+        await streamed.stream.drain<void>().catchError((_) {});
         throw AppUpdateException(
           UpdateErrorType.serverUnreachable,
-          'Unexpected server response (HTTP ${response.statusCode}).',
+          'Unexpected server response (HTTP ${streamed.statusCode}).',
         );
       }
 
-      final decoded = jsonDecode(response.body);
+      if (streamed.contentLength != null &&
+          streamed.contentLength! > maxManifestBytes) {
+        await streamed.stream.drain<void>().catchError((_) {});
+        throw const AppUpdateException(
+          UpdateErrorType.invalidManifest,
+          'Update manifest exceeds maximum allowed size.',
+        );
+      }
+
+      final bytesBuilder = BytesBuilder(copy: false);
+      await for (final chunk
+          in streamed.stream.timeout(const Duration(seconds: 12))) {
+        if (bytesBuilder.length + chunk.length > maxManifestBytes) {
+          throw const AppUpdateException(
+            UpdateErrorType.invalidManifest,
+            'Update manifest exceeds maximum allowed size.',
+          );
+        }
+        bytesBuilder.add(chunk);
+      }
+
+      final rawBody = utf8.decode(bytesBuilder.takeBytes());
+      final decoded = jsonDecode(rawBody);
       if (decoded is! Map<String, dynamic>) {
         throw const AppUpdateException(
           UpdateErrorType.invalidManifest,
@@ -262,10 +337,32 @@ class AppUpdateService {
       }
 
       final manifest = UpdateManifest.fromJson(decoded);
+
+      if (manifest.expiresAt != null &&
+          _clock().toUtc().isAfter(manifest.expiresAt!)) {
+        throw const AppUpdateException(
+          UpdateErrorType.invalidManifest,
+          'Update manifest has expired.',
+        );
+      }
+
+      final defaultVerifier = _defaultManifestVerifier;
       final verifier = signatureVerifier;
-      if (verifier != null) {
+      if (defaultVerifier != null) {
+        final sigResult = await defaultVerifier.verifyManifest(
+          manifest,
+          rawJson: decoded,
+        );
+        if (!sigResult.isValid) {
+          throw AppUpdateException(
+            UpdateErrorType.invalidManifest,
+            sigResult.failureReason ??
+                'Manifest cryptographic signature verification failed.',
+          );
+        }
+      } else if (verifier != null) {
         final sigValid = await verifier(
-          response.body,
+          rawBody,
           manifest,
           decoded,
         );
@@ -318,7 +415,7 @@ class AppUpdateService {
   Future<UpdateCheckResult> checkForUpdates({String? urlOverride}) async {
     final current = await getCurrentVersionInfo();
     final manifest = await fetchManifest(urlOverride: urlOverride);
-    final now = DateTime.now();
+    final now = _clock();
     await _saveLastCheckedAt(now);
 
     final evaluation = evaluateUpdate(current, manifest);
@@ -338,6 +435,34 @@ class AppUpdateService {
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  Future<void> _cleanupStaleStagingFiles(Directory updatesDir) async {
+    try {
+      if (!await updatesDir.exists()) return;
+      await for (final entity in updatesDir.list()) {
+        if (entity is File) {
+          final name = p.basename(entity.path);
+          if (name.endsWith('.staging.apk') || name.endsWith('.part')) {
+            await _safeDelete(entity);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _cleanupObsoleteApkFiles(
+    Directory updatesDir, {
+    required String keepPath,
+  }) async {
+    try {
+      if (!await updatesDir.exists()) return;
+      await for (final entity in updatesDir.list()) {
+        if (entity is File && !p.equals(entity.path, keepPath)) {
+          await _safeDelete(entity);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> cleanupUpdateFiles() async {
@@ -360,15 +485,10 @@ class AppUpdateService {
     _cancelRequested = true;
     _activeDownloadClient?.close();
     _activeDownloadClient = null;
-    final partFile = _activePartFile;
-    final finalApkFile = _activeFinalApkFile;
-    _activePartFile = null;
-    _activeFinalApkFile = null;
-    if (partFile != null) {
-      await _safeDelete(partFile);
-    }
-    if (finalApkFile != null) {
-      await _safeDelete(finalApkFile);
+    final stagingFile = _activeStagingFile;
+    _activeStagingFile = null;
+    if (stagingFile != null) {
+      await _safeDelete(stagingFile);
     }
     if (verifiedApkPath != null && verifiedApkPath.isNotEmpty) {
       await _safeDelete(File(verifiedApkPath));
@@ -391,6 +511,87 @@ class AppUpdateService {
     });
   }
 
+  Future<void> _verifyApkChecksumAndPackage({
+    required File file,
+    required UpdateManifest manifest,
+    required AppVersionInfo currentVersion,
+    bool checkCancellation = false,
+  }) async {
+    final actualSha256 = await computeFileSha256(file.path);
+    if (checkCancellation && _cancelRequested) {
+      await _safeDelete(file);
+      throw const AppUpdateException(
+        UpdateErrorType.installCancelled,
+        'Download cancelled by user.',
+      );
+    }
+    if (actualSha256.toUpperCase() != manifest.sha256.toUpperCase()) {
+      await _safeDelete(file);
+      throw const AppUpdateException(
+        UpdateErrorType.checksumMismatch,
+        'SHA-256 verification failed. The downloaded APK was deleted for your safety.',
+      );
+    }
+
+    final pkgVerify = await _bridge.verifyApkPackage(file.path);
+    if (checkCancellation && _cancelRequested) {
+      await _safeDelete(file);
+      throw const AppUpdateException(
+        UpdateErrorType.installCancelled,
+        'Download cancelled by user.',
+      );
+    }
+    if (!pkgVerify.isValid ||
+        !pkgVerify.packageNameMatches ||
+        !pkgVerify.signatureCompatible) {
+      await _safeDelete(file);
+      throw AppUpdateException(
+        UpdateErrorType.incompatibleApk,
+        pkgVerify.errorReason ??
+            'APK package identity or signature is incompatible with the installed app.',
+      );
+    }
+
+    if (pkgVerify.versionCode == null ||
+        pkgVerify.versionCode! <= currentVersion.versionCode ||
+        pkgVerify.versionCode! != manifest.versionCode) {
+      await _safeDelete(file);
+      throw AppUpdateException(
+        UpdateErrorType.incompatibleApk,
+        'APK versionCode (${pkgVerify.versionCode}) does not match expected update version (${manifest.versionCode}).',
+      );
+    }
+  }
+
+  Future<void> verifyPreparedApk({
+    required String apkPath,
+    required UpdateManifest manifest,
+    required AppVersionInfo currentVersion,
+  }) async {
+    final file = File(apkPath);
+    if (!await file.exists()) {
+      throw const AppUpdateException(
+        UpdateErrorType.downloadInterrupted,
+        'Prepared APK file is missing. Please download the update again.',
+      );
+    }
+
+    final actualSize = await file.length();
+    if (actualSize <= 0 || actualSize != manifest.fileSize) {
+      await _safeDelete(file);
+      throw const AppUpdateException(
+        UpdateErrorType.downloadInterrupted,
+        'Prepared APK size does not match manifest. Please download again.',
+      );
+    }
+
+    await _verifyApkChecksumAndPackage(
+      file: file,
+      manifest: manifest,
+      currentVersion: currentVersion,
+    );
+  }
+
   Future<String> downloadAndVerifyApk({
     required UpdateManifest manifest,
     required AppVersionInfo currentVersion,
@@ -398,6 +599,13 @@ class AppUpdateService {
         onProgress,
     void Function()? onVerifying,
   }) async {
+    if (manifest.versionCode <= currentVersion.versionCode) {
+      throw AppUpdateException(
+        UpdateErrorType.incompatibleApk,
+        'Update versionCode (${manifest.versionCode}) is not newer than installed version (${currentVersion.versionCode}).',
+      );
+    }
+
     if (!UpdateManifest.isValidUpdateUrl(manifest.downloadUrl)) {
       throw const AppUpdateException(
         UpdateErrorType.invalidDownloadUrl,
@@ -414,8 +622,8 @@ class AppUpdateService {
 
     final updatesDir = await _getUpdatesDirectory();
 
-    // Clean old cached updates BEFORE checking available storage
-    await cleanupOldDownloads();
+    // Clean only stale staging/partial downloads BEFORE checking available storage
+    await _cleanupStaleStagingFiles(updatesDir);
 
     // Fail-closed storage check
     final availableBytes = await _bridge.getAvailableStorageBytes(updatesDir.path);
@@ -427,16 +635,18 @@ class AppUpdateService {
       );
     }
 
-    final partFile = File(
-      p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk.part'),
+    final stagingFile = File(
+      p.join(
+        updatesDir.path,
+        'paws_music_v${manifest.versionCode}_${_clock().microsecondsSinceEpoch}.staging.apk',
+      ),
     );
     final finalApkFile = File(
       p.join(updatesDir.path, 'paws_music_v${manifest.versionCode}.apk'),
     );
 
     _cancelRequested = false;
-    _activePartFile = partFile;
-    _activeFinalApkFile = finalApkFile;
+    _activeStagingFile = stagingFile;
     final client = _clientFactory();
     _activeDownloadClient = client;
 
@@ -471,7 +681,7 @@ class AppUpdateService {
               ? response.contentLength!
               : manifest.fileSize;
 
-      fileSink = partFile.openWrite();
+      fileSink = stagingFile.openWrite();
       var receivedBytes = 0;
       var lastSampleBytes = 0;
       var lastSampleTime = DateTime.now();
@@ -485,10 +695,11 @@ class AppUpdateService {
             'Download cancelled by user.',
           );
         }
-        if (receivedBytes + chunk.length > maxApkSizeBytes) {
+        if (receivedBytes + chunk.length > maxApkSizeBytes ||
+            receivedBytes + chunk.length > manifest.fileSize) {
           throw const AppUpdateException(
             UpdateErrorType.downloadFailed,
-            'APK download exceeded the maximum allowed size limit (250 MB).',
+            'APK download exceeded the expected or maximum allowed size limit.',
           );
         }
         fileSink.add(chunk);
@@ -517,96 +728,47 @@ class AppUpdateService {
         );
       }
 
-      if (!await partFile.exists()) {
+      if (!await stagingFile.exists()) {
         throw const AppUpdateException(
           UpdateErrorType.downloadInterrupted,
           'Downloaded file is missing.',
         );
       }
 
-      final actualSize = await partFile.length();
-      if (actualSize <= 0 ||
-          (manifest.fileSize > 0 &&
-              actualSize < (manifest.fileSize * 0.90).round())) {
-        await _safeDelete(partFile);
+      final actualSize = await stagingFile.length();
+      if (actualSize <= 0 || actualSize != manifest.fileSize) {
+        await _safeDelete(stagingFile);
         throw const AppUpdateException(
           UpdateErrorType.downloadInterrupted,
           'Download was incomplete or corrupted.',
         );
       }
 
-      if (Platform.isWindows && await finalApkFile.exists()) {
-        await finalApkFile.delete();
-      }
-      await partFile.rename(finalApkFile.path);
-
-      if (_cancelRequested) {
-        await _safeDelete(finalApkFile);
-        throw const AppUpdateException(
-          UpdateErrorType.installCancelled,
-          'Download cancelled by user.',
-        );
-      }
-
-      // Verification Phase
+      // Verification Phase (on stagingFile BEFORE touching finalApkFile)
       onVerifying?.call();
 
-      final actualSha256 = await computeFileSha256(finalApkFile.path);
-      if (_cancelRequested) {
-        await _safeDelete(finalApkFile);
-        throw const AppUpdateException(
-          UpdateErrorType.installCancelled,
-          'Download cancelled by user.',
-        );
-      }
-      if (actualSha256.toUpperCase() != manifest.sha256.toUpperCase()) {
-        await _safeDelete(finalApkFile);
-        throw const AppUpdateException(
-          UpdateErrorType.checksumMismatch,
-          'SHA-256 verification failed. The downloaded APK was deleted for your safety.',
-        );
-      }
+      await _verifyApkChecksumAndPackage(
+        file: stagingFile,
+        manifest: manifest,
+        currentVersion: currentVersion,
+        checkCancellation: true,
+      );
 
-      final pkgVerify = await _bridge.verifyApkPackage(finalApkFile.path);
-      if (_cancelRequested) {
-        await _safeDelete(finalApkFile);
-        throw const AppUpdateException(
-          UpdateErrorType.installCancelled,
-          'Download cancelled by user.',
-        );
+      // Promote verified stagingFile -> finalApkFile
+      if (await finalApkFile.exists()) {
+        await finalApkFile.delete();
       }
-      if (!pkgVerify.isValid ||
-          !pkgVerify.packageNameMatches ||
-          !pkgVerify.signatureCompatible) {
-        await _safeDelete(finalApkFile);
-        throw AppUpdateException(
-          UpdateErrorType.incompatibleApk,
-          pkgVerify.errorReason ??
-              'APK package identity or signature is incompatible with the installed app.',
-        );
-      }
-
-      // Fail-closed versionCode check
-      if (pkgVerify.versionCode == null ||
-          pkgVerify.versionCode! <= currentVersion.versionCode ||
-          pkgVerify.versionCode! != manifest.versionCode) {
-        await _safeDelete(finalApkFile);
-        throw AppUpdateException(
-          UpdateErrorType.incompatibleApk,
-          'APK versionCode (${pkgVerify.versionCode}) does not match expected update version (${manifest.versionCode}).',
-        );
-      }
+      await stagingFile.rename(finalApkFile.path);
+      await _cleanupObsoleteApkFiles(updatesDir, keepPath: finalApkFile.path);
 
       return finalApkFile.path;
     } on AppUpdateException {
       await _safeCloseSink(fileSink);
-      await _safeDelete(partFile);
-      await _safeDelete(finalApkFile);
+      await _safeDelete(stagingFile);
       rethrow;
     } on SocketException {
       await _safeCloseSink(fileSink);
-      await _safeDelete(partFile);
-      await _safeDelete(finalApkFile);
+      await _safeDelete(stagingFile);
       if (_cancelRequested) {
         throw const AppUpdateException(
           UpdateErrorType.installCancelled,
@@ -619,16 +781,14 @@ class AppUpdateService {
       );
     } on TimeoutException {
       await _safeCloseSink(fileSink);
-      await _safeDelete(partFile);
-      await _safeDelete(finalApkFile);
+      await _safeDelete(stagingFile);
       throw const AppUpdateException(
         UpdateErrorType.timeout,
         'Download timed out.',
       );
     } on http.ClientException catch (e) {
       await _safeCloseSink(fileSink);
-      await _safeDelete(partFile);
-      await _safeDelete(finalApkFile);
+      await _safeDelete(stagingFile);
       if (_cancelRequested) {
         throw const AppUpdateException(
           UpdateErrorType.installCancelled,
@@ -641,8 +801,7 @@ class AppUpdateService {
       );
     } catch (e) {
       await _safeCloseSink(fileSink);
-      await _safeDelete(partFile);
-      await _safeDelete(finalApkFile);
+      await _safeDelete(stagingFile);
       if (_cancelRequested) {
         throw const AppUpdateException(
           UpdateErrorType.installCancelled,
@@ -655,8 +814,7 @@ class AppUpdateService {
       );
     } finally {
       _activeDownloadClient = null;
-      _activePartFile = null;
-      _activeFinalApkFile = null;
+      _activeStagingFile = null;
       client.close();
     }
   }

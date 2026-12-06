@@ -2,17 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:just_audio_background/just_audio_background.dart';
 import 'package:paws_music/app.dart';
+import 'package:paws_music/core/services/audio/paws_audio_handler.dart';
 
 Future<void> main() async {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.paws_music.channel.audio',
-    androidNotificationChannelName: 'Pawse',
-    androidNotificationOngoing: true,
-  );
+  await PawsMediaSessionService.init();
 
   testWidgets('App launches cleanly and switches primary navigation tabs without exceptions', (
     tester,

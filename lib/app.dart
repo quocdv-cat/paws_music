@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
 import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
@@ -25,12 +27,35 @@ class App extends ConsumerStatefulWidget {
 }
 
 class _AppState extends ConsumerState<App> {
+  StreamSubscription<bool>? _notificationClickSub;
+
   @override
   void initState() {
     super.initState();
+    if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        _notificationClickSub =
+            AudioService.notificationClicked.listen((clicked) {
+          if (!mounted || !clicked) return;
+          final song = ref.read(audioPlayerServiceProvider).currentState.currentSong;
+          if (song == null) return;
+          final currentPath =
+              AppRouter.router.routerDelegate.currentConfiguration.uri.path;
+          if (currentPath != AppRoutes.player) {
+            AppRouter.router.push(AppRoutes.player);
+          }
+        });
+      } catch (_) {}
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_runStartupTasks());
     });
+  }
+
+  @override
+  void dispose() {
+    _notificationClickSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _runStartupTasks() async {

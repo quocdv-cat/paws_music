@@ -1,16 +1,18 @@
 {
-  "versionCode": 13,
-  "versionName": "1.8.1",
+  "schemaVersion": 1,
+  "versionCode": 14,
+  "versionName": "1.8.2",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.1/app-release.apk",
-  "sha256": "514E4B394DE89CD2C2FFA373838AE08FDED26C609CE60CFEBA255BC68DECCD40",
-  "fileSize": 76944504,
-  "releaseDate": "2026-12-05",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.2/app-release.apk",
+  "sha256": "30F74B95CE80052DF0E7549DF4A42E1A05166557DC9BE9CADC743C06469CB9DC",
+  "fileSize": 77228881,
+  "releaseDate": "2026-12-06",
   "changelog": [
-    "Hoàn thiện chuẩn hóa âm lượng ReplayGain (ID3v2/FLAC/OGG/M4A) kết hợp YouTube Music loudnessDb, Crossfade cuối bài mượt mà và Smart Queue (Auto-Radio)",
-    "Nâng cấp Smart Playlist Rule Builder đánh giá SQL/Drift linh hoạt (lọc track lỗi duration <= 0), đồng thời chuẩn hóa ngưỡng ghi nhận lượt nghe PlaybackTracker & chống ghi SQLite dồn dập khi tua nhanh",
-    "Thêm tab Statistics & Insights với chuỗi ngày nghe (streak), giờ cao điểm và biểu đồ Listening Activity 14 ngày (CustomPainter)",
-    "Tối ưu GPU màn hình phát nhạc/lời bài hát (giảm BackdropFilter lồng nhau), bổ sung DynamicArtworkPaletteService LRU 32 mục đồng bộ MiniPlayer, cử chỉ vuốt đóng / double-tap ±10s và ShimmerSkeleton",
-    "Mở rộng Edit Tags (Album Artist, Disc #, chọn ảnh bìa tùy chỉnh) cùng hệ thống AppLogger xoay vòng 256 KB tự ẩn dữ liệu nhạy cảm và mục Diagnostic Logs trong Cài đặt"
-  ]
+    "Hoàn thiện thông báo phát nhạc MediaStyle & điều khiển màn hình khóa Android qua audio_service (ảnh bìa fallback, Play/Pause/Next/Previous, tai nghe Bluetooth và khôi phục phát từ trạng thái dừng)",
+    "Chuẩn hóa ký bản phát hành Android fail-closed với production keystore thật cùng quy trình CI/CD GitHub Actions",
+    "Bảo mật cập nhật OTA bằng chữ ký số Ed25519 ghim public key (paws-ota-2026-01), kiểm tra schema/URL/redirect chặt chẽ, chống hạ cấp và xác minh APK trước khi cài đặt"
+  ],
+  "signatureAlgorithm": "ed25519",
+  "signingKeyId": "paws-ota-2026-01",
+  "manifestSignature": "5ap3D0e6QcAIgFdfUbtxGFKmEdh/iwGScp/13qTgAdkwr+ME0dPmMA1NIKedftPB04IOcHD2QWZMJSlFvtYxCg=="
 }

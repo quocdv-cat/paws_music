@@ -38,12 +38,14 @@ class MainActivity : AudioServiceActivity() {
     private var pendingYtmLoginResult: MethodChannel.Result? = null
     private val mediaScanExecutor = Executors.newSingleThreadExecutor()
     private var audioEffectsManager: AudioEffectsManager? = null
+    private var mediaArtworkHelper: MediaArtworkHelper? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
         SecureSessionStore(applicationContext).register(flutterEngine)
         audioEffectsManager = AudioEffectsManager().also { it.register(flutterEngine) }
+        mediaArtworkHelper = MediaArtworkHelper(applicationContext).also { it.register(flutterEngine) }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -170,14 +172,25 @@ class MainActivity : AudioServiceActivity() {
                         }
                         try {
                             val file = File(apkPath)
-                            if (!file.exists() || file.length() <= 0L) {
+                            val updatesDirCanonical = File(cacheDir, "updates").canonicalPath
+                            val fileCanonical = file.canonicalPath
+                            if (!fileCanonical.startsWith(updatesDirCanonical + File.separator)) {
+                                result.error(
+                                    "INVALID_PATH",
+                                    "APK path is outside trusted update directory",
+                                    null
+                                )
+                                return@setMethodCallHandler
+                            }
+                            if (!file.exists() || !file.isFile || file.length() <= 0L) {
                                 result.error("MISSING_FILE", "APK file does not exist", null)
                                 return@setMethodCallHandler
                             }
+                            val canonicalFile = File(fileCanonical)
                             val uri = FileProvider.getUriForFile(
                                 this,
                                 "${applicationContext.packageName}.app_updater.fileprovider",
-                                file
+                                canonicalFile
                             )
                             val intent = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(uri, "application/vnd.android.package-archive")
@@ -281,12 +294,12 @@ class MainActivity : AudioServiceActivity() {
     private fun verifyApkInternal(apkPath: String): Map<String, Any?> {
         return try {
             val file = File(apkPath)
-            if (!file.exists() || file.length() <= 0L) {
+            if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
                 return mapOf(
                     "isValid" to false,
                     "packageNameMatches" to false,
                     "signatureCompatible" to false,
-                    "errorReason" to "APK file is missing or empty"
+                    "errorReason" to "APK file is missing, unreadable, or empty"
                 )
             }
 
@@ -463,6 +476,8 @@ class MainActivity : AudioServiceActivity() {
     override fun onDestroy() {
         audioEffectsManager?.release()
         audioEffectsManager = null
+        mediaArtworkHelper?.release()
+        mediaArtworkHelper = null
         mediaScanExecutor.shutdownNow()
         super.onDestroy()
     }

@@ -6,7 +6,6 @@ import 'dart:math' as math;
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:just_audio_background/just_audio_background.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,6 +16,7 @@ import '../youtube/youtube_music_service.dart';
 import '../youtube/youtube_stream_proxy.dart';
 import 'equalizer_service.dart';
 import 'native_audio_effects_service.dart';
+import 'notification_artwork_resolver.dart';
 import 'replay_gain_parser.dart';
 
 enum RepeatMode { off, all, one }
@@ -102,6 +102,7 @@ class PlayerStateModel {
     this.isPlaying = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
+    this.bufferedPosition = Duration.zero,
     this.queue = const [],
     this.currentIndex = 0,
     this.shuffleMode = ShuffleMode.off,
@@ -117,6 +118,7 @@ class PlayerStateModel {
   final bool isPlaying;
   final Duration position;
   final Duration duration;
+  final Duration bufferedPosition;
   final List<Song> queue;
   final int currentIndex;
   final ShuffleMode shuffleMode;
@@ -133,6 +135,7 @@ class PlayerStateModel {
     bool? isPlaying,
     Duration? position,
     Duration? duration,
+    Duration? bufferedPosition,
     List<Song>? queue,
     int? currentIndex,
     ShuffleMode? shuffleMode,
@@ -149,6 +152,7 @@ class PlayerStateModel {
       isPlaying: isPlaying ?? this.isPlaying,
       position: position ?? this.position,
       duration: duration ?? this.duration,
+      bufferedPosition: bufferedPosition ?? this.bufferedPosition,
       queue: queue ?? this.queue,
       currentIndex: currentIndex ?? this.currentIndex,
       shuffleMode: shuffleMode ?? this.shuffleMode,
@@ -193,6 +197,10 @@ class AudioPlayerService {
       _equalizerDeviceParamsController.stream;
   EqualizerDeviceParams get currentEqualizerDeviceParams =>
       _equalizerDeviceParamsController.value;
+
+  final _enableNotificationController = BehaviorSubject<bool>.seeded(true);
+  Stream<bool> get enableNotificationStream =>
+      _enableNotificationController.stream.distinct();
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   bool _isDisposed = false;
@@ -326,6 +334,20 @@ class AudioPlayerService {
   double get currentReplayGainDb => _currentReplayGainDb;
   double get currentReplayGainMultiplier => _currentReplayGainMultiplier;
   bool get isEndOfTrackCrossfading => _endOfTrackCrossfadeActive;
+
+  /// Returns true when advancing to a next track is available (either later in
+  /// the queue/shuffled order, when Repeat All wraps, or when Smart Queue is
+  /// enabled).
+  bool get hasNextTrack {
+    if (_queue.isEmpty) return false;
+    final s = _stateController.value;
+    if (s.repeatMode == RepeatMode.all || _smartQueueEnabled) return true;
+    if (s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty) {
+      final pos = _shuffledIndices.indexOf(s.currentIndex);
+      return pos >= 0 && pos + 1 < _shuffledIndices.length;
+    }
+    return s.currentIndex + 1 < _queue.length;
+  }
 
   @visibleForTesting
   double get currentAppliedVolumeForTest => _lastAppliedPlayerVolume;
@@ -493,6 +515,21 @@ class AudioPlayerService {
               _stateController.value.copyWith(lastError: sanitized),
             );
           },
+        ),
+      );
+
+      _subscriptions.add(
+        _player.bufferedPositionStream.listen(
+          (buffered) {
+            final s = _stateController.value;
+            if (buffered == s.bufferedPosition) return;
+            final deltaMs =
+                (buffered.inMilliseconds - s.bufferedPosition.inMilliseconds)
+                    .abs();
+            if (buffered != Duration.zero && deltaMs < 250) return;
+            _emitState(s.copyWith(bufferedPosition: buffered));
+          },
+          onError: (Object error, StackTrace stackTrace) {},
         ),
       );
 
@@ -692,6 +729,9 @@ class AudioPlayerService {
         _autoPlay = prefs.getBool('settings_auto_play') ?? true;
         _enableNotification =
             prefs.getBool('settings_enable_notification') ?? true;
+        if (!_enableNotificationController.isClosed) {
+          _enableNotificationController.add(_enableNotification);
+        }
 
         _gaplessPlayback = prefs.getBool(_keyAdvGapless) ?? true;
         _volumeNormalization = prefs.getBool(_keyAdvVolumeNorm) ?? false;
@@ -1199,6 +1239,9 @@ class AudioPlayerService {
     }
     if (enableNotification != null) {
       _enableNotification = enableNotification;
+      if (!_enableNotificationController.isClosed) {
+        _enableNotificationController.add(enableNotification);
+      }
     }
     if (rememberQueue != null) {
       _rememberQueue = rememberQueue;
@@ -1652,16 +1695,6 @@ class AudioPlayerService {
     );
   }
 
-  Uri? _resolveArtUri(Song song) {
-    final raw = song.artworkPath?.trim();
-    if (raw == null || raw.isEmpty) return null;
-    return (raw.startsWith('content://') ||
-            raw.startsWith('http://') ||
-            raw.startsWith('https://'))
-        ? Uri.parse(raw)
-        : Uri.file(raw);
-  }
-
   Uri _resolveLocalOrDirectUri(Song song) {
     if (song.filePath.startsWith('content://') ||
         song.filePath.startsWith('http://') ||
@@ -1671,44 +1704,13 @@ class AudioPlayerService {
     return Uri.file(song.filePath);
   }
 
-  MediaItem? _buildNotificationTag(Song song) {
-    final duration =
-        song.duration > 0 ? Duration(milliseconds: song.duration) : null;
-    if (!_enableNotification) {
-      if (Platform.environment.containsKey('FLUTTER_TEST')) {
-        return null;
-      }
-      // just_audio_background casts every AudioSource.tag as MediaItem.
-      // Provide a minimal redacted item on Android so metadata/art stay hidden
-      // without triggering a TypeError inside just_audio_background.
-      return MediaItem(
-        id: song.id,
-        title: 'Pawse',
-        duration: duration,
-      );
-    }
-    return MediaItem(
-      id: song.id,
-      album: song.album,
-      title: song.title,
-      artist: song.artist,
-      duration: duration,
-      artUri: _resolveArtUri(song),
-    );
-  }
-
   AudioSource _buildNeighborAudioSource(Song neighbor) {
-    final tag = _buildNotificationTag(neighbor);
     if (neighbor.filePath.startsWith('ytm://')) {
       return SilenceAudioSource(
         duration: const Duration(milliseconds: 1),
-        tag: tag,
       );
     }
-    return AudioSource.uri(
-      _resolveLocalOrDirectUri(neighbor),
-      tag: tag,
-    );
+    return AudioSource.uri(_resolveLocalOrDirectUri(neighbor));
   }
 
   bool _isLocalOrDirectSong(Song song) => !song.filePath.startsWith('ytm://');
@@ -1957,11 +1959,9 @@ class AudioPlayerService {
         audioUri = _resolveLocalOrDirectUri(song);
       }
 
-      final activeTag = _buildNotificationTag(song);
       final activeSource = AudioSource.uri(
         audioUri,
         headers: streamHeaders.isNotEmpty ? streamHeaders : null,
-        tag: activeTag,
       );
 
       try {
@@ -2006,7 +2006,6 @@ class AudioPlayerService {
           final retrySource = AudioSource.uri(
             retryUri,
             headers: retryHeaders.isNotEmpty ? retryHeaders : null,
-            tag: _buildNotificationTag(song),
           );
           await _setPlayerSourcesForWindow(
             index: index,
@@ -2818,6 +2817,36 @@ class AudioPlayerService {
     await next();
   }
 
+  /// Updates metadata/artwork in the active queue & current playback state so
+  /// edits to the currently playing track propagate live to the UI and
+  /// Android Media Notification / Lock Screen without reloading audio.
+  void updateSongMetadata(Song updatedSong) {
+    if (_isDisposed) return;
+    NotificationArtworkResolver.instance.invalidate(updatedSong.artworkPath);
+
+    var changed = false;
+    for (var i = 0; i < _queue.length; i++) {
+      if (_queue[i].id == updatedSong.id) {
+        NotificationArtworkResolver.instance.invalidate(_queue[i].artworkPath);
+        _queue[i] = updatedSong;
+        changed = true;
+      }
+    }
+
+    final current = _stateController.value;
+    final currentMatches = current.currentSong?.id == updatedSong.id;
+    if (!changed && !currentMatches) return;
+
+    _syncShuffledSongsList();
+    _emitState(
+      current.copyWith(
+        currentSong: currentMatches ? updatedSong : current.currentSong,
+        queue: List.unmodifiable(_queue),
+      ),
+    );
+    unawaited(_saveQueueState());
+  }
+
   void dispose() {
     _isDisposed = true;
     _fadeCancelled = true;
@@ -2834,5 +2863,6 @@ class AudioPlayerService {
     _stateController.close();
     _effectsStatusController.close();
     _equalizerDeviceParamsController.close();
+    _enableNotificationController.close();
   }
 }

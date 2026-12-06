@@ -40,11 +40,13 @@ Trong đó:
 - `fileSize` *(int > 0, bytes)*: Dung lượng chính xác của file APK (dùng để kiểm tra bộ nhớ trống và hiển thị tiến trình).
 
 ### 3. Lưu ý quan trọng về Signing Key (Chữ ký APK)
-- Hiện tại `android/app/build.gradle.kts` đang ký release bằng cấu hình `debug` mặc định (`signingConfigs.getByName("debug")`) và **tuyệt đối không được thay đổi chữ ký giữa các lần phát hành** nếu muốn cập nhật đè mượt mà.
-- Khi chuyển sang sử dụng **Release Keystore cố định** cho các bản phát hành dài hạn:
-  1. Tạo 1 file `upload-keystore.jks` (giữ bí mật, **không commit** vào Git — `.gitignore` đã chặn `*.jks`, `*.keystore`, `key.properties`).
-  2. Khai báo `signingConfigs.create("release")` trong `android/app/build.gradle.kts` đọc từ `android/key.properties`.
-  3. Dùng **cùng một keystore** đó cho mọi bản APK từ đó trở đi để Android xác nhận chữ ký hợp lệ và giữ nguyên toàn bộ dữ liệu người dùng (Drift SQLite, Playlists, Favorites, Lyrics, Settings).
+- `android/app/build.gradle.kts` hiện áp dụng cơ chế **fail-closed release signing**: các bản `release` (`flutter build apk --release`, `flutter build appbundle --release`) **bắt buộc** phải có cấu hình keystore hợp lệ qua file cục bộ `android/key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) hoặc 4 biến môi trường CI (`PAWS_KEYSTORE_PATH`, `PAWS_KEYSTORE_PASSWORD`, `PAWS_KEY_ALIAS`, `PAWS_KEY_PASSWORD`) — tuyệt đối **không fallback sang `debug` signing**.
+- Quy tắc bảo mật & duy trì chữ ký cho các bản phát hành dài hạn:
+  1. Lưu trữ file keystore production (ví dụ `paws-music-release.jks`) **ngoài thư mục Git repository** và sao lưu an toàn — `.gitignore` / `android/.gitignore` đã chặn `key.properties`, `*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `*.pepk`, `*.pk8`.
+  2. Khai báo `android/key.properties` cục bộ (hoặc 4 GitHub Secrets tương ứng cho workflow [`.github/workflows/android-release.yml`](../.github/workflows/android-release.yml)).
+  3. Dùng **cùng một production keystore** cho mọi bản phát hành về sau để Android xác nhận chữ ký hợp lệ và giữ nguyên toàn bộ dữ liệu người dùng (Drift SQLite, Playlists, Favorites, Lyrics, Settings).
+  4. Luôn kiểm tra chữ ký trước khi phát hành bằng `apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk`, đảm bảo chứng chỉ **không phải** `CN=Android Debug` và khớp đúng SHA-256 certificate digest đã cố định.
+- **Lưu ý chuyển đổi một lần từ các bản cũ (`<= 1.8.1`):** Các bản release phát hành trước khi áp dụng production keystore đã dùng chữ ký `debug` mặc định; người dùng nâng cấp từ bản debug-signed cũ lên bản production-signed mới cần gỡ cài đặt bản cũ một lần duy nhất trước khi cài bản mới. Từ bản production-signed trở đi, mọi bản cập nhật sau đều cài đè mượt mà.
 
 ---
 
@@ -53,11 +55,12 @@ Trong đó:
 1. **Chỉnh sửa source code** cho tính năng/sửa lỗi mới và kiểm tra test (`dart analyze`, `flutter test`).
 2. **Tăng `versionCode` và `versionName`** trong `pubspec.yaml`:
    - Ví dụ từ `version: 1.1.0+2` lên `version: 1.2.0+3` (`versionName = 1.2.0`, `versionCode = 3`).
-3. **Build APK Release**:
-   ```bash
+3. **Build và xác minh chữ ký APK Release** (yêu cầu đã cấu hình `android/key.properties` hoặc `PAWS_KEYSTORE_*` / `PAWS_KEY_*`):
+   ```powershell
    flutter build apk --release
+   & "$env:LOCALAPPDATA\Android\Sdk\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs build\app\outputs\flutter-apk\app-release.apk
    ```
-   File xuất ra tại: `build/app/outputs/flutter-apk/app-release.apk`.
+   File xuất ra tại: `build/app/outputs/flutter-apk/app-release.apk` (hoặc dùng workflow GitHub Actions `.github/workflows/android-release.yml` khi push tag `v*`). Kiểm tra `apksigner` xác nhận `Verifies` và đúng `certificate SHA-256 digest` production.
 4. **Tính mã SHA-256 và lấy `fileSize` chính xác** (trên Windows PowerShell):
    ```powershell
    Get-FileHash build\app\outputs\flutter-apk\app-release.apk -Algorithm SHA256
