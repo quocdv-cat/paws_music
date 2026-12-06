@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "versionCode": 14,
-  "versionName": "1.8.2",
+  "versionCode": 15,
+  "versionName": "1.8.3",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.2/app-release.apk",
-  "sha256": "E1C17A361C8A2A13F90A6F819735A6FA69EC728588538BA710430CD2211854A7",
-  "fileSize": 77228665,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.3/app-release.apk",
+  "sha256": "7AA5916B0C9431AD047A5B1F37DAF1CBCA6B7BEA78E4BB304A4D21626BE480CA",
+  "fileSize": 77359573,
   "releaseDate": "2026-12-06",
   "changelog": [
-    "Hoàn thiện thông báo phát nhạc MediaStyle & điều khiển màn hình khóa Android qua audio_service (ảnh bìa fallback, Play/Pause/Next/Previous, tai nghe Bluetooth và khôi phục phát từ trạng thái dừng)",
-    "Chuẩn hóa ký bản phát hành Android fail-closed với production keystore thật cùng quy trình CI/CD GitHub Actions",
-    "Bảo mật cập nhật OTA bằng chữ ký số Ed25519 ghim public key (paws-ota-2026-01), kiểm tra schema/URL/redirect chặt chẽ, chống hạ cấp và xác minh APK trước khi cài đặt"
+    "Tự động tìm kiếm và lưu cache lời bài hát (LrcLib) khi phát bài hát chưa có lyrics local",
+    "Làm mới tab Credits chỉ gồm đúng 4 thông tin chính xác theo từng bài (Nghệ sĩ, Nhạc sĩ, Nhà sản xuất, Bên cung cấp dữ liệu âm nhạc: 311synd.)",
+    "Loại bỏ hoàn toàn Driving Mode khỏi màn hình phát nhạc, tab Credits và menu tùy chọn bài hát"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "pf8trUx81zZLFzfjVnc//T9txENmALUACf9kplweFPsnOGthDJZ+Vwmb+yZgdBaAXS4iK2X8wZ2Mpiqm4KD/DQ=="
+  "manifestSignature": "ihoNyGrjfHulsbkl5VDxEDyQ4x5Y264JozL4mdcpLva8qeHFGVezVW1gvojlkT9hvNxeP1AsLj/2+1hcLYhPDw=="
 }
