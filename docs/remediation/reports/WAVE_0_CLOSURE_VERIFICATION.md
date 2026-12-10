@@ -152,3 +152,24 @@ Recommended execution sequence:
 2. **Complete Interactive R8 Device Smoke (`BAB00016546`):** Manually launch the installed `v1.8.3+15` R8 APK, test local audio playback, library/playlists, Equalizer/AudioEffects, and **Settings $\rightarrow$ Check for updates** to close `PROD-02` physical-device verification.
 3. **Begin Wave 1 Code Remediation in Parallel (Allowed Once Step 1 Is Committed):** Wave 1 items (`YTM-07`, `YTM-01`, `YTM-08`, `YTM-11`/`YTM-12`, `P1-3` key rotation runbook) touch YouTube/proxy/docs paths orthogonal to Wave 0's remaining release/OTA operational steps and will not conflict once Wave 0 sits cleanly in Git history.
 4. **Close Remaining Wave 0 Gate on `v1.8.4` Release Cut (§4.1 #3 & §4.3):** Verify a green `Android Release` workflow run (`P1-1`, `P2-6`, `PROD-02` CI), sign `update/manifest.json` with `expiresAt` ($\le$ 90 days) **before or alongside** enabling `requireExpiresAt: true` in [`lib/providers/update_provider.dart`](../../../lib/providers/update_provider.dart) (`PROD-05`, `P1-2`), and update `FINDINGS_REGISTER.md` + `RELEASE_ACCEPTANCE_CHECKLIST.md` only after all CI, device, and Stage 2 evidence is recorded. *(Broad ProGuard keep-rule tightening remains tracked independently as non-blocking post-Wave-0 hardening in §4.2.)*
+
+
+---
+
+## 7. Addendum (`2026-12-10` — Post-Push CI & Interactive R8 Device Verification)
+
+Following the push of commits `fe246c1` and `5bb9917` to `origin/main`, two of the three mandatory closure blockers in §4.1 were executed and verified:
+
+1. **Blocker #1 Resolved — GitHub Actions CI Verified:**
+   - **`Android CI` (`#48502561720`, Linux, `8m30s`):** [Run `#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720) passed all steps on `5bb9917` (`flutter analyze --no-pub`, `flutter test --no-pub`, debug APK build, `:app:testDebugUnitTest`, and fail-closed signing guard), confirming `PROD-03` on Linux CI.
+   - **`Android Release` dry-run (`#48504309128`, `publish_release=false`, `6m47s`):** [Run `#48504309128`](https://github.com/quocdv-cat/paws_music/actions/runs/48504309128) passed with `Attach assets to GitHub Release` cleanly skipped:
+     - `Verify no local key.properties overrides CI signing secrets`: **PASS** (`P2-6` $\rightarrow$ **`VERIFIED`**).
+     - R8 build produced `app-release.apk` (`78.3MB`, `sha256: 4ff737a5cddbd9731a138897f50670d53c9a9e0d362b8ac03b138368ac220664`) and `app-release.aab` (`76.7MB`, `sha256: 7e44b71798923dac4f1ffe8432daa25e1bc748907889f1e0ad9d4efb339f2f58`).
+     - Parity step output: `PASS: APK and AAB verified with identical pinned production certificate (1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274).` (`P1-1` $\rightarrow$ **`VERIFIED`**).
+
+2. **Blocker #2 Resolved — Interactive R8 Physical-Device Smoke (`BAB00016546`):**
+   - Installed R8 `1.8.3+15` binary exercised interactively via `adb` + `uiautomator`: cold launch (`538 ms`), Drift Library (`Local files: 31 songs`, artists), `Equalizer` (`audio_effects` 5-band active, Bass Boost `0%`), `App Update` check (`You are using the latest version (1.8.3 (Build 15))`), and live Radio stream playback (`SomaFM: Groove Salad`, `PlaybackState state=3`, `AudioTrack player piid:255 state:started`). Mid-session logcat showed zero `FATAL EXCEPTION`, `ClassNotFoundException`, `NoSuchMethodError`, `MissingPluginException`, or `UnsatisfiedLinkError` (`PROD-02` $\rightarrow$ **`VERIFIED`**).
+   - **Separate Non-R8 Hardware Observation:** Playing local `/storage/emulated/0/Music/HVL - MCK (Flac)/08. Đao Của Anh Vừa.flac` on Android 10 (API 29, `targetSdk=36`) failed with `FileNotFoundException: open failed: EACCES (Permission denied)` because `AndroidManifest.xml` omits `android:requestLegacyExternalStorage="true"` (pre-existing Scoped Storage issue for Android 10 local file paths; tracked for Wave 2 local-library remediation). *(Note: USB disconnected right after the Radio `MediaSession` check before running a separate post-Radio pause/logcat capture.)*
+
+3. **Remaining Mandatory Blocker (`1 of 3`):**
+   - **Blocker #3 (`PROD-05`, `P1-2` — OTA `expiresAt` Stage 2):** Still **`FIXED_PENDING_TEST`** / `PARTIALLY COMPLETED` until `v1.8.4` signs `update/manifest.json` with `expiresAt` ($\le$ 90 days) and flips `requireExpiresAt: true` in `lib/providers/update_provider.dart`. See [`WAVE_0_COMPLETION_REPORT_VI.md`](WAVE_0_COMPLETION_REPORT_VI.md) for full Vietnamese summary.
