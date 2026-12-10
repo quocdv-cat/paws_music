@@ -6,6 +6,8 @@ import 'package:cryptography/cryptography.dart';
 
 import 'update_models.dart';
 
+const bool _isReleaseMode = bool.fromEnvironment('dart.vm.product');
+
 /// Canonical deterministic payload builder for Ed25519 OTA manifest signing
 /// and verification.
 class OtaCanonicalPayload {
@@ -138,6 +140,24 @@ class OtaKeyRing {
       String.fromEnvironment('PAWS_OTA_SECONDARY_PUBLIC_KEY_B64');
 
   factory OtaKeyRing.production() {
+    return OtaKeyRing.productionWithOverrides(
+      isReleaseMode: _isReleaseMode,
+      primaryKeyId: _envPrimaryKeyId,
+      primaryPublicKeyB64: _envPrimaryPublicKeyB64,
+      secondaryKeyId: _envSecondaryKeyId,
+      secondaryPublicKeyB64: _envSecondaryPublicKeyB64,
+    );
+  }
+
+  /// Builds the production keyring, gating `--dart-define` override keys
+  /// strictly behind `!isReleaseMode` so release builds trust compiled keys only.
+  factory OtaKeyRing.productionWithOverrides({
+    required bool isReleaseMode,
+    String primaryKeyId = '',
+    String primaryPublicKeyB64 = '',
+    String secondaryKeyId = '',
+    String secondaryPublicKeyB64 = '',
+  }) {
     final combined = <OtaSigningPublicKey>[...pinnedProductionKeys];
 
     void addIfConfigured(String keyId, String publicKeyB64) {
@@ -153,8 +173,10 @@ class OtaKeyRing {
       }
     }
 
-    addIfConfigured(_envPrimaryKeyId, _envPrimaryPublicKeyB64);
-    addIfConfigured(_envSecondaryKeyId, _envSecondaryPublicKeyB64);
+    if (!isReleaseMode) {
+      addIfConfigured(primaryKeyId, primaryPublicKeyB64);
+      addIfConfigured(secondaryKeyId, secondaryPublicKeyB64);
+    }
 
     return OtaKeyRing(
       keys: List<OtaSigningPublicKey>.unmodifiable(combined),

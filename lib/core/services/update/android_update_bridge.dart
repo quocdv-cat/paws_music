@@ -18,27 +18,42 @@ class MethodChannelAndroidUpdateBridge implements AndroidUpdateBridge {
   static const MethodChannel _channel =
       MethodChannel('com.example.paws_music/app_updater');
 
-  static const AppVersionInfo _fallbackInfo = AppVersionInfo(
-    packageName: 'com.example.paws_music',
-    versionName: '1.8.2',
-    versionCode: 14,
-  );
-
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
   @override
   Future<AppVersionInfo> getAppInfo() async {
-    if (!_isAndroid) return _fallbackInfo;
-    try {
-      final result = await _channel.invokeMethod<Map<Object?, Object?>>('getAppInfo');
-      if (result == null) return _fallbackInfo;
-      return AppVersionInfo(
-        packageName: result['packageName'] as String? ?? _fallbackInfo.packageName,
-        versionName: result['versionName'] as String? ?? _fallbackInfo.versionName,
-        versionCode: (result['versionCode'] as num?)?.toInt() ?? _fallbackInfo.versionCode,
+    if (!_isAndroid) {
+      throw const AppVersionUnavailableException(
+        'Installed application version metadata is only available on Android.',
       );
-    } catch (_) {
-      return _fallbackInfo;
+    }
+    try {
+      final result =
+          await _channel.invokeMethod<Map<Object?, Object?>>('getAppInfo');
+      if (result == null) {
+        throw const AppVersionUnavailableException(
+          'Android update bridge returned empty application version metadata.',
+        );
+      }
+      final packageName = (result['packageName'] as String?)?.trim() ?? '';
+      final versionName = (result['versionName'] as String?)?.trim() ?? '';
+      final versionCode = (result['versionCode'] as num?)?.toInt() ?? 0;
+      if (packageName.isEmpty || versionName.isEmpty || versionCode <= 0) {
+        throw const AppVersionUnavailableException(
+          'Android update bridge returned incomplete application version metadata.',
+        );
+      }
+      return AppVersionInfo(
+        packageName: packageName,
+        versionName: versionName,
+        versionCode: versionCode,
+      );
+    } on AppVersionUnavailableException {
+      rethrow;
+    } catch (e) {
+      throw AppVersionUnavailableException(
+        'Failed to query installed application version from Android: $e',
+      );
     }
   }
 

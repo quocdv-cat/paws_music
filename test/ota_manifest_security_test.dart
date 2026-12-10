@@ -1598,4 +1598,134 @@ void main() {
       );
     });
   });
+
+  group('6. Wave 1 OTA Hardening (P2-1, P2-2, P2-3, P2-4)', () {
+    test('P2-1: MethodChannelAndroidUpdateBridge.getAppInfo fails closed when host info is unavailable', () async {
+      final bridge = MethodChannelAndroidUpdateBridge();
+      await expectLater(
+        bridge.getAppInfo(),
+        throwsA(isA<AppVersionUnavailableException>()),
+      );
+    });
+
+    test('P2-2: OtaKeyRing.productionWithOverrides ignores --dart-define keys in release mode', () async {
+      final ed25519 = Ed25519();
+      final extraKeyPair = await ed25519.newKeyPair();
+      final extraPub = await extraKeyPair.extractPublicKey();
+      final extraPubB64 = base64Encode(extraPub.bytes);
+
+      final releaseRing = OtaKeyRing.productionWithOverrides(
+        isReleaseMode: true,
+        primaryKeyId: 'injected-env-key',
+        primaryPublicKeyB64: extraPubB64,
+        secondaryKeyId: 'injected-env-key-2',
+        secondaryPublicKeyB64: extraPubB64,
+      );
+      expect(releaseRing.keys.length, OtaKeyRing.pinnedProductionKeys.length);
+      expect(
+        releaseRing.resolveKey('injected-env-key').errorCode,
+        'unknown_key_id',
+      );
+      expect(
+        releaseRing.resolveKey(OtaKeyRing.pinnedProductionKeys.first.keyId).isFound,
+        isTrue,
+      );
+
+      final debugRing = OtaKeyRing.productionWithOverrides(
+        isReleaseMode: false,
+        primaryKeyId: 'injected-env-key',
+        primaryPublicKeyB64: extraPubB64,
+      );
+      expect(debugRing.resolveKey('injected-env-key').isFound, isTrue);
+    });
+
+    test('P2-3: AppUpdateService persists maxSeenVersionCode and rejects replayed lower manifest', () async {
+      SharedPreferences.setMockInitialValues({});
+      final tempDir = await Directory.systemTemp.createTemp('paws_w1_rollback_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final sharedKp = await Ed25519().newKeyPair();
+      final v16 = await signManifest(
+        keyPair: sharedKp,
+        keyId: 'wave1-rollback-key',
+        unsignedJson: baseUnsignedManifest(
+          versionCode: 16,
+          versionName: '1.8.4',
+        ),
+        clock: () => fixedNow,
+      );
+      final v15Replay = await signManifest(
+        keyPair: sharedKp,
+        keyId: 'wave1-rollback-key',
+        unsignedJson: baseUnsignedManifest(
+          versionCode: 15,
+          versionName: '1.8.3',
+        ),
+        clock: () => fixedNow,
+      );
+
+      var serveReplay = false;
+      final bridge = _SecurityFakeAndroidUpdateBridge(
+        appInfo: const AppVersionInfo(
+          packageName: 'com.example.paws_music',
+          versionName: '1.8.3',
+          versionCode: 15,
+        ),
+      );
+
+      final service = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          final body = serveReplay ? v15Replay.signedMap : v16.signedMap;
+          return http.Response(jsonEncode(body), 200);
+        }),
+        bridge: bridge,
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: v16.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      final firstCheck = await service.checkForUpdates();
+      expect(firstCheck.hasUpdate, isTrue);
+      expect(firstCheck.manifest.versionCode, 16);
+      expect(await service.getMaxSeenVersionCode(), 16);
+
+      // Replaying an older signed v15 manifest must fail closed
+      serveReplay = true;
+      await expectLater(
+        service.checkForUpdates(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.invalidManifest,
+          ),
+        ),
+      );
+    });
+
+    test('P2-4: api.github.com URLs are strictly scoped to /repos/quocdv-cat/paws_music/', () {
+      expect(
+        UpdateManifest.isValidUpdateUrl(
+          'https://api.github.com/repos/quocdv-cat/paws_music/releases/latest',
+        ),
+        isTrue,
+      );
+      expect(
+        UpdateManifest.isValidUpdateUrl(
+          'https://api.github.com/repos/attacker/evil/releases/latest',
+        ),
+        isFalse,
+      );
+      expect(
+        UpdateManifest.isValidUpdateUrl(
+          'https://api.github.com/users/someone',
+        ),
+        isFalse,
+      );
+    });
+  });
 }

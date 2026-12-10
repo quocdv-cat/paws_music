@@ -88,6 +88,8 @@ class AppUpdateService {
   static const String _keyLastCheckedAt = 'app_update_last_checked_at';
   static const String _keyDismissedVersionCode =
       'app_update_dismissed_version_code';
+  static const String _keyMaxSeenVersionCode =
+      'app_update_max_seen_version_code';
 
   static const int _extraStorageBufferBytes = 20 * 1024 * 1024; // 20 MB
   static const int maxManifestBytes = 256 * 1024; // 256 KB
@@ -163,6 +165,19 @@ class AppUpdateService {
   Future<bool> isVersionDismissed(int versionCode) async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt(_keyDismissedVersionCode) == versionCode;
+  }
+
+  Future<int?> getMaxSeenVersionCode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyMaxSeenVersionCode);
+  }
+
+  Future<void> _updateMaxSeenVersionCode(int versionCode) async {
+    final prefs = await SharedPreferences.getInstance();
+    final existing = prefs.getInt(_keyMaxSeenVersionCode);
+    if (existing == null || versionCode > existing) {
+      await prefs.setInt(_keyMaxSeenVersionCode, versionCode);
+    }
   }
 
   Future<void> dismissVersion(int versionCode) async {
@@ -413,8 +428,25 @@ class AppUpdateService {
   }
 
   Future<UpdateCheckResult> checkForUpdates({String? urlOverride}) async {
-    final current = await getCurrentVersionInfo();
+    final AppVersionInfo current;
+    try {
+      current = await getCurrentVersionInfo();
+    } on AppVersionUnavailableException catch (e) {
+      throw AppUpdateException(UpdateErrorType.unknown, e.message);
+    }
     final manifest = await fetchManifest(urlOverride: urlOverride);
+    final maxSeen = await getMaxSeenVersionCode();
+    if (maxSeen != null && manifest.versionCode < maxSeen) {
+      throw AppUpdateException(
+        UpdateErrorType.invalidManifest,
+        'Update manifest versionCode (${manifest.versionCode}) is older than previously verified versionCode ($maxSeen); rollback rejected.',
+      );
+    }
+    final highWater = manifest.versionCode > current.versionCode
+        ? manifest.versionCode
+        : current.versionCode;
+    await _updateMaxSeenVersionCode(highWater);
+
     final now = _clock();
     await _saveLastCheckedAt(now);
 

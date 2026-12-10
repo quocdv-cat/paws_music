@@ -231,10 +231,11 @@ class YouTubeAuthService {
     return 'SAPISIDHASH ${ts}_$digest';
   }
 
-  /// Builds authenticated headers for YouTube Music InnerTube requests.
+  /// Builds authenticated headers for YouTube Music / YouTube InnerTube requests.
   static Map<String, String> buildAuthHeaders(
     YouTubeAccountSession session, {
     int? timestampSeconds,
+    String origin = ytmOrigin,
   }) {
     final sapisid = extractSapisid(session.cookie);
     if (sapisid == null || sapisid.isEmpty) {
@@ -243,15 +244,20 @@ class YouTubeAuthService {
       );
     }
 
+    final normalizedOrigin = origin.endsWith('/')
+        ? origin.substring(0, origin.length - 1)
+        : origin;
+
     final headers = <String, String>{
       'Authorization': buildSapisidHash(
         sapisid,
         timestampSeconds: timestampSeconds,
+        origin: normalizedOrigin,
       ),
       'Cookie': session.cookie,
-      'Origin': ytmOrigin,
-      'Referer': '$ytmOrigin/',
-      'X-Origin': ytmOrigin,
+      'Origin': normalizedOrigin,
+      'Referer': '$normalizedOrigin/',
+      'X-Origin': normalizedOrigin,
       'X-Goog-AuthUser': '0',
       'Content-Type': 'application/json',
       'User-Agent': _defaultUserAgent,

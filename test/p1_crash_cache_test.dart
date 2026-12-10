@@ -44,8 +44,10 @@ void main() {
 Request failed:
 Authorization: SAPISIDHASH 1700000000_secretHashValue99
 Authorization: Bearer ya29.superSecretBearerToken
-Cookie: SAPISID=sapi123; SID=sid123; HSID=hsid123; SSID=ssid123; APISID=api123; __Secure-1PSID=sec1; __Secure-3PSID=sec3; __Secure-1PAPISID=sec1p; __Secure-3PAPISID=sec3p
-Standalone cookies: SAPISID=abc999 SID=def888 __Secure-3PSID=ghi777 __Secure-1PAPISID=jkl666
+X-Goog-Visitor-Id: visitorSecretXYZ123
+X-Goog-PageId: pageIdSecret987
+Cookie: SAPISID=sapi123; SID=sid123; HSID=hsid123; SSID=ssid123; APISID=api123; SIDCC=sidcc123; LOGIN_INFO=loginInfoSecret12; YSC=yscSecret34; VISITOR_INFO1_LIVE=visitorLive56; __Secure-1PSID=sec1; __Secure-3PSID=sec3; __Secure-1PAPISID=sec1p; __Secure-3PAPISID=sec3p; __Secure-1PSIDCC=sec1cc; __Secure-3PSIDCC=sec3cc; __Secure-1PSIDTS=sec1ts; __Secure-3PSIDTS=sec3ts
+Standalone cookies: SAPISID=abc999 SID=def888 SIDCC=sidcc999 LOGIN_INFO=login999 YSC=ysc999 VISITOR_INFO1_LIVE=vis999 __Secure-3PSID=ghi777 __Secure-1PAPISID=jkl666 __Secure-3PSIDCC=cc777 __Secure-1PSIDTS=ts888
 Stream URL: https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=1735000000&ip=203.0.113.42&itag=251&n=secretNParam&sig=secretSigValue&lsig=secretLsigValue&cpn=secretCpn123&token=secretTok456&mime=audio/webm
 ''';
 
@@ -54,19 +56,35 @@ Stream URL: https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=17350
       for (final secret in [
         '1700000000_secretHashValue99',
         'ya29.superSecretBearerToken',
+        'visitorSecretXYZ123',
+        'pageIdSecret987',
         'sapi123',
         'sid123',
         'hsid123',
         'ssid123',
         'api123',
+        'sidcc123',
+        'loginInfoSecret12',
+        'yscSecret34',
+        'visitorLive56',
         'sec1',
         'sec3',
         'sec1p',
         'sec3p',
+        'sec1cc',
+        'sec3cc',
+        'sec1ts',
+        'sec3ts',
         'abc999',
         'def888',
+        'sidcc999',
+        'login999',
+        'ysc999',
+        'vis999',
         'ghi777',
         'jkl666',
+        'cc777',
+        'ts888',
         '1735000000',
         '203.0.113.42',
         'secretNParam',

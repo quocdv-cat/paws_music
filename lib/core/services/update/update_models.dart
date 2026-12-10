@@ -38,6 +38,17 @@ typedef ManifestSignatureVerifier = FutureOr<bool> Function(
   Map<String, dynamic> rawJson,
 );
 
+/// Exception thrown when the host platform cannot reliably determine the
+/// installed application package/version metadata.
+class AppVersionUnavailableException implements Exception {
+  const AppVersionUnavailableException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class UpdateManifest {
   const UpdateManifest({
     this.schemaVersion = 1,
@@ -74,6 +85,8 @@ class UpdateManifest {
   static const Duration maxManifestValidity =
       Duration(days: maxManifestValidityDays);
   static const String allowedRepoPathPrefix = '/quocdv-cat/paws_music/';
+  static const String allowedApiRepoPathPrefix =
+      '/repos/quocdv-cat/paws_music/';
 
   static const Set<String> allowedHosts = {
     'github.com',
@@ -181,6 +194,11 @@ class UpdateManifest {
 
     if ((host == 'github.com' || host == 'raw.githubusercontent.com') &&
         !lowerRawPath.startsWith(allowedRepoPathPrefix)) {
+      return false;
+    }
+
+    if (host == 'api.github.com' &&
+        !lowerRawPath.startsWith(allowedApiRepoPathPrefix)) {
       return false;
     }
 

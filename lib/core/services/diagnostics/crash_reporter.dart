@@ -42,7 +42,12 @@ class CrashReporter {
   );
 
   static final RegExp _cookieKeyValuePattern = RegExp(
-    r'(^|[^A-Za-z0-9_-])(__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSID|__Secure-3PSID|SAPISID|APISID|HSID|SSID|SID)(\x22?\s*[=:]\s*\x22?)([^\s;,&\x22\x27}\r\n]+)',
+    r'(^|[^A-Za-z0-9_-])(__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSIDCC|__Secure-3PSIDCC|__Secure-1PSIDTS|__Secure-3PSIDTS|__Secure-1PSID|__Secure-3PSID|VISITOR_INFO1_LIVE|LOGIN_INFO|SAPISID|APISID|SIDCC|HSID|SSID|SID|YSC)(\x22?\s*[=:]\s*\x22?)([^\s;,&\x22\x27}\r\n]+)',
+  );
+
+  static final RegExp _googHeaderPattern = RegExp(
+    r'(X-Goog-(?:Visitor-Id|PageId)\s*:\s*)[^\r\n,;}\x22\x27]+',
+    caseSensitive: false,
   );
 
   static final RegExp _sensitiveQueryParamPattern = RegExp(
@@ -123,6 +128,10 @@ class CrashReporter {
     );
     scrubbed = scrubbed.replaceAllMapped(
       _cookieHeaderPattern,
+      (m) => '${m[1]}[REDACTED]',
+    );
+    scrubbed = scrubbed.replaceAllMapped(
+      _googHeaderPattern,
       (m) => '${m[1]}[REDACTED]',
     );
     scrubbed = scrubbed.replaceAllMapped(

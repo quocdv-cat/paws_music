@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -8,8 +10,54 @@ import 'package:path_provider/path_provider.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../../models/song.dart';
+import 'youtube_auth_service.dart';
 
 enum StreamQuality { low, medium, high }
+
+enum YouTubePlayabilityError {
+  unplayable,
+  loginRequired,
+  ageRestricted,
+  liveStreamOffline,
+  rateLimited,
+  timeout,
+  transientHttp,
+  noPlayableStream,
+}
+
+class YouTubeStreamException implements Exception {
+  const YouTubeStreamException({
+    required this.type,
+    required this.message,
+    this.playabilityStatus,
+    this.reason,
+    this.statusCode,
+    this.retryAfter,
+  });
+
+  final YouTubePlayabilityError type;
+  final String message;
+  final String? playabilityStatus;
+  final String? reason;
+  final int? statusCode;
+  final Duration? retryAfter;
+
+  bool get isFailFast => switch (type) {
+        YouTubePlayabilityError.unplayable ||
+        YouTubePlayabilityError.loginRequired ||
+        YouTubePlayabilityError.ageRestricted ||
+        YouTubePlayabilityError.liveStreamOffline ||
+        YouTubePlayabilityError.rateLimited =>
+          true,
+        YouTubePlayabilityError.timeout ||
+        YouTubePlayabilityError.transientHttp ||
+        YouTubePlayabilityError.noPlayableStream =>
+          false,
+      };
+
+  @override
+  String toString() => message;
+}
 
 class ResolvedAudioStream {
   const ResolvedAudioStream({
@@ -49,21 +97,48 @@ class _CachedSongListEntry {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
+typedef FallbackManifestFetcher = Future<StreamManifest> Function(
+  String videoId,
+  List<YoutubeApiClient> clients,
+);
+
 class YouTubeMusicService {
   YouTubeMusicService._internal()
       : _ownsProbeClient = true,
-        _probeClient = http.Client();
+        _probeClient = http.Client(),
+        localeNameProvider = null,
+        _delayFn = _defaultDelay,
+        _jitterFn = _defaultJitter,
+        _fallbackClientTimeout = defaultFallbackClientTimeout,
+        fallbackManifestFetcher = null;
 
   @visibleForTesting
-  YouTubeMusicService.forTesting({http.Client? httpClient})
-      : _ownsProbeClient = httpClient == null,
-        _probeClient = httpClient ?? http.Client();
+  YouTubeMusicService.forTesting({
+    http.Client? httpClient,
+    this.localeNameProvider,
+    Future<void> Function(Duration)? delayFn,
+    double Function()? jitterFn,
+    Duration? fallbackClientTimeout,
+    this.fallbackManifestFetcher,
+  })  : _ownsProbeClient = httpClient == null,
+        _probeClient = httpClient ?? http.Client(),
+        _delayFn = delayFn ?? _defaultDelay,
+        _jitterFn = jitterFn ?? _defaultJitter,
+        _fallbackClientTimeout =
+            fallbackClientTimeout ?? defaultFallbackClientTimeout;
 
   static final YouTubeMusicService instance = YouTubeMusicService._internal();
+  static final Random _rng = Random();
+
+  static Future<void> _defaultDelay(Duration d) => Future<void>.delayed(d);
+  static double _defaultJitter() => _rng.nextDouble();
 
   static const int _maxStreamCacheEntries = 64;
   static const int _maxQuickPicksCacheEntries = 24;
   static const Duration streamCacheTtl = Duration(minutes: 15);
+  static const Duration defaultFallbackClientTimeout = Duration(seconds: 10);
+  static const Duration maxBackoffDelay = Duration(seconds: 15);
+  static const String _youtubeOrigin = 'https://www.youtube.com';
 
   static const String _visionOsUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
@@ -73,6 +148,13 @@ class YouTubeMusicService {
   YoutubeExplode get _yt => _ytClient ??= YoutubeExplode();
   final bool _ownsProbeClient;
   final http.Client _probeClient;
+  @visibleForTesting
+  final String Function()? localeNameProvider;
+  final Future<void> Function(Duration) _delayFn;
+  final double Function() _jitterFn;
+  final Duration _fallbackClientTimeout;
+  @visibleForTesting
+  final FallbackManifestFetcher? fallbackManifestFetcher;
   String? _visitorData;
   DateTime? _visitorDataExpiresAt;
 
@@ -219,12 +301,80 @@ class YouTubeMusicService {
     return results;
   }
 
+  /// Normalizes a locale tag (e.g. `vi_VN`, `en-GB`) to InnerTube `(hl, gl)`.
+  static ({String hl, String gl}) resolveLocale({
+    String? localeName,
+    String? hlOverride,
+    String? glOverride,
+  }) {
+    final raw = (localeName ?? Platform.localeName).trim();
+    var hl = 'en';
+    var gl = 'US';
+
+    if (raw.isNotEmpty) {
+      final clean = raw.split('.').first;
+      final parts = clean
+          .split(RegExp(r'[-_]'))
+          .where((part) => part.isNotEmpty)
+          .toList(growable: false);
+      if (parts.isNotEmpty && RegExp(r'^[a-zA-Z]{2,3}$').hasMatch(parts[0])) {
+        hl = parts[0].toLowerCase();
+      }
+      if (parts.length >= 2) {
+        final regionCandidate = parts.last;
+        if (RegExp(r'^[a-zA-Z]{2}$').hasMatch(regionCandidate)) {
+          gl = regionCandidate.toUpperCase();
+        }
+      }
+    }
+
+    if (hlOverride != null && RegExp(r'^[a-zA-Z]{2,3}$').hasMatch(hlOverride.trim())) {
+      hl = hlOverride.trim().toLowerCase();
+    }
+    if (glOverride != null && RegExp(r'^[a-zA-Z]{2}$').hasMatch(glOverride.trim())) {
+      gl = glOverride.trim().toUpperCase();
+    }
+    return (hl: hl, gl: gl);
+  }
+
+  static Duration? parseRetryAfter(String? rawHeader) {
+    if (rawHeader == null) return null;
+    final trimmed = rawHeader.trim();
+    if (trimmed.isEmpty) return null;
+    final seconds = int.tryParse(trimmed);
+    if (seconds != null) {
+      if (seconds <= 0) return Duration.zero;
+      final clamped = Duration(seconds: seconds);
+      return clamped > maxBackoffDelay ? maxBackoffDelay : clamped;
+    }
+    try {
+      final parsedDate = HttpDate.parse(trimmed).toUtc();
+      final diff = parsedDate.difference(DateTime.now().toUtc());
+      if (diff <= Duration.zero) return Duration.zero;
+      return diff > maxBackoffDelay ? maxBackoffDelay : diff;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<ResolvedAudioStream> resolveAudioStream(
     String videoId, {
     StreamQuality quality = StreamQuality.high,
     bool forceRefresh = false,
+    YouTubeAccountSession? session,
+    String? hl,
+    String? gl,
   }) async {
-    final cacheKey = '${videoId}_${quality.name}';
+    final activeSession =
+        (session != null && session.isValid) ? session : null;
+    final locale = resolveLocale(
+      localeName: localeNameProvider?.call(),
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final authScope = activeSession != null ? 'auth' : 'anon';
+    final cacheKey =
+        '${videoId}_${quality.name}_${authScope}_${locale.hl}_${locale.gl}';
     if (forceRefresh) {
       _streamCache.remove(cacheKey);
     } else {
@@ -238,10 +388,33 @@ class YouTubeMusicService {
 
     final skipProbe = Platform.environment.containsKey('FLUTTER_TEST');
 
+    if (activeSession != null) {
+      try {
+        final authedResolved = await _resolveViaVisionOs(
+          videoId,
+          quality,
+          skipProbe: skipProbe,
+          session: activeSession,
+          hl: locale.hl,
+          gl: locale.gl,
+        );
+        if (authedResolved != null) {
+          _cacheStream(cacheKey, authedResolved);
+          return authedResolved;
+        }
+      } on YouTubeStreamException catch (e) {
+        if (e.statusCode != 401 && e.statusCode != 403 && e.isFailFast) {
+          rethrow;
+        }
+      }
+    }
+
     final visionResolved = await _resolveViaVisionOs(
       videoId,
       quality,
       skipProbe: skipProbe,
+      hl: locale.hl,
+      gl: locale.gl,
     );
     if (visionResolved != null) {
       _cacheStream(cacheKey, visionResolved);
@@ -257,13 +430,18 @@ class YouTubeMusicService {
     ];
 
     Object? lastError;
+    var sawTimeout = false;
 
     for (final clients in clientFallbackOrder) {
       try {
-        final manifest = await _yt.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: clients,
-        );
+        final fetcher = fallbackManifestFetcher;
+        final manifest = await (fetcher != null
+                ? fetcher(videoId, clients)
+                : _yt.videos.streamsClient.getManifest(
+                    videoId,
+                    ytClients: clients,
+                  ))
+            .timeout(_fallbackClientTimeout);
         final List<StreamInfo> sorted = manifest.audioOnly.isNotEmpty
             ? manifest.audioOnly.sortByBitrate()
             : manifest.muxed.sortByBitrate();
@@ -294,12 +472,119 @@ class YouTubeMusicService {
           _cacheStream(cacheKey, resolved);
           return resolved;
         }
+      } on TimeoutException catch (e) {
+        sawTimeout = true;
+        lastError = e;
       } catch (e) {
         lastError = e;
       }
     }
 
-    throw lastError ?? StateError('No playable audio stream available for video $videoId');
+    if (sawTimeout && lastError is TimeoutException) {
+      throw YouTubeStreamException(
+        type: YouTubePlayabilityError.timeout,
+        message: 'Timed out resolving audio stream for $videoId.',
+      );
+    }
+
+    throw lastError ??
+        YouTubeStreamException(
+          type: YouTubePlayabilityError.noPlayableStream,
+          message: 'No playable audio stream available for video $videoId',
+        );
+  }
+
+  static bool _isRetryableHttpStatus(int statusCode) =>
+      statusCode == 429 ||
+      statusCode == 500 ||
+      statusCode == 502 ||
+      statusCode == 503 ||
+      statusCode == 504;
+
+  Duration _computeBackoffDelay(int attempt, http.Response response) {
+    final retryAfter = parseRetryAfter(response.headers['retry-after']);
+    if (retryAfter != null) return retryAfter;
+    final expMs = 400 * (1 << attempt);
+    final jitterMs = (_jitterFn().clamp(0.0, 1.0) * 200).round();
+    final total = Duration(milliseconds: expMs + jitterMs);
+    return total > maxBackoffDelay ? maxBackoffDelay : total;
+  }
+
+  Future<http.Response> _postWithBackoff(
+    Uri uri, {
+    required Map<String, String> headers,
+    required String body,
+    Duration timeout = const Duration(seconds: 10),
+    int maxRetries = 2,
+  }) async {
+    for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      final resp = await _probeClient
+          .post(uri, headers: headers, body: body)
+          .timeout(timeout);
+      if (!_isRetryableHttpStatus(resp.statusCode)) {
+        return resp;
+      }
+      if (attempt < maxRetries) {
+        final delay = _computeBackoffDelay(attempt, resp);
+        if (delay > Duration.zero) {
+          await _delayFn(delay);
+        }
+        continue;
+      }
+      if (resp.statusCode == 429) {
+        throw YouTubeStreamException(
+          type: YouTubePlayabilityError.rateLimited,
+          message: 'YouTube Music rate-limited the request (HTTP 429).',
+          statusCode: 429,
+          retryAfter: parseRetryAfter(resp.headers['retry-after']),
+        );
+      }
+      throw YouTubeStreamException(
+        type: YouTubePlayabilityError.transientHttp,
+        message: 'YouTube Music upstream failed (HTTP ${resp.statusCode}).',
+        statusCode: resp.statusCode,
+      );
+    }
+    throw const YouTubeStreamException(
+      type: YouTubePlayabilityError.transientHttp,
+      message: 'YouTube Music upstream retry budget exhausted.',
+    );
+  }
+
+  YouTubeStreamException? _parsePlayabilityError(Map<String, dynamic> json) {
+    final playability = json['playabilityStatus'];
+    if (playability is! Map<String, dynamic>) return null;
+    final status = (playability['status'] as String?)?.trim() ?? '';
+    if (status == 'OK' || status.isEmpty) return null;
+
+    var reason = (playability['reason'] as String?)?.trim();
+    if (reason == null || reason.isEmpty) {
+      final messages = playability['messages'];
+      if (messages is List && messages.isNotEmpty) {
+        reason = messages.first?.toString().trim();
+      }
+    }
+
+    final lowerReason = (reason ?? '').toLowerCase();
+    final type = switch (status) {
+      'AGE_CHECK_REQUIRED' => YouTubePlayabilityError.ageRestricted,
+      'LOGIN_REQUIRED' => (lowerReason.contains('age') ||
+              lowerReason.contains('18') ||
+              lowerReason.contains('inappropriate'))
+          ? YouTubePlayabilityError.ageRestricted
+          : YouTubePlayabilityError.loginRequired,
+      'LIVE_STREAM_OFFLINE' => YouTubePlayabilityError.liveStreamOffline,
+      _ => YouTubePlayabilityError.unplayable,
+    };
+
+    return YouTubeStreamException(
+      type: type,
+      playabilityStatus: status,
+      reason: reason,
+      message: (reason != null && reason.isNotEmpty)
+          ? '$status: $reason'
+          : 'Stream unavailable ($status)',
+    );
   }
 
   Future<String?> _getVisitorData() async {
@@ -350,47 +635,69 @@ class YouTubeMusicService {
     String videoId,
     StreamQuality quality, {
     required bool skipProbe,
+    YouTubeAccountSession? session,
+    String hl = 'en',
+    String gl = 'US',
   }) async {
     try {
-      final visitorData = await _getVisitorData();
-      if (visitorData == null || visitorData.isEmpty) return null;
+      String visitorData = session?.visitorData.trim() ?? '';
+      if (visitorData.isEmpty) {
+        visitorData = (await _getVisitorData()) ?? '';
+      }
+      if (visitorData.isEmpty && session == null) return null;
 
-      final resp = await _probeClient
-          .post(
-            Uri.parse(
-              'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-            ),
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': _visionOsUserAgent,
-              'X-Goog-Visitor-Id': visitorData,
+      final headers = <String, String>{
+        if (session != null && session.isValid)
+          ...YouTubeAuthService.buildAuthHeaders(
+            session,
+            origin: _youtubeOrigin,
+          ),
+        'Content-Type': 'application/json',
+        'User-Agent': _visionOsUserAgent,
+        if (visitorData.isNotEmpty) 'X-Goog-Visitor-Id': visitorData,
+      };
+
+      final resp = await _postWithBackoff(
+        Uri.parse(
+          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        ),
+        headers: headers,
+        body: jsonEncode({
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+          'context': {
+            'client': {
+              'clientName': 'VISIONOS',
+              'clientVersion': '0.1',
+              'osName': 'visionOS',
+              'osVersion': '1.3.21O771',
+              'deviceMake': 'Apple',
+              'deviceModel': 'RealityDevice14,1',
+              if (visitorData.isNotEmpty) 'visitorData': visitorData,
+              'hl': hl,
+              'gl': gl,
             },
-            body: jsonEncode({
-              'videoId': videoId,
-              'contentCheckOk': true,
-              'racyCheckOk': true,
-              'context': {
-                'client': {
-                  'clientName': 'VISIONOS',
-                  'clientVersion': '0.1',
-                  'osName': 'visionOS',
-                  'osVersion': '1.3.21O771',
-                  'deviceMake': 'Apple',
-                  'deviceModel': 'RealityDevice14,1',
-                  'visitorData': visitorData,
-                  'hl': 'en',
-                  'gl': 'US',
-                },
-              },
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+          },
+        }),
+        timeout: const Duration(seconds: 10),
+      );
 
+      if (session != null && (resp.statusCode == 401 || resp.statusCode == 403)) {
+        throw YouTubeStreamException(
+          type: YouTubePlayabilityError.loginRequired,
+          statusCode: resp.statusCode,
+          message:
+              'Authenticated YouTube player request unauthorized (${resp.statusCode}).',
+        );
+      }
       if (resp.statusCode != 200) return null;
+
       final json = jsonDecode(resp.body) as Map<String, dynamic>;
-      final status =
-          (json['playabilityStatus'] as Map<String, dynamic>?)?['status'];
-      if (status != 'OK') return null;
+      final playabilityError = _parsePlayabilityError(json);
+      if (playabilityError != null) {
+        throw playabilityError;
+      }
 
       final loudnessDb = extractLoudnessDb(json);
 
@@ -412,7 +719,7 @@ class YouTubeMusicService {
               .compareTo((b['bitrate'] as num?)?.toInt() ?? 0),
         );
 
-      const visionHeaders = {
+      const cdnHeaders = {
         'User-Agent': _visionOsUserAgent,
         'Accept-Encoding': 'identity',
       };
@@ -431,12 +738,12 @@ class YouTubeMusicService {
         final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
 
         if (!skipProbe) {
-          final headOk = await _probeStreamUrl(uri, headers: visionHeaders);
+          final headOk = await _probeStreamUrl(uri, headers: cdnHeaders);
           if (!headOk) continue;
           if (contentLength > 2048) {
             final tailOk = await _probeStreamUrl(
               uri,
-              headers: visionHeaders,
+              headers: cdnHeaders,
               rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
             );
             if (!tailOk) continue;
@@ -447,7 +754,7 @@ class YouTubeMusicService {
           url: rawUrl,
           format: format,
           bitrateKbps: (bitrate / 1000).round(),
-          headers: visionHeaders,
+          headers: cdnHeaders,
           contentLength: contentLength,
           mimeType: mimeBase,
           requiresProxy: false,
@@ -462,14 +769,14 @@ class YouTubeMusicService {
             (skipProbe ||
                 await _probeStreamUrl(
                   hlsUri,
-                  headers: visionHeaders,
+                  headers: cdnHeaders,
                   rangeHeader: null,
                 ))) {
           return ResolvedAudioStream(
             url: hlsUrl,
             format: 'HLS',
             bitrateKbps: 128,
-            headers: visionHeaders,
+            headers: cdnHeaders,
             contentLength: 0,
             mimeType: 'application/x-mpegURL',
             requiresProxy: false,
@@ -478,6 +785,8 @@ class YouTubeMusicService {
         }
       }
       return null;
+    } on YouTubeStreamException {
+      rethrow;
     } catch (_) {
       return null;
     }

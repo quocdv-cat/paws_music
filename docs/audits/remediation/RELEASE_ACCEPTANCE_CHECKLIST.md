@@ -9,12 +9,12 @@
 
 ---
 
-## Baseline Snapshot Updated After Wave 0 (`2026-12-07`)
+## Baseline Snapshot Updated After Wave 1 Implementation (`2026-12-10`)
 
 | Gate | Target Audience | Current Gate Status | Progress & Remaining Blocking Reasons |
 | :--- | :--- | :---: | :--- |
-| **Gate 1: Internal Testing** | Developer / QA devices | **PASS** *(eligible for internal developer/QA testing)* | `PROD-01` ADR-001 approved (`ACCEPTED_RISK` for Play Store); `PROD-03` **VERIFIED** (`3/3` `-j 2` PASS); R8 release APK boots cleanly on `BAB00016546` *(remember to complete interactive local playback check per §1.6 before distributing to additional QA testers)* |
-| **Gate 2: Controlled GitHub APK Beta** | Opt-in beta testers via GitHub Releases + OTA | **FAIL** *(Waves 0 partial + Wave 1–2 open)* | Wave 0 CI cert pinning (`P1-1`) & OTA `expiresAt` manifest rollout (`P1-2`/`PROD-05`) are `FIXED_PENDING_TEST`; `YTM-07` (`P0`), Wave 1 (`P1-3`, `YTM-01`, `YTM-08`, `YTM-11`, `YTM-12`), and critical Wave 2 Phase C `P1-1`, `P1-2`, `P1-4`, `P1-5`, `P1-7` remain `OPEN` |
+| **Gate 1: Internal Testing** | Developer / QA devices | **FAIL** *(pending Wave 0 OTA Stage 2 & Wave 1 Linux CI + device checks)* | Wave 0 OTA Stage 2 (`PROD-05`, `P1-2`) remains `FIXED_PENDING_TEST`; Wave 1 automated checks (`342/342` local Windows, `:app:testDebugUnitTest` local) still await GitHub Actions Linux CI and physical-device verification; pre-existing Android 10 (API 29) `/storage/emulated/0` `EACCES` local-path quirk remains tracked for Wave 2 |
+| **Gate 2: Controlled GitHub APK Beta** | Opt-in beta testers via GitHub Releases + OTA | **FAIL** *(Wave 1 device/CI checks + Wave 0 Stage 2 + Wave 2 open)* | Wave 1 automated/doc items (`YTM-08`, `YTM-12`, `YTM-04`, `YTM-13`, `P1-3`, `P2-1`–`P2-4`) **VERIFIED (Local Windows)** *(pending Linux CI)*; `YTM-07` (`P0`), `YTM-01`, `YTM-11`, `P2-5`, `PROD-14` (`FIXED_PENDING_TEST`) + `P1-2`/`PROD-05` Stage 2 await live CI/device sign-off; Wave 2 Phase C `P1-1`, `P1-2`, `P1-4`, `P1-5`, `P1-7` remain `OPEN` |
 | **Gate 3: Stable Production** | General public (GitHub Release; Play Store ineligible per `ADR-001`) | **FAIL** *(Waves 1–4 open)* | All Gate 2 blockers + Wave 3 offline download P1s (`YTM-09`, `YTM-14`–`YTM-16`), remaining Wave 2 scaling P1s (`P1-3`, `P1-6`, `P1-8`, `P1-9`), `PROD-04`, `PROD-06`, `PROD-07`, `PROD-11`, and unverified Phase B / E physical-device suite |
 
 ---

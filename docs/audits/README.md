@@ -5,7 +5,7 @@
 **Audited Version:** `1.8.3+15`  
 **Audited Baseline Commit:** `69288e3df2bf9120e24c92607bf46e37301e0404`  
 **Target Distribution:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates  
-**Last Verified Against Repo:** `2026-12-06` (`HEAD == 69288e3`, zero post-audit code modifications)
+**Last Verified Against Repo:** `2026-12-10` *(Wave 0 pushed at `5bb9917`; Wave 1 pre-commit verified on Windows; pending Linux `Android CI` & physical-device closure)*
 
 ---
 
@@ -38,20 +38,21 @@ This directory is the unified remediation control plane for the Paws Music Phase
 
 ---
 
-## 3. Current Remediation Snapshot (`2026-12-07` — Post Wave 0 Partial Completion)
+## 3. Current Remediation Snapshot (`2026-12-10` — Wave 1 Code & Automated Verification Complete)
 
 - **Total Registered Findings:** **75** (`2 P0`, `26 P1`, `36 P2`, `11 P3`)
 - **Status Breakdown:**
-  - `OPEN`: **67**
+  - `OPEN`: **53**
   - `IN_PROGRESS`: **0**
-  - `FIXED_PENDING_TEST`: **5** (`P1-1` [A], `P2-6` [A], `P1-2` [A], `PROD-02` [E], `PROD-05` [E])
-  - `VERIFIED`: **1** (`PROD-03` [E])
+  - `FIXED_PENDING_TEST`: **7** (`P1-2` [A], `P2-5` [A], `YTM-07` [D], `YTM-01` [D], `YTM-11` [D], `PROD-05` [E], `PROD-14` [E])
+  - `VERIFIED`: **4** (`P1-1` [A], `P2-6` [A], `PROD-02` [E], `PROD-03` [E] — full Windows + Linux CI / device verified)
+  - `VERIFIED (Local Windows)`: **9** (`P1-3` [A], `P2-1` [A], `P2-2` [A], `P2-3` [A], `P2-4` [A], `YTM-08` [D], `YTM-12` [D], `YTM-04` [D], `YTM-13` [D] — promotes to full `VERIFIED` once Linux `Android CI` passes on the Wave 1 commit)
   - `ACCEPTED_RISK`: **2** (`P3-3` [A], `PROD-01` [E] via [`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md))
 - **Release Gate Summary:**
-  - **Gate 1 (Internal Testing):** `PASS` *(Wave 0 code/tests verified; execute playback tap smoke before broader tester handoff)*
-  - **Gate 2 (Controlled GitHub APK Beta):** `FAIL` (Waves 1–2 open; Wave 0 CI/OTA items awaiting tag run & manifest signing)
+  - **Gate 1 (Internal Testing):** `FAIL` *(Wave 0 OTA Stage 2 `PROD-05`/`P1-2` remains `FIXED_PENDING_TEST`; Wave 1 awaiting Linux CI + physical-device verification)*
+  - **Gate 2 (Controlled GitHub APK Beta):** `FAIL` (Wave 0 Stage 2 + Wave 1 live YTM/WebView/CI checks + Wave 2 Phase C open)
   - **Gate 3 (Stable Production):** `FAIL` (Waves 1–4 open + Phase B/E device validation pending)
-- **Wave Execution Reports:** [`../remediation/reports/WAVE_0_EXECUTION_REPORT.md`](../remediation/reports/WAVE_0_EXECUTION_REPORT.md) | Decision Log: [`../decisions/ADR-001-APPLICATION-IDENTITY.md`](../decisions/ADR-001-APPLICATION-IDENTITY.md)
+- **Wave Reports:** [`WAVE_0_EXECUTION_REPORT.md`](../remediation/reports/WAVE_0_EXECUTION_REPORT.md) | [`WAVE_0_CLOSURE_VERIFICATION.md`](../remediation/reports/WAVE_0_CLOSURE_VERIFICATION.md) | [`WAVE_0_COMPLETION_REPORT_VI.md`](../remediation/reports/WAVE_0_COMPLETION_REPORT_VI.md) | [`WAVE_1_EXECUTION_REPORT.md`](../remediation/reports/WAVE_1_EXECUTION_REPORT.md) | Decision Log: [`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md)
 
 ---
 

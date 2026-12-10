@@ -23,6 +23,7 @@ jobs:
   build-signed-release:
     name: Build & Verify Signed Release (APK + AAB)
     runs-on: ubuntu-latest
+    environment: production-release
     permissions:
       contents: write
     env:

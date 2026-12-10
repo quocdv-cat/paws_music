@@ -7,12 +7,15 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -22,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 class YouTubeLoginActivity : Activity() {
     companion object {
@@ -48,6 +52,7 @@ class YouTubeLoginActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private var completed = false
+    private val artifactsCleared = AtomicBoolean(false)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -231,7 +236,6 @@ class YouTubeLoginActivity : Activity() {
         }
 
         completed = true
-        cookieManager.flush()
 
         val js = """
             (function() {
@@ -265,7 +269,11 @@ class YouTubeLoginActivity : Activity() {
                 putExtra(EXTRA_DATA_SYNC_ID, dataSyncId)
             }
             setResult(RESULT_OK, resultIntent)
-            finish()
+            clearWebViewArtifacts {
+                if (!isFinishing && !isDestroyed) {
+                    finish()
+                }
+            }
         }
     }
 
@@ -279,11 +287,59 @@ class YouTubeLoginActivity : Activity() {
         }
     }
 
-    override fun onDestroy() {
-        if (::webView.isInitialized) {
-            webView.stopLoading()
-            webView.destroy()
+    private fun clearWebViewArtifacts(onComplete: (() -> Unit)? = null) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val callbackInvoked = AtomicBoolean(false)
+        val finishCallback = {
+            if (callbackInvoked.compareAndSet(false, true) && onComplete != null) {
+                mainHandler.post { onComplete() }
+            }
         }
+
+        if (!artifactsCleared.compareAndSet(false, true)) {
+            finishCallback()
+            return
+        }
+
+        val timeoutRunnable = Runnable { finishCallback() }
+        if (onComplete != null) {
+            mainHandler.postDelayed(timeoutRunnable, 1500L)
+        }
+
+        try {
+            WebStorage.getInstance().deleteAllData()
+        } catch (_: Exception) {
+        }
+        if (::webView.isInitialized) {
+            try {
+                webView.stopLoading()
+                webView.clearCache(true)
+                webView.clearHistory()
+                webView.clearFormData()
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.destroy()
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            val cm = CookieManager.getInstance()
+            cm.removeSessionCookies(null)
+            cm.removeAllCookies {
+                try {
+                    cm.flush()
+                } catch (_: Exception) {
+                }
+                mainHandler.removeCallbacks(timeoutRunnable)
+                finishCallback()
+            }
+        } catch (_: Exception) {
+            mainHandler.removeCallbacks(timeoutRunnable)
+            finishCallback()
+        }
+    }
+
+    override fun onDestroy() {
+        clearWebViewArtifacts()
         super.onDestroy()
     }
 }

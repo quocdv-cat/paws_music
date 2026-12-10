@@ -301,7 +301,11 @@ class AudioPlayerService {
   int _activeWindowLength = 0;
   List<int> _windowQueueIndices = const [];
   int _lastPositionPersistMs = -1;
-  int _lastStreamRecoveryGen = -1;
+  static const int maxYtmRecoveriesPerTrack = 3;
+  static const Duration ytmRecoveryCooldown = Duration(seconds: 15);
+  String? _ytmRecoverySongId;
+  int _ytmRecoveryCount = 0;
+  DateTime? _lastYtmRecoveryAt;
 
   @visibleForTesting
   List<int> get windowQueueIndicesForTest =>
@@ -858,13 +862,24 @@ class AudioPlayerService {
     final s = _stateController.value;
     final currentSong = s.currentSong;
     final isYtm = currentSong != null && currentSong.filePath.startsWith('ytm://');
+    if (currentSong != null && _ytmRecoverySongId != currentSong.id) {
+      _ytmRecoverySongId = currentSong.id;
+      _ytmRecoveryCount = 0;
+      _lastYtmRecoveryAt = null;
+    }
+
+    final now = DateTime.now();
+    final cooldownElapsed = _lastYtmRecoveryAt == null ||
+        now.difference(_lastYtmRecoveryAt!) >= ytmRecoveryCooldown;
     final canRecoverYtm = isYtm &&
-        _lastStreamRecoveryGen != _loadGeneration &&
         !_isLoadingSource &&
-        _queue.isNotEmpty;
+        _queue.isNotEmpty &&
+        _ytmRecoveryCount < maxYtmRecoveriesPerTrack &&
+        cooldownElapsed;
 
     if (canRecoverYtm) {
-      _lastStreamRecoveryGen = _loadGeneration;
+      _ytmRecoveryCount++;
+      _lastYtmRecoveryAt = now;
       unawaited(_recoverExpiredYtmStream(s.currentIndex, s.position, s.isPlaying));
       return;
     }
@@ -1586,6 +1601,9 @@ class AudioPlayerService {
     _cancelCrossfade(resetEnvelope: true);
     _hasCrossfadeTriggeredForCurrentLoad = false;
     _proactiveSmartQueueAttemptedForLoad = false;
+    _ytmRecoverySongId = null;
+    _ytmRecoveryCount = 0;
+    _lastYtmRecoveryAt = null;
     _recentSmartQueueKeys.clear();
     _currentReplayGainDb = 0.0;
     _currentReplayGainMultiplier = 1.0;
@@ -1877,6 +1895,11 @@ class AudioPlayerService {
     _lastPositionPersistMs = -1;
     _hasCrossfadeTriggeredForCurrentLoad = false;
     _proactiveSmartQueueAttemptedForLoad = false;
+    if (_ytmRecoverySongId != song.id) {
+      _ytmRecoverySongId = song.id;
+      _ytmRecoveryCount = 0;
+      _lastYtmRecoveryAt = null;
+    }
 
     if (!skipFadeOut) {
       _cancelCrossfade(resetEnvelope: true);
@@ -1944,6 +1967,11 @@ class AudioPlayerService {
           audioUri = await YouTubeStreamProxy.instance.registerStream(
             key: ytmVideoId,
             stream: resolved,
+            onRefreshStream: (key) => YouTubeBackend.instance.resolveStream(
+              key,
+              quality: _streamQuality,
+              forceRefresh: true,
+            ),
           );
           if (gen != _loadGeneration || _isDisposed) return;
           streamHeaders = const {};
@@ -1992,6 +2020,11 @@ class AudioPlayerService {
             retryUri = await YouTubeStreamProxy.instance.registerStream(
               key: ytmVideoId,
               stream: refreshed,
+              onRefreshStream: (key) => YouTubeBackend.instance.resolveStream(
+                key,
+                quality: _streamQuality,
+                forceRefresh: true,
+              ),
             );
             if (gen != _loadGeneration || _isDisposed) return;
             retryHeaders = const {};
