@@ -62,7 +62,7 @@ Commands:
     --manifest <path>      Path to input manifest.json
     --private-key <path>   Path to .ed25519.key file containing Base64 32-byte seed
     --key-id <id>          Key identifier matching the signing key
-    [--expires-at <utc>]   Optional UTC expiry timestamp (YYYY-MM-DDTHH:MM:SSZ)
+    [--expires-at <utc>]   Optional UTC expiry timestamp (YYYY-MM-DDTHH:MM:SSZ, max 90 days; defaults to +90d from releaseDate)
     [--out <path>]         Optional output path (defaults to overwriting --manifest)
 
   verify         Verify a signed OTA manifest JSON file against a public key.
@@ -284,6 +284,19 @@ Future<void> _handleSign(Map<String, String> options) async {
 
   if (expiresAt != null && expiresAt.isNotEmpty) {
     workingJson['expiresAt'] = expiresAt;
+  } else if (workingJson['expiresAt'] == null) {
+    final rawReleaseDate = workingJson['releaseDate']?.toString().trim() ?? '';
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(rawReleaseDate);
+    if (match != null) {
+      final releaseUtc = DateTime.utc(
+        int.parse(match.group(1)!),
+        int.parse(match.group(2)!),
+        int.parse(match.group(3)!),
+      );
+      workingJson['expiresAt'] = OtaCanonicalPayload.formatCanonicalUtc(
+        releaseUtc.add(UpdateManifest.maxManifestValidity),
+      );
+    }
   }
 
   final unsignedManifest = UpdateManifest.fromJson(workingJson);
@@ -302,6 +315,7 @@ Future<void> _handleSign(Map<String, String> options) async {
 
   final signedManifest = UpdateManifest.fromJson(signedJson);
   final verifier = Ed25519ManifestVerifier(
+    requireExpiresAt: true,
     keyRing: OtaKeyRing(
       keys: <OtaSigningPublicKey>[
         OtaSigningPublicKey(

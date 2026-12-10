@@ -70,6 +70,9 @@ class UpdateManifest {
   final String? manifestSignature;
 
   static const int maxApkSizeBytes = 250 * 1024 * 1024;
+  static const int maxManifestValidityDays = 90;
+  static const Duration maxManifestValidity =
+      Duration(days: maxManifestValidityDays);
   static const String allowedRepoPathPrefix = '/quocdv-cat/paws_music/';
 
   static const Set<String> allowedHosts = {
@@ -325,6 +328,11 @@ class UpdateManifest {
       }
       if (parsedExpiresAt.isBefore(releaseDateUtc)) {
         throw const FormatException('expiresAt cannot be before releaseDate');
+      }
+      if (parsedExpiresAt.difference(releaseDateUtc) > maxManifestValidity) {
+        throw const FormatException(
+          'expiresAt exceeds maximum allowed validity of $maxManifestValidityDays days from releaseDate',
+        );
       }
       expiresAt = parsedExpiresAt;
     }

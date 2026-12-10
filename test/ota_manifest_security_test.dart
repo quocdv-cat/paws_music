@@ -1383,4 +1383,219 @@ void main() {
       expect(bridge.installedPath, isNull);
     });
   });
+
+  group('5. Wave 0 OTA expiresAt Policy & Package Identity Checks', () {
+    test('rejects missing expiresAt when requireExpiresAt is enabled (fail-closed)', () async {
+      final unsignedNoExpiry = baseUnsignedManifest(expiresAt: null);
+      final bundle = await signManifest(
+        unsignedJson: unsignedNoExpiry,
+        clock: () => fixedNow,
+      );
+
+      final relaxedVerifier = Ed25519ManifestVerifier(
+        keyRing: bundle.keyRing,
+        clock: () => fixedNow,
+        requireExpiresAt: false,
+      );
+      expect(
+        (await relaxedVerifier.verifyManifest(
+          bundle.signedManifest,
+          rawJson: bundle.signedMap,
+        ))
+            .isValid,
+        isTrue,
+      );
+
+      final strictVerifier = Ed25519ManifestVerifier(
+        keyRing: bundle.keyRing,
+        clock: () => fixedNow,
+        requireExpiresAt: true,
+      );
+      final strictResult = await strictVerifier.verifyManifest(
+        bundle.signedManifest,
+        rawJson: bundle.signedMap,
+      );
+      expect(strictResult.isValid, isFalse);
+      expect(strictResult.errorCode, 'missing_expires_at');
+
+      final strictService = AppUpdateService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response(jsonEncode(bundle.signedMap), 200),
+        ),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: strictVerifier.asVerifier(),
+        requireManifestSignature: true,
+        clock: () => fixedNow,
+      );
+      await expectLater(
+        strictService.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>()
+              .having((e) => e.type, 'type', UpdateErrorType.invalidManifest),
+        ),
+      );
+    });
+
+    test('enforces maximum 90-day expiresAt window in parser and verifier', () async {
+      // 90 days exactly from 2026-12-01T00:00:00Z -> 2027-03-01T00:00:00Z (valid)
+      final validAtBoundary = UpdateManifest.fromJson(
+        baseUnsignedManifest(
+          releaseDate: '2026-12-01',
+          expiresAt: '2027-03-01T00:00:00Z',
+        ),
+      );
+      expect(validAtBoundary.expiresAt, DateTime.utc(2027, 3, 1, 0, 0, 0));
+
+      // 91 days exceeds maxManifestValidityDays -> FormatException
+      expect(
+        () => UpdateManifest.fromJson(
+          baseUnsignedManifest(
+            releaseDate: '2026-12-01',
+            expiresAt: '2027-03-02T00:00:00Z',
+          ),
+        ),
+        throwsFormatException,
+      );
+
+      // Direct programmatic UpdateManifest bypassing fromJson also fails verifier
+      final algorithm = Ed25519();
+      final keyPair = await algorithm.newKeyPair();
+      final publicKey = await keyPair.extractPublicKey();
+      const keyId = 'policy-test-key';
+      final oversizedManifest = UpdateManifest(
+        versionCode: 3,
+        versionName: '1.2.0',
+        minimumSupportedVersionCode: 1,
+        downloadUrl:
+            'https://github.com/quocdv-cat/paws_music/releases/download/v1.2.0/app-release.apk',
+        sha256: sampleApkSha256,
+        fileSize: sampleApkBytes.length,
+        releaseDate: '2026-12-01',
+        expiresAt: DateTime.utc(2027, 4, 15, 0, 0, 0),
+        changelog: const ['Oversized expiry'],
+        signatureAlgorithm: 'ed25519',
+        signingKeyId: keyId,
+      );
+      final sig = await algorithm.sign(
+        OtaCanonicalPayload.encode(oversizedManifest),
+        keyPair: keyPair,
+      );
+      final signedOversized = UpdateManifest(
+        versionCode: oversizedManifest.versionCode,
+        versionName: oversizedManifest.versionName,
+        minimumSupportedVersionCode:
+            oversizedManifest.minimumSupportedVersionCode,
+        downloadUrl: oversizedManifest.downloadUrl,
+        sha256: oversizedManifest.sha256,
+        fileSize: oversizedManifest.fileSize,
+        releaseDate: oversizedManifest.releaseDate,
+        expiresAt: oversizedManifest.expiresAt,
+        changelog: oversizedManifest.changelog,
+        signatureAlgorithm: 'ed25519',
+        signingKeyId: keyId,
+        manifestSignature: base64Encode(sig.bytes),
+      );
+      final verifier = Ed25519ManifestVerifier(
+        requireExpiresAt: true,
+        clock: () => fixedNow,
+        keyRing: OtaKeyRing(
+          keys: <OtaSigningPublicKey>[
+            OtaSigningPublicKey(
+              keyId: keyId,
+              publicKeyBase64: base64Encode(publicKey.bytes),
+            ),
+          ],
+        ),
+      );
+      final result = await verifier.verifyManifest(signedOversized);
+      expect(result.isValid, isFalse);
+      expect(result.errorCode, 'expires_at_exceeds_policy');
+    });
+
+    test('rejects non-UTC expiresAt formats, normalizes clock timezone to UTC, and rejects tampered expiresAt signature', () async {
+      // Non-UTC / offset formats rejected by parser
+      for (final badTimestamp in const [
+        '2026-12-31T23:59:59+07:00',
+        '2026-12-31T23:59:59-05:00',
+        '2026-12-31T23:59:59',
+      ]) {
+        expect(
+          () => UpdateManifest.fromJson(
+            baseUnsignedManifest(
+              releaseDate: '2026-12-01',
+              expiresAt: badTimestamp,
+            ),
+          ),
+          throwsFormatException,
+          reason: 'Must reject non-UTC expiresAt: $badTimestamp',
+        );
+      }
+
+      // Sign with valid expiry 2026-12-10T12:00:00Z
+      final bundle = await signManifest(
+        unsignedJson: baseUnsignedManifest(
+          releaseDate: '2026-12-01',
+          expiresAt: '2026-12-10T12:00:00Z',
+        ),
+        clock: () => DateTime(2026, 12, 10, 18, 59, 59), // local helper
+      );
+
+      // Local timezone +07:00 18:59:59 == 11:59:59Z (1s before expiry -> valid)
+      final nonUtcBeforeClock = Ed25519ManifestVerifier(
+        keyRing: bundle.keyRing,
+        requireExpiresAt: true,
+        clock: () => DateTime.utc(2026, 12, 10, 11, 59, 59).toLocal(),
+      );
+      expect(
+        (await nonUtcBeforeClock.verifyManifest(
+          bundle.signedManifest,
+          rawJson: bundle.signedMap,
+        ))
+            .isValid,
+        isTrue,
+      );
+
+      // 1 second after expiry -> rejected regardless of local timezone representation
+      final nonUtcAfterClock = Ed25519ManifestVerifier(
+        keyRing: bundle.keyRing,
+        requireExpiresAt: true,
+        clock: () => DateTime.utc(2026, 12, 10, 12, 0, 1).toLocal(),
+      );
+      final expiredResult = await nonUtcAfterClock.verifyManifest(
+        bundle.signedManifest,
+        rawJson: bundle.signedMap,
+      );
+      expect(expiredResult.isValid, isFalse);
+      expect(expiredResult.errorCode, 'manifest_expired');
+
+      // Modifying expiresAt without re-signing invalidates Ed25519 signature
+      final tamperedMap = Map<String, dynamic>.from(bundle.signedMap)
+        ..['expiresAt'] = '2027-01-15T00:00:00Z';
+      final tamperedManifest = UpdateManifest.fromJson(tamperedMap);
+      final tamperedResult = await nonUtcBeforeClock.verifyManifest(
+        tamperedManifest,
+        rawJson: tamperedMap,
+      );
+      expect(tamperedResult.isValid, isFalse);
+      expect(tamperedResult.errorCode, 'invalid_signature');
+    });
+
+    test('package identity consistency matches ADR-001 (com.example.paws_music + repository OTA URLs)', () {
+      expect(
+        UpdateManifest.allowedRepoPathPrefix,
+        '/quocdv-cat/paws_music/',
+      );
+      expect(
+        AppUpdateService.defaultManifestUrl,
+        'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json',
+      );
+      expect(
+        UpdateManifest.isValidUpdateUrl(
+          'https://github.com/quocdv-cat/paws_music/releases/download/v1.8.3/app-release.apk',
+        ),
+        isTrue,
+      );
+    });
+  });
 }

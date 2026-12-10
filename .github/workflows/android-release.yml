@@ -25,10 +25,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      EXPECTED_CERT_SHA256: "1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify no local key.properties overrides CI signing secrets
+        run: |
+          if [ -f android/key.properties ] || [ -f key.properties ]; then
+            echo "ERROR: key.properties must not be present in release CI workspace."
+            exit 1
+          fi
 
       - name: Validate required signing secrets
         env:
@@ -95,7 +104,7 @@ jobs:
           flutter build apk --release
           flutter build appbundle --release
 
-      - name: Verify APK signature with apksigner
+      - name: Verify APK signature & pinned certificate SHA-256 with apksigner
         run: |
           sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           apksigner_bin=$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)
@@ -109,9 +118,28 @@ jobs:
             echo "ERROR: Release APK is signed with Android Debug certificate."
             exit 1
           fi
+          apk_sha256=$(echo "$verify_out" | grep -E 'certificate SHA-256 digest:' | head -n 1 | sed -E 's/.*certificate SHA-256 digest:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          if [ "$apk_sha256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "ERROR: Release APK cert SHA-256 ($apk_sha256) does not match expected production cert ($EXPECTED_CERT_SHA256)."
+            exit 1
+          fi
+          echo "APK_CERT_SHA256=$apk_sha256" >> "$GITHUB_ENV"
 
-      - name: Verify AAB signature with jarsigner
-        run: jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+      - name: Verify AAB signature & APK/AAB signer parity with jarsigner/keytool
+        run: |
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+          aab_cert_out=$(keytool -printcert -jarfile build/app/outputs/bundle/release/app-release.aab)
+          echo "$aab_cert_out"
+          aab_sha256=$(echo "$aab_cert_out" | grep -E '^\s*SHA256:' | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [ "$aab_sha256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "ERROR: Release AAB cert SHA-256 ($aab_sha256) does not match expected production cert ($EXPECTED_CERT_SHA256)."
+            exit 1
+          fi
+          if [ "$aab_sha256" != "$APK_CERT_SHA256" ]; then
+            echo "ERROR: Release AAB signer ($aab_sha256) differs from APK signer ($APK_CERT_SHA256)."
+            exit 1
+          fi
+          echo "PASS: APK and AAB verified with identical pinned production certificate ($aab_sha256)."
 
       - name: Generate SHA-256 checksums
         run: |

@@ -300,6 +300,7 @@ void main() {
         cacheDirProvider: () async => Directory(p.join(tempDir.path, 'net_cache')),
         httpClient: client,
       );
+      addTearDown(diskCache.waitForPendingIo);
       final fallbackFile = File(p.join(tempDir.path, 'fallback.png'));
       final resolver = NotificationArtworkResolver(
         artworkDiskCache: diskCache,
@@ -405,6 +406,7 @@ void main() {
   });
 
   group('PawsAudioHandler & Bidirectional Sync', () {
+    late ArtworkDiskCache diskCache;
     late NotificationArtworkResolver resolver;
     late PawsAudioHandler handler;
     late File fallbackFile;
@@ -423,7 +425,7 @@ void main() {
         }
         return http.Response.bytes([4, 5, 6, 7], 200);
       });
-      final diskCache = ArtworkDiskCache(
+      diskCache = ArtworkDiskCache(
         cacheDirProvider: () async => Directory(p.join(tempDir.path, 'art_cache')),
         httpClient: client,
       );
@@ -444,6 +446,7 @@ void main() {
         slowNetworkGate.complete();
       }
       await handler.dispose();
+      await diskCache.waitForPendingIo();
     });
 
     test('syncs metadata & playbackState on Play, Pause, Next, Previous, and source switch', () async {

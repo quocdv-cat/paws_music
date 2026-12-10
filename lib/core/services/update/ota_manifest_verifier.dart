@@ -282,12 +282,14 @@ class Ed25519ManifestVerifier {
   Ed25519ManifestVerifier({
     required this.keyRing,
     DateTime Function()? clock,
+    this.requireExpiresAt = false,
   })  : _clock = clock ?? DateTime.now,
         _algorithm = Ed25519();
 
   final OtaKeyRing keyRing;
   final DateTime Function() _clock;
   final Ed25519 _algorithm;
+  final bool requireExpiresAt;
 
   Future<OtaSignatureVerificationResult> verifyManifest(
     UpdateManifest manifest, {
@@ -339,11 +341,36 @@ class Ed25519ManifestVerifier {
 
       final now = _clock().toUtc();
       final expiresAt = manifest.expiresAt?.toUtc();
-      if (expiresAt != null && now.isAfter(expiresAt)) {
+      if (expiresAt == null && requireExpiresAt) {
         return const OtaSignatureVerificationResult.invalid(
-          errorCode: 'manifest_expired',
-          failureReason: 'Update manifest signature has expired.',
+          errorCode: 'missing_expires_at',
+          failureReason: 'Update manifest is missing required expiresAt timestamp.',
         );
+      }
+      if (expiresAt != null) {
+        final releaseParts = manifest.releaseDate.split('-');
+        if (releaseParts.length == 3) {
+          final ry = int.tryParse(releaseParts[0]);
+          final rm = int.tryParse(releaseParts[1]);
+          final rd = int.tryParse(releaseParts[2]);
+          if (ry != null && rm != null && rd != null) {
+            final releaseDateUtc = DateTime.utc(ry, rm, rd);
+            if (expiresAt.difference(releaseDateUtc) >
+                UpdateManifest.maxManifestValidity) {
+              return const OtaSignatureVerificationResult.invalid(
+                errorCode: 'expires_at_exceeds_policy',
+                failureReason:
+                    'Update manifest expiresAt exceeds maximum 90-day validity window.',
+              );
+            }
+          }
+        }
+        if (now.isAfter(expiresAt)) {
+          return const OtaSignatureVerificationResult.invalid(
+            errorCode: 'manifest_expired',
+            failureReason: 'Update manifest signature has expired.',
+          );
+        }
       }
 
       final keyId = manifest.signingKeyId?.trim() ?? '';

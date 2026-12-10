@@ -27,7 +27,13 @@ class PlaybackTracker {
     DateTime Function()? clock,
     this.positionSaveInterval = const Duration(seconds: 5),
     this.seekQuietWindow = const Duration(milliseconds: 1500),
-  }) : _clock = clock ?? DateTime.now;
+    Timer Function(Duration duration, void Function() callback)?
+        oneShotTimerFactory,
+    Timer Function(Duration duration, void Function(Timer timer) callback)?
+        periodicTimerFactory,
+  })  : _clock = clock ?? DateTime.now,
+        _oneShotTimerFactory = oneShotTimerFactory ?? Timer.new,
+        _periodicTimerFactory = periodicTimerFactory ?? Timer.periodic;
 
   static const int defaultUnknownDurationThresholdMs = 30000;
   static const int maxPlayThresholdMs = 30000;
@@ -46,6 +52,11 @@ class PlaybackTracker {
   final DateTime Function() _clock;
   final Duration positionSaveInterval;
   final Duration seekQuietWindow;
+  final Timer Function(Duration duration, void Function() callback)
+      _oneShotTimerFactory;
+  final Timer Function(Duration duration, void Function(Timer timer) callback)
+      _periodicTimerFactory;
+  final Set<Future<void>> _pendingOps = <Future<void>>{};
 
   StreamSubscription<PlayerStateModel>? _subscription;
   Timer? _positionSaveTimer;
@@ -158,7 +169,7 @@ class PlaybackTracker {
       final thresholdMs = computePlayThresholdMs(durationMs);
       if (_listenedMs >= thresholdMs) {
         _recordedForCurrentSession = true;
-        unawaited(_recordSongPlayed(song.id));
+        _trackOp(_recordSongPlayed(song.id));
       }
     }
 
@@ -173,7 +184,7 @@ class PlaybackTracker {
       _lastWasPlaying = false;
       _lastSavedSongId = null;
       _lastSavedPositionMs = null;
-      unawaited(_clearPositionSafely(song.id));
+      _trackOp(_clearPositionSafely(song.id));
       return;
     }
 
@@ -189,7 +200,7 @@ class PlaybackTracker {
     if (!state.isPlaying) {
       _stopPositionTimer();
       if (!_isSeekingOrScrubbing) {
-        unawaited(_saveCurrentPositionIfChanged());
+        _trackOp(_saveCurrentPositionIfChanged());
       }
     }
   }
@@ -211,11 +222,11 @@ class PlaybackTracker {
     _isSeekingOrScrubbing = true;
     _lastSeekAt = now;
     _seekSettleTimer?.cancel();
-    _seekSettleTimer = Timer(seekQuietWindow, () {
+    _seekSettleTimer = _oneShotTimerFactory(seekQuietWindow, () {
       _seekSettleTimer = null;
       if (_disposed) return;
       _isSeekingOrScrubbing = false;
-      unawaited(_saveCurrentPositionIfChanged());
+      _trackOp(_saveCurrentPositionIfChanged());
     });
   }
 
@@ -274,15 +285,30 @@ class PlaybackTracker {
   void _startPositionTimer() {
     _stopPositionTimer();
     if (_disposed) return;
-    _positionSaveTimer = Timer.periodic(
+    _positionSaveTimer = _periodicTimerFactory(
       positionSaveInterval,
       (_) {
         if (_disposed || !_lastWasPlaying || _isSeekWindowActive()) {
           return;
         }
-        unawaited(_saveCurrentPositionIfChanged());
+        _trackOp(_saveCurrentPositionIfChanged());
       },
     );
+  }
+
+  void _trackOp(Future<void> future) {
+    late final Future<void> tracked;
+    tracked = future.whenComplete(() {
+      _pendingOps.remove(tracked);
+    });
+    _pendingOps.add(tracked);
+  }
+
+  @visibleForTesting
+  Future<void> flushPendingWork() async {
+    while (_pendingOps.isNotEmpty) {
+      await Future.wait(_pendingOps.toList(), eagerError: false);
+    }
   }
 
   void _stopPositionTimer() {

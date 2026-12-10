@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -271,5 +272,15 @@ class ArtworkDiskCache {
         }
       }
     } catch (_) {}
+  }
+
+  /// Waits for all in-flight artwork downloads and pending LRU eviction tasks
+  /// to settle (used by tests before cleaning up temporary cache directories).
+  @visibleForTesting
+  Future<void> waitForPendingIo() async {
+    while (_inFlight.isNotEmpty) {
+      await Future.wait(_inFlight.values.toList(), eagerError: false);
+    }
+    await _evictionQueue.catchError((_) {});
   }
 }

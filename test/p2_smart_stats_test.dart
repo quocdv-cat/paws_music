@@ -40,6 +40,38 @@ class _RecordingPlaybackPositionRepository extends PlaybackPositionRepository {
   }
 }
 
+class _FakeTimer implements Timer {
+  _FakeTimer.oneShot(this._onOneShot) : _periodicCallback = null;
+  _FakeTimer.periodic(this._periodicCallback) : _onOneShot = null;
+
+  final void Function()? _onOneShot;
+  final void Function(Timer)? _periodicCallback;
+  bool _active = true;
+  int _tick = 0;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+
+  void fire() {
+    if (!_active) return;
+    _tick++;
+    if (_periodicCallback != null) {
+      _periodicCallback(this);
+    } else {
+      _active = false;
+      _onOneShot?.call();
+    }
+  }
+
+  @override
+  void cancel() {
+    _active = false;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -427,6 +459,9 @@ void main() {
       final controller = StreamController<PlayerStateModel>.broadcast();
       addTearDown(controller.close);
 
+      final periodicTimers = <_FakeTimer>[];
+      final settleTimers = <_FakeTimer>[];
+
       final tracker = PlaybackTracker(
         playerService: AudioPlayerService.instance,
         historyRepository: historyRepo,
@@ -436,6 +471,16 @@ void main() {
         clock: () => fakeNow,
         positionSaveInterval: const Duration(milliseconds: 40),
         seekQuietWindow: const Duration(milliseconds: 90),
+        oneShotTimerFactory: (_, callback) {
+          final timer = _FakeTimer.oneShot(callback);
+          settleTimers.add(timer);
+          return timer;
+        },
+        periodicTimerFactory: (_, callback) {
+          final timer = _FakeTimer.periodic(callback);
+          periodicTimers.add(timer);
+          return timer;
+        },
       );
       tracker.start();
       addTearDown(tracker.dispose);
@@ -459,15 +504,21 @@ void main() {
         ));
       }
 
-      // While inside seekQuietWindow, periodic timer ticks must be suppressed
+      // Flush stream event delivery deterministically
       await Future<void>.delayed(Duration.zero);
       expect(tracker.isSeekingSuppressed, isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      // Periodic timer ticks while inside seekQuietWindow must be suppressed
+      expect(periodicTimers, isNotEmpty);
+      periodicTimers.last.fire();
+      await tracker.flushPendingWork();
       expect(positionRepo.saves, isEmpty);
 
-      // Advance fake clock past quiet window and wait for settle timer to fire
+      // Advance fake clock past quiet window and fire settle timer deterministically
       fakeNow = fakeNow.add(const Duration(milliseconds: 120));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(settleTimers, isNotEmpty);
+      settleTimers.last.fire();
+      await tracker.flushPendingWork();
 
       expect(tracker.isSeekingSuppressed, isFalse);
       expect(positionRepo.saves.length, greaterThanOrEqualTo(1));
