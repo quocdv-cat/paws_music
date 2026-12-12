@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 15,
-  "versionName": "1.8.3",
+  "versionCode": 16,
+  "versionName": "1.8.4",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.3/app-release.apk",
-  "sha256": "7AA5916B0C9431AD047A5B1F37DAF1CBCA6B7BEA78E4BB304A4D21626BE480CA",
-  "fileSize": 77359573,
-  "releaseDate": "2026-12-06",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.4/app-release.apk",
+  "sha256": "95EE031835556C221B87839E714257656BA6AC93AC48D7584401520297425A6B",
+  "fileSize": 79146966,
+  "releaseDate": "2026-12-12",
+  "expiresAt": "2027-03-12T00:00:00Z",
   "changelog": [
-    "Tự động tìm kiếm và lưu cache lời bài hát (LrcLib) khi phát bài hát chưa có lyrics local",
-    "Làm mới tab Credits chỉ gồm đúng 4 thông tin chính xác theo từng bài (Nghệ sĩ, Nhạc sĩ, Nhà sản xuất, Bên cung cấp dữ liệu âm nhạc: 311synd.)",
-    "Loại bỏ hoàn toàn Driving Mode khỏi màn hình phát nhạc, tab Credits và menu tùy chọn bài hát"
+    "Nâng cấp Audio Engine & DSP (Wave 2A): khắc phục crossfade race, đồng bộ gapless window, ReplayGain & headroom EQ",
+    "Tối ưu thư viện nhạc lớn & DB (Wave 2B): phân trang SQL, sắp xếp playlist atomic transaction, lưu hàng đợi v2 gọn nhẹ và hỗ trợ Android 10 Scoped Storage (content://)",
+    "OTA Stage 2: bắt buộc kiểm tra thời hạn hiệu lực manifest (expiresAt <= 90 ngày) cùng xác thực chữ ký Ed25519"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "ihoNyGrjfHulsbkl5VDxEDyQ4x5Y264JozL4mdcpLva8qeHFGVezVW1gvojlkT9hvNxeP1AsLj/2+1hcLYhPDw=="
+  "manifestSignature": "BN5sY/G6QfMt5c7lO5N7RIt2Dw+6rRMVBLPQbWwJV5gj34B3leUC+dCzAB3vQbm8puqd9bJA3ngqDDQqnH2DBA=="
 }
