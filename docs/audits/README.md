@@ -1,0 +1,114 @@
+# Paws Music — Audit & Remediation Governance System
+
+**Repository:** `quocdv-cat/paws_music` (`main`)  
+**Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
+**Current Application Version:** `1.8.4+16` | Commit `20013a1ee2d02a8cd7b5de6cd8a7c21f657a9347` (`2026-12-12`)  
+**Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md))  
+**Last Verified Against Repository:** `2026-12-12` *(branch `docs/restore-audit-remediation-system`)*
+
+---
+
+## 1. Purpose of the Audit & Governance System
+
+This directory is the central engineering control plane for Paws Music's security, audio-engine, YouTube Music reliability, and release-readiness audits. It preserves the **immutable historical audit baseline** conducted on `v1.8.3+15` (`69288e3`) separately from the **live remediation state** on `v1.8.4+16` (`20013a1`), ensuring every status transition, regression test, and release-gate claim is backed by traceable code, CI, or physical-device evidence.
+
+---
+
+## 2. Phase A–E Audit Scope & Original Reports
+
+| Phase | Audit Domain | Authoritative Report | Historical Availability | Findings Registered |
+| :---: | :--- | :--- | :---: | :---: |
+| **Phase A** | Release Integrity, Signing, OTA Security & CI/CD | [`phase-reports/PHASE_A_RELEASE_INTEGRITY_AUDIT.md`](phase-reports/PHASE_A_RELEASE_INTEGRITY_AUDIT.md) | **AVAILABLE** *(unmodified snapshot from `d1ef8c5~1`)* | **13** (`0 P0`, `3 P1`, `6 P2`, `4 P3`) |
+| **Phase B** | Android Physical-Device Playback Validation | [`phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md) | **UNAVAILABLE AS FORMAL REPORT** *(formal validation template created; no historical report in Git history)* | **0** *(11 mandatory hardware test categories tracked as `UNVERIFIED` in Wave 4)* |
+| **Phase C** | Audio Engine, Formats, DSP, Library & Database Stress | [`phase-reports/PHASE_C_AUDIO_LIBRARY_STRESS_TEST.md`](phase-reports/PHASE_C_AUDIO_LIBRARY_STRESS_TEST.md) | **AVAILABLE** *(unmodified snapshot from `d1ef8c5~1`)* | **28** (`0 P0`, `9 P1`, `15 P2`, `4 P3`) |
+| **Phase D** | YouTube Music Reliability, Auth, Streaming & Offline | [`phase-reports/PHASE_D_YOUTUBE_MUSIC_RELIABILITY_AUDIT.md`](phase-reports/PHASE_D_YOUTUBE_MUSIC_RELIABILITY_AUDIT.md) | **AVAILABLE** *(unmodified snapshot from `d1ef8c5~1`)* | **18** (`1 P0`, `8 P1`, `8 P2`, `1 P3`) |
+| **Phase E** | Holistic Production Readiness, A11y, Perf, Docs & CI | [`phase-reports/PHASE_E_PRODUCTION_READINESS_AUDIT.md`](phase-reports/PHASE_E_PRODUCTION_READINESS_AUDIT.md) | **AVAILABLE** *(unmodified snapshot from `d1ef8c5~1`)* | **16** (`1 P0`, `6 P1`, `7 P2`, `2 P3`) |
+| **TOTAL** | **Complete Phase A–E Baseline** | — | **4 of 5 Formal Reports Available** | **75** (`2 P0`, `26 P1`, `36 P2`, `11 P3`) |
+
+> [!NOTE]
+> **Historical Path Offset Note:** The original Phase A, C, D, and E reports were preserved verbatim (byte-for-byte from `d1ef8c5~1`) when relocated into `docs/audits/phase-reports/`. Their original baseline score in Phase E was **62 / 100 (`NOT READY`)** at commit `69288e3`.
+
+---
+
+## 3. Remediation, Architecture & Archive Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [`remediation/FINDINGS_REGISTER.md`](remediation/FINDINGS_REGISTER.md) | Authoritative ledger of all **75** findings preserving original IDs, severities, cross-phase overlaps, acceptance criteria, and reconciled `v1.8.4+16` statuses & evidence. |
+| [`remediation/MASTER_REMEDIATION_ROADMAP.md`](remediation/MASTER_REMEDIATION_ROADMAP.md) | 5-wave execution plan (`Wave 0`–`Wave 4`), dependency graph, commit/CI reconciliation, and code-fix vs physical-device split. |
+| [`remediation/REGRESSION_TEST_MATRIX.md`](remediation/REGRESSION_TEST_MATRIX.md) | 15-subsystem traceability matrix distinguishing implemented, executed, unimplemented, and hardware-required tests. |
+| [`remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](remediation/RELEASE_ACCEPTANCE_CHECKLIST.md) | Hard-stop release gates (**Gate 1: Internal Testing**, **Gate 2: Controlled GitHub APK Beta**, **Gate 3: Stable Production**). |
+| [`../decisions/ADR-001-APPLICATION-IDENTITY.md`](../decisions/ADR-001-APPLICATION-IDENTITY.md) | Architecture Decision Record retaining `com.example.paws_music` for GitHub APK + OTA (Option A) and documenting Play Store exclusion. |
+| [`../IN_APP_UPDATE_GUIDE.md`](../IN_APP_UPDATE_GUIDE.md) | Operational guide for Ed25519 OTA signing (`Stage 2`), `OtaKeyRing` rotation/revocation, roll-forward rollback, and troubleshooting. |
+| [`archive/README.md`](archive/README.md) | Forensic archive ledger covering `d1ef8c5`, `f35dc89`, external archive artifacts (`paws_music_reports_archive`), and Git recovery commands. |
+
+---
+
+## 4. Finding Status Definitions
+
+Only five statuses are permitted in [`remediation/FINDINGS_REGISTER.md`](remediation/FINDINGS_REGISTER.md):
+
+- **`OPEN`:** Remediation has not been merged to committed `main`.
+- **`IN_PROGRESS`:** Remediation is partially merged on `main` and actively continuing on an open branch/PR.
+- **`FIXED_PENDING_TEST`:** Remediation code is merged and passes host unit/CI checks where mocked, but mandatory physical-device, widget, or runtime verification remains incomplete.
+- **`VERIFIED`:** Remediation is implemented AND all required automated, CI, and hardware/operational acceptance criteria are verified with traceable evidence.
+- **`ACCEPTED_RISK`:** Formal decision recorded (e.g., [`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md)) documenting explicit rationale, boundaries, and conditions for reconsideration.
+
+---
+
+## 5. Historical Baseline vs Current State (`v1.8.4+16`, `2026-12-12`)
+
+### Reconciled Register Totals (Committed `main` @ `20013a1`)
+- **Total Registered Findings:** **75** (`2 P0`, `26 P1`, `36 P2`, `11 P3`)
+- **`VERIFIED`:** **19** (`P1-1`–`P1-3`, `P2-1`–`P2-6` [A]; `P1-7`, `P2-3` [C]; `YTM-04`, `YTM-08`, `YTM-12`, `YTM-13` [D]; `PROD-02`, `PROD-03`, `PROD-05`, `PROD-14` [E])
+- **`ACCEPTED_RISK`:** **2** (`P3-3` [A], `PROD-01` [E] via `ADR-001`)
+- **`FIXED_PENDING_TEST`:** **18** (`P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13` [C]; `YTM-01`, `YTM-07`, `YTM-11` [D]; `PROD-12` [E])
+- **`IN_PROGRESS`:** **1** (`PROD-04` [E] — pending merge of `docs/restore-audit-remediation-system`)
+- **`OPEN`:** **35** (`P3-1`, `P3-2`, `P3-4` [A]; `P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`–`P3-4` [C]; `YTM-02`, `YTM-03`, `YTM-05`, `YTM-06`, `YTM-09`, `YTM-10`, `YTM-14`–`YTM-18` [D]; `PROD-06`–`PROD-11`, `PROD-13`, `PROD-15`, `PROD-16` [E])
+
+### Wave 0–4 Execution Model & Current Status
+- **Wave 0** *(Identity, R8, CI Cert Pinning, Flaky Tests, OTA `expiresAt`)*: **`COMPLETED`** (`5bb9917`, `fd4c15c`, `f30d94f`, `6481e80`)
+- **Wave 1** *(OTA Governance, YTM Auth/Locale, 429 Backoff, Proxy & Security)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`4f49ba8`; `YTM-07`, `YTM-01`, `YTM-11` need hardware checks)
+- **Wave 2A** *(Crossfade, Gapless Window, DSP Headroom, Formats)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`51e26f0`, `fd4c15c`; awaits Phase B hardware/listening checks)
+- **Wave 2B** *(Playlist Reorder, DB Scaling, Queue v2, Android 10 Storage)*: **`PARTIALLY_COMPLETED`** (`4267baf`; core fixes merged, secondary P2/P3 backlog `OPEN`)
+- **Wave 3** *(YTM Offline Downloads, Dynamic `expire=` Cache, Session Lifecycle)*: **`PENDING`** *(no Wave 3 commits on `main` `20013a1`)*
+- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code Hygiene, CI Coverage, Docs)*: **`PARTIALLY_COMPLETED`** *(`PROD-04` `IN_PROGRESS`; hardware/a11y/hygiene `OPEN`)*
+
+### Release Gate Status Summary
+- **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `359/359`, OTA Stage 2, and `v1.8.4` in-place upgrade/boot on `BAB00016546`; blocked by incomplete interactive local playback + MediaStore scan smoke after ADB disconnect)*
+- **Gate 2 (Controlled GitHub APK Beta):** **`FAIL`** *(blocked by `YTM-07` [`P0`], `YTM-01`, `YTM-11`, Wave 2A/2B `FIXED_PENDING_TEST` device checks, and multi-device beta validation)*
+- **Gate 3 (Stable Production):** **`FAIL`** *(blocked by Gate 2 + Wave 3 offline downloads/cache, Wave 2B secondary items, Wave 4 a11y/hygiene/CI coverage, and unsigned Phase B validation)*
+
+### Verified Commits & CI Runs
+- **Commits:** `fe246c1`, `5bb9917`, `324a401`, `4f49ba8`, `d1ef8c5`, `51e26f0`, `4267baf`, `fd4c15c`, `f30d94f` (`v1.8.4`), `6481e80`, `20013a1`
+- **GitHub Actions CI:** [`#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720), [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098), [`#48934818917`](https://github.com/quocdv-cat/paws_music/actions/runs/48934818917), [`#48936037113`](https://github.com/quocdv-cat/paws_music/actions/runs/48936037113), [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431)
+- **GitHub Actions Release & Release Tag:** [`#48504309128`](https://github.com/quocdv-cat/paws_music/actions/runs/48504309128), [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612), [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) -> [`v1.8.4`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.4)
+
+---
+
+## 6. Documentation Governance Rules
+
+1. **Original audit reports are immutable historical snapshots.** Never edit, rewrite, or silently merge findings inside `docs/audits/phase-reports/PHASE_{A,C,D,E}_*.md`.
+2. **Remediation status is maintained in `FINDINGS_REGISTER.md`.** All status transitions use only `OPEN`, `IN_PROGRESS`, `FIXED_PENDING_TEST`, `VERIFIED`, or `ACCEPTED_RISK`.
+3. **Every status transition must have traceable evidence.** Record the exact commit hash, test file/command, CI run URL, and (where required) physical-device telemetry. Never mark `VERIFIED` from a commit message alone.
+4. **Every remediation PR must update relevant documentation.** Changes affecting findings, tests, OTA config, or release controls must update `FINDINGS_REGISTER.md`, `MASTER_REMEDIATION_ROADMAP.md`, `REGRESSION_TEST_MATRIX.md`, `RELEASE_ACCEPTANCE_CHECKLIST.md`, and `CHANGELOG.md`.
+5. **Regression test results must distinguish automated and physical-device testing.** Never claim mocked unit tests or in-memory DB tests prove real Android hardware behavior.
+6. **Release acceptance gates must reflect actual evidence.** A green CI workflow never promotes Gate 2 or Gate 3 to `PASS` without required hardware validation.
+7. **Historical documents must not be silently deleted.**
+8. **Superseded documents must be archived with traceable references** in [`archive/README.md`](archive/README.md).
+9. **Documentation must always identify the version and commit it describes** (separating historical audit baseline from current reconciled state).
+10. **Secrets and private signing material must never be committed** (`key.properties`, `*.jks`, `*.ed25519.key`, tokens, or session cookies).
+
+---
+
+## 7. Documentation Update Procedure & Consistency Checklist
+
+Before merging any remediation or release PR, verify all items below:
+
+- [ ] **Version & Commit Header:** `docs/audits/README.md`, `FINDINGS_REGISTER.md`, `MASTER_REMEDIATION_ROADMAP.md`, `REGRESSION_TEST_MATRIX.md`, and `RELEASE_ACCEPTANCE_CHECKLIST.md` identify the exact target version (`pubspec.yaml`) and commit hash.
+- [ ] **Immutable Snapshots Untouched:** `PHASE_A`, `PHASE_C`, `PHASE_D`, and `PHASE_E` match their original archived Git blobs (`d1ef8c5~1`) byte-for-byte.
+- [ ] **Exact Totals Match (`75` Findings):** Phase A (`13`) + Phase C (`28`) + Phase D (`18`) + Phase E (`16`) = `75` (`2 P0`, `26 P1`, `36 P2`, `11 P3`); status counts across `README.md` and `FINDINGS_REGISTER.md` sum to `75`.
+- [ ] **Roadmap & Register Agreement:** Every wave status in `MASTER_REMEDIATION_ROADMAP.md` agrees with the underlying finding statuses in `FINDINGS_REGISTER.md`.
+- [ ] **Matrix Honesty:** `REGRESSION_TEST_MATRIX.md` separates implemented, executed, unimplemented, and physical-device tests accurately.
+- [ ] **Gate Honesty:** `RELEASE_ACCEPTANCE_CHECKLIST.md` does not mark Gate 1, Gate 2, or Gate 3 as `PASS` without full evidence for every mandatory criterion.
+- [ ] **Links & Secrets:** All relative Markdown links resolve to existing files, and zero credentials, private keys, or raw cookies appear in the diff.
