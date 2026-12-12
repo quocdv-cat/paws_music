@@ -9,8 +9,10 @@ import '../core/services/update/update_models.dart';
 
 final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
   final service = AppUpdateService(
-    signatureVerifier:
-        Ed25519ManifestVerifier(keyRing: OtaKeyRing.production()).asVerifier(),
+    signatureVerifier: Ed25519ManifestVerifier(
+      keyRing: OtaKeyRing.production(),
+      requireExpiresAt: true,
+    ).asVerifier(),
     requireManifestSignature: true,
   );
   ref.onDispose(service.cancelActiveDownload);
