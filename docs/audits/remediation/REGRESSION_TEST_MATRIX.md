@@ -2,7 +2,7 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
-**Current Committed State:** `eb5ac8b` (`2026-12-12`) -> **Preparing `1.8.5+17`**
+**Current Committed State:** `2ff5999` / tag `v1.8.5` (`1.8.5+17`, `2026-12-12`) + *Signed OTA manifest*
 
 ---
 
@@ -27,6 +27,7 @@ This matrix explicitly separates test implementation, observed execution, and re
 
 | Command / Workflow | Result | Date / Commit | Scope & Limitations |
 | :--- | :---: | :---: | :--- |
+| `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) (tag `v1.8.5`) & `Pixel_6a` R8 APK install/boot | **PASS** | `2026-12-12` (`2ff5999` / `v1.8.5`) | Signed R8 APK (`79,281,532` B, `v2+v3`) & AAB (`77,566,709` B), pinned cert `1d8fce67...2274`, clean `SHA256SUMS.txt`, `0` Node 20 warnings, signed OTA manifest (`28/28` PASS), & `Pixel_6a` emulator R8 install/boot (`versionCode=17`, `PID=8379`, `FATAL_COUNT=0`) |
 | `flutter test integration_test/app_smoke_test.dart -d emulator-5554` (`Pixel_6a`, API 37 emulator) | **PASS (`1/1`)** | `2026-12-12` (`eb5ac8b` / `1.8.5+17`) | Built `app-debug.apk` & ran live navigation smoke on Android `Pixel_6a` (`FATAL_COUNT=0`); physical device `BAB00016546` was `offline` via ADB |
 | `Android CI` [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) (Wave 4 `eb5ac8b`) | **PASS (`372/372` + `6/6` JUnit + `66.7%` lcov)** | `2026-12-12` (`eb5ac8b`) | Verified WCAG contrast, `TextScaler(2.0)` / 48dp widget tests, file-backed 5,000-track SQLite benchmark, 0 lint ignores, 0 app Kotlin warnings, & uploaded `flutter-coverage-lcov` (`15134/22673`) |
 | `Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) (Wave 3 `e19298a`) | **PASS (`368/368`)** | `2026-12-12` (`e19298a`) | Linux `ubuntu-latest`; verified all Wave 3 `YTM-*` & `PROD-15` automated tests + `:app:testDebugUnitTest` |
@@ -47,14 +48,14 @@ This matrix explicitly separates test implementation, observed execution, and re
 ### 3.1 Release and OTA Security
 | Test ID | Related Findings | Test Name | Test File or Command | Test Type | Expected Result | Latest Known Result | Evidence Source | Last Verified Commit | Verification Limitations |
 | :--- | :--- | :--- | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
-| `REG-SEC-01` | `P1-1` (A), `P2-6` (A), `PROD-02` | Release APK/AAB cert SHA-256 pinning, signer parity & `key.properties` absence guard | `.github/workflows/android-release.yml` | CI | Fails if `key.properties` exists or APK (`apksigner`) / AAB (`keytool`) digest differs from `1d8fce67...2274` | **PASS** | `Android Release` [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) | `f30d94f` | `SHA256SUMS.txt` still contains build-path prefixes (`P3-1`); v2-only APK signing (`P3-2`) |
+| `REG-SEC-01` | `P1-1` (A), `P2-6` (A), `P3-1` (A), `P3-2` (A), `P3-4` (A), `PROD-02`, `PROD-16` | Release APK/AAB cert SHA-256 pinning, v2+v3 signing, clean `SHA256SUMS.txt`, Node 24 actions & `key.properties` guard | `.github/workflows/android-release.yml`, `apksigner verify` | CI | Fails if `key.properties` exists or APK (`v2+v3`) / AAB digest differs from `1d8fce67...2274`; clean basenames; `0` Node 20 warnings | **PASS** | `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) + local `apksigner` | `2ff5999` (`v1.8.5`) | Verified `v2=true`, `v3=true`, clean `SHA256SUMS.txt`, and `0` workflow deprecation warnings |
 | `REG-SEC-02` | `PROD-02`, CI Guard | Fail-closed release signing guard when credentials missing | `.github/workflows/android-ci.yml` (`flutter build apk --release` without creds) | CI | Exits non-zero emitting `"Refusing to fall back to debug signing"` | **PASS** | `Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) | `20013a1` | None |
 | `REG-SEC-03` | `P1-2` (A), `PROD-05`, `P2-1`–`P2-4` (A) | Ed25519 signature, `requireExpiresAt`, `<= 90d` policy, `!isReleaseMode` key gate, `maxSeenVersionCode`, scoped `api.github.com`, `AppVersionUnavailableException` | `test/ota_manifest_security_test.dart`, `test/app_update_test.dart`, `dart run tool/sign_ota_manifest.dart verify ...` | unit / CI | Rejects missing/expired/`>90d` `expiresAt`, tampered sigs, release `--dart-define` keys, lower replayed `versionCode`, non-repo `api.github.com`, and channel failure | **PASS** | `Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`) + local CLI `verify` (`2026-12-12`) | `20013a1` | Uses mock `http.Client`, mock `SharedPreferences`, and fake MethodChannel; live dual-key rotation dry-run not yet run on device |
 
 ### 3.2 Android Installation and Update
 | Test ID | Related Findings | Test Name | Test File or Command | Test Type | Expected Result | Latest Known Result | Evidence Source | Last Verified Commit | Verification Limitations |
 | :--- | :--- | :--- | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
-| `REG-UPD-01` | `P3-3` (A), `PROD-01`, `PROD-02` | Signed R8 APK in-place upgrade (`v1.8.3+15` -> `v1.8.4+16`) & cold boot | `adb -s BAB00016546 install -r app-release.apk` + `am start -W` | physical device | Upgrades cleanly without uninstall; cold starts with 0 R8/JNI crashes | **PASS** | `BAB00016546` log (`TotalTime: 2654 ms`, `PID 27542`, `2026-12-12`) | `6481e80` | Tested on single API 29 device; ADB went `offline` after launch; UI-triggered OTA self-update flow on `v1.8.4` not yet completed |
+| `REG-UPD-01` | `P3-3` (A), `P3-2` (A), `PROD-01`, `PROD-02` | Signed R8 APK install/boot (`v1.8.4+16` on `BAB00016546`; `v1.8.5+17` `v2+v3` on `Pixel_6a` emulator) | `adb -s emulator-5554 install -r app-release.apk` + `am start -W` | emulator / device | Installs & cold starts cleanly with `0` R8/JNI crashes | **PASS** | `Pixel_6a` (`versionCode=17`, `PID=8379`, `FATAL_COUNT=0`, `2026-12-12`) | `2ff5999` (`v1.8.5`) | `v1.8.5+17` tested on `Pixel_6a` emulator (API 37); physical `BAB00016546` was `offline` via ADB |
 | `REG-UPD-02` | `P1-2`, `P1-3`, `P2-3` | End-to-end in-app OTA download, `Isolate` SHA-256 verify, `MainActivity.verifyApkInternal`, & `FileProvider` install | Manual device OTA flow (`vN-1` -> `vN`) | physical device | App downloads APK from GitHub Release, verifies Ed25519 + SHA-256 + native cert parity, installs in place preserving Drift DB | **NOT EXECUTED** *(on `v1.8.4`)* | — | — | Requires two signed sequential builds and interactive user prompt on device |
 
 ### 3.3 Audio Playback

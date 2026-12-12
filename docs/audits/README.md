@@ -2,9 +2,9 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
-**Current Application Version:** `1.8.5+17` *(tag `v1.8.5` prepared from `eb5ac8b`, `2026-12-12`)*  
+**Current Application Version:** `1.8.5+17` *(tag `v1.8.5` released from `2ff5999` + signed OTA manifest)*  
 **Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Last Verified Against Repository:** `2026-12-12` *(Wave 3 `e19298a` CI [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) + Wave 4 `eb5ac8b` CI [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) `372/372` & `66.7%` coverage PASS)*
+**Last Verified Against Repository:** `2026-12-12` *(`Android CI` [`#48950691715`](https://github.com/quocdv-cat/paws_music/actions/runs/48950691715) & `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) PASS + `Pixel_6a` v1.8.5 R8 APK launch + Ed25519 manifest verified)*
 
 ---
 
@@ -59,11 +59,11 @@ Only five statuses are permitted in [`remediation/FINDINGS_REGISTER.md`](remedia
 
 ## 5. Historical Baseline vs Current State (`v1.8.4+16`, `2026-12-12`)
 
-### Reconciled Register Totals (`2026-12-12` — Wave 4 CI [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) PASS -> `1.8.5+17`)
+### Reconciled Register Totals (`2026-12-12` — `v1.8.5+17` Release CI [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) PASS)
 - **Total Registered Findings:** **75** (`2 P0`, `26 P1`, `36 P2`, `11 P3`)
-- **`VERIFIED`:** **33** (`P1-1`–`P1-3`, `P2-1`–`P2-6` [A]; `P1-7`, `P2-3`, `P3-2` [C]; `YTM-02`, `YTM-04`–`YTM-06`, `YTM-08`–`YTM-10`, `YTM-12`, `YTM-13`, `YTM-15`, `YTM-17`, `YTM-18` [D]; `PROD-02`–`PROD-06`, `PROD-09`, `PROD-10`, `PROD-14`, `PROD-15` [E])
+- **`VERIFIED`:** **37** (`P1-1`–`P1-3`, `P2-1`–`P2-6`, `P3-1`, `P3-2`, `P3-4` [A]; `P1-7`, `P2-3`, `P3-2` [C]; `YTM-02`, `YTM-04`–`YTM-06`, `YTM-08`–`YTM-10`, `YTM-12`, `YTM-13`, `YTM-15`, `YTM-17`, `YTM-18` [D]; `PROD-02`–`PROD-06`, `PROD-09`, `PROD-10`, `PROD-14`–`PROD-16` [E])
 - **`ACCEPTED_RISK`:** **2** (`P3-3` [A], `PROD-01` [E] via `ADR-001`)
-- **`FIXED_PENDING_TEST`:** **27** (`P3-1`, `P3-2`, `P3-4` [A]; `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13` [C]; `YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16` [D]; `PROD-11`–`PROD-13`, `PROD-16` [E])
+- **`FIXED_PENDING_TEST`:** **23** (`P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13` [C]; `YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16` [D]; `PROD-11`–`PROD-13` [E])
 - **`IN_PROGRESS`:** **1** (`PROD-07` [E] — `ADR-002` published & `cupertino_icons` removed; EOL SQLite & `on_audio_query_pluse` swaps deferred)
 - **`OPEN`:** **12** (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4` [C]; `PROD-08` [E])
 
@@ -73,17 +73,17 @@ Only five statuses are permitted in [`remediation/FINDINGS_REGISTER.md`](remedia
 - **Wave 2A** *(Crossfade, Gapless Window, DSP Headroom, Formats)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`51e26f0`, `fd4c15c`; awaits Phase B hardware/listening checks)
 - **Wave 2B** *(Playlist Reorder, DB Scaling, Queue v2, Android 10 Storage)*: **`PARTIALLY_COMPLETED`** (`4267baf`; core fixes merged, secondary P2/P3 backlog `OPEN`)
 - **Wave 3** *(YTM Offline Downloads, Dynamic `expire=` Cache, Session Lifecycle)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`e19298a`; `Android CI #48944445991` PASS; `9/12` `VERIFIED`, `3/12` await device OAuth/offline checks)
-- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Docs)*: **`PARTIALLY_COMPLETED`** (`eb5ac8b`; `Android CI #48947486747` PASS `372/372`, `6/6` Kotlin JUnit, `66.7%` coverage -> `PROD-04`, `06`, `09`, `10`, `P3-2 [C]` `VERIFIED`; `P3-1`, `P3-2`, `P3-4` [A], `PROD-16` await `v1.8.5` Release CI; Phase B `PHB-01`–`PHB-11` `UNVERIFIED`)
+- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Docs)*: **`PARTIALLY_COMPLETED`** (`eb5ac8b`, `2ff5999`, `v1.8.5` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) PASS -> `PROD-04`, `06`, `09`, `10`, `16`, `P3-1`/`P3-2`/`P3-4` [A], `P3-2` [C] `VERIFIED`; `PROD-07` `IN_PROGRESS`; `PROD-08` `OPEN`; Phase B `PHB-01`–`PHB-11` on physical hardware `UNVERIFIED`)
 
 ### Release Gate Status Summary
-- **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `#48947486747` `372/372`, `66.7%` coverage, OTA Stage 2, & `v1.8.4` in-place launch on `BAB00016546`; blocked by incomplete interactive local playback + MediaStore scan smoke)*
+- **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `#48947486747`/`#48950691715`, `Android Release #48950695743`, Ed25519 OTA manifest `v1.8.5`, `Pixel_6a` emulator `integration_test` & R8 `v1.8.5` cold launch; blocked by `BAB00016546` physical hardware interactive local playback + MediaStore scan smoke)*
 - **Gate 2 (Controlled GitHub APK Beta):** **`FAIL`** *(blocked by `YTM-07` [`P0`], `YTM-01`, `YTM-03`, `YTM-11`, `YTM-14`, `YTM-16`, Wave 2A/2B `FIXED_PENDING_TEST` device checks, and multi-device beta validation)*
-- **Gate 3 (Stable Production):** **`FAIL`** *(blocked by Gate 2 + remaining Phase C `P2-7`–`P2-15`/`P3-1`–`P3-4` debt, `PROD-07`/`08`, TalkBack walkthrough, `v1.8.5` Release CI parity check, and unsigned Phase B validation)*
+- **Gate 3 (Stable Production):** **`FAIL`** *(blocked by Gate 2 + remaining Phase C `P2-7`–`P2-15`/`P3-1`–`P3-4` debt, `PROD-07`/`08`, TalkBack walkthrough, and unsigned Phase B physical-device validation)*
 
 ### Verified Commits & CI Runs
-- **Commits:** `fe246c1`, `5bb9917`, `324a401`, `4f49ba8`, `d1ef8c5`, `51e26f0`, `4267baf`, `fd4c15c`, `f30d94f` (`v1.8.4`), `6481e80`, `20013a1`, `333ce43`, `55169f8`, `e19298a`, `eb5ac8b`
-- **GitHub Actions CI:** [`#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720), [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098), [`#48934818917`](https://github.com/quocdv-cat/paws_music/actions/runs/48934818917), [`#48936037113`](https://github.com/quocdv-cat/paws_music/actions/runs/48936037113), [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431), [`#48942072386`](https://github.com/quocdv-cat/paws_music/actions/runs/48942072386), [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991), [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747)
-- **GitHub Actions Release & Release Tag:** [`#48504309128`](https://github.com/quocdv-cat/paws_music/actions/runs/48504309128), [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612), [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) -> [`v1.8.4`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.4)
+- **Commits:** `fe246c1`, `5bb9917`, `324a401`, `4f49ba8`, `d1ef8c5`, `51e26f0`, `4267baf`, `fd4c15c`, `f30d94f` (`v1.8.4`), `6481e80`, `20013a1`, `333ce43`, `55169f8`, `e19298a`, `eb5ac8b`, `2ff5999` (`v1.8.5`)
+- **GitHub Actions CI:** [`#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720), [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098), [`#48934818917`](https://github.com/quocdv-cat/paws_music/actions/runs/48934818917), [`#48936037113`](https://github.com/quocdv-cat/paws_music/actions/runs/48936037113), [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431), [`#48942072386`](https://github.com/quocdv-cat/paws_music/actions/runs/48942072386), [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991), [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747), [`#48950691715`](https://github.com/quocdv-cat/paws_music/actions/runs/48950691715)
+- **GitHub Actions Release & Release Tags:** [`#48504309128`](https://github.com/quocdv-cat/paws_music/actions/runs/48504309128), [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612), [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) -> [`v1.8.4`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.4), [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) -> [`v1.8.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.5)
 
 ---
 

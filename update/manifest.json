@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 16,
-  "versionName": "1.8.4",
+  "versionCode": 17,
+  "versionName": "1.8.5",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.4/app-release.apk",
-  "sha256": "95EE031835556C221B87839E714257656BA6AC93AC48D7584401520297425A6B",
-  "fileSize": 79146966,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.5/app-release.apk",
+  "sha256": "7B2DCD5FBB5A348A31DE194FF3FF3A698D069934CA4D31478F3941B1841F16E6",
+  "fileSize": 79281532,
   "releaseDate": "2026-12-12",
   "expiresAt": "2027-03-12T00:00:00Z",
   "changelog": [
-    "Nâng cấp Audio Engine & DSP (Wave 2A): khắc phục crossfade race, đồng bộ gapless window, ReplayGain & headroom EQ",
-    "Tối ưu thư viện nhạc lớn & DB (Wave 2B): phân trang SQL, sắp xếp playlist atomic transaction, lưu hàng đợi v2 gọn nhẹ và hỗ trợ Android 10 Scoped Storage (content://)",
-    "OTA Stage 2: bắt buộc kiểm tra thời hạn hiệu lực manifest (expiresAt <= 90 ngày) cùng xác thực chữ ký Ed25519"
+    "Wave 3 YouTube Music: tối ưu cache URL theo expire=, hỗ trợ tải offline (tạm dừng/tiếp tục HTTP Range, kiểm tra dung lượng & ảnh bìa cục bộ), phân trang danh sách lớn và dọn phiên đăng xuất an toàn",
+    "Wave 4 Accessibility & Chất lượng: nâng độ tương phản chữ đạt WCAG 2.1 AA, chuẩn vùng chạm 48dp, hỗ trợ phóng chữ 2.0x và làm sạch cảnh báo Kotlin/Flutter",
+    "Bảo mật phát hành: kích hoạt chữ ký APK v3 song song v2, chuẩn hóa SHA256SUMS.txt và tiếp tục thực thi OTA Stage 2 (Ed25519 + expiresAt <= 90 ngày)"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "BN5sY/G6QfMt5c7lO5N7RIt2Dw+6rRMVBLPQbWwJV5gj34B3leUC+dCzAB3vQbm8puqd9bJA3ngqDDQqnH2DBA=="
+  "manifestSignature": "5p3SP/wXiLcUtaY3hsP1K41dSGmi6PnvAJAv/CQG7f3efZ60DNVSR8tuu8lgzrgO8HqJ6vZtTNs1ZAovrXLKBQ=="
 }
