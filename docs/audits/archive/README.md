@@ -2,7 +2,7 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404`  
-**Current Reconciled Release:** `1.8.4+16` | Commit `20013a1ee2d02a8cd7b5de6cd8a7c21f657a9347`  
+**Current Reconciled Release:** `1.8.5+17` | Commit `2333db588afea931f3d6588bde873e3b0d0ea5ca` *(tag `v1.8.5` at `2ff5999`)*  
 **Updated:** `2026-12-12`
 
 ---
@@ -28,13 +28,13 @@ In commit `d1ef8c5ad5fe5a8973bb3a8f244e8065588d855f` (*"chore(repo): archive aud
 | `PHASE_D_YOUTUBE_MUSIC_RELIABILITY_AUDIT.md` | `fe246c1` | **Recovered verbatim from Git (`23dc1ffb`)** | [`../phase-reports/PHASE_D_YOUTUBE_MUSIC_RELIABILITY_AUDIT.md`](../phase-reports/PHASE_D_YOUTUBE_MUSIC_RELIABILITY_AUDIT.md) |
 | `PHASE_E_PRODUCTION_READINESS_AUDIT.md` | `fe246c1` | **Recovered verbatim from Git (`8d4771f2`)** | [`../phase-reports/PHASE_E_PRODUCTION_READINESS_AUDIT.md`](../phase-reports/PHASE_E_PRODUCTION_READINESS_AUDIT.md) |
 | `docs/decisions/ADR-001-APPLICATION-IDENTITY.md` | `5bb9917` | **Recovered verbatim from Git (`20919fba`)** | [`../../decisions/ADR-001-APPLICATION-IDENTITY.md`](../../decisions/ADR-001-APPLICATION-IDENTITY.md) |
-| `docs/IN_APP_UPDATE_GUIDE.md` | Prior + `4f49ba8` | **Restored & updated for OTA Stage 2 (`v1.8.4+16`)** | [`../../IN_APP_UPDATE_GUIDE.md`](../../IN_APP_UPDATE_GUIDE.md) |
-| `docs/audits/README.md` | `fe246c1` + `4f49ba8` | **Restored & reconciled for `v1.8.4+16`** | [`../README.md`](../README.md) |
+| `docs/IN_APP_UPDATE_GUIDE.md` | Prior + `4f49ba8` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../../IN_APP_UPDATE_GUIDE.md`](../../IN_APP_UPDATE_GUIDE.md) |
+| `docs/audits/README.md` | `fe246c1` + `4f49ba8` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../README.md`](../README.md) |
 | `docs/audits/archive/README.md` | `fe246c1` | **Restored & updated with `d1ef8c5` ledger** | [`README.md`](README.md) |
-| `docs/audits/remediation/FINDINGS_REGISTER.md` | `fe246c1` + `4f49ba8` | **Restored & reconciled for `v1.8.4+16`** | [`../remediation/FINDINGS_REGISTER.md`](../remediation/FINDINGS_REGISTER.md) |
-| `docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md` | `fe246c1` | **Restored & reconciled for `v1.8.4+16`** | [`../remediation/MASTER_REMEDIATION_ROADMAP.md`](../remediation/MASTER_REMEDIATION_ROADMAP.md) |
-| `docs/audits/remediation/REGRESSION_TEST_MATRIX.md` | `fe246c1` + `4f49ba8` | **Restored & reconciled for `v1.8.4+16`** | [`../remediation/REGRESSION_TEST_MATRIX.md`](../remediation/REGRESSION_TEST_MATRIX.md) |
-| `docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md` | `fe246c1` + `4f49ba8` | **Restored & reconciled for `v1.8.4+16`** | [`../remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](../remediation/RELEASE_ACCEPTANCE_CHECKLIST.md) |
+| `docs/audits/remediation/FINDINGS_REGISTER.md` | `fe246c1` + `4f49ba8` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../remediation/FINDINGS_REGISTER.md`](../remediation/FINDINGS_REGISTER.md) |
+| `docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md` | `fe246c1` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../remediation/MASTER_REMEDIATION_ROADMAP.md`](../remediation/MASTER_REMEDIATION_ROADMAP.md) |
+| `docs/audits/remediation/REGRESSION_TEST_MATRIX.md` | `fe246c1` + `4f49ba8` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../remediation/REGRESSION_TEST_MATRIX.md`](../remediation/REGRESSION_TEST_MATRIX.md) |
+| `docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md` | `fe246c1` + `4f49ba8` | **Restored in PR #1 (`55169f8`) & reconciled for `v1.8.5+17`** | [`../remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](../remediation/RELEASE_ACCEPTANCE_CHECKLIST.md) |
 | `docs/remediation/reports/WAVE_0_CLOSURE_VERIFICATION.md` | `5bb9917` + `324a401` | **Intentionally kept outside repo** *(history intact in `d1ef8c5~1`)* | External archive / `git show d1ef8c5~1:...` |
 | `docs/remediation/reports/WAVE_0_COMPLETION_REPORT_VI.md` | `324a401` | **Intentionally kept outside repo** *(history intact in `d1ef8c5~1`)* | External archive / `git show d1ef8c5~1:...` |
 | `docs/remediation/reports/WAVE_0_EXECUTION_REPORT.md` | `5bb9917` | **Intentionally kept outside repo** *(history intact in `d1ef8c5~1`)* | External archive / `git show d1ef8c5~1:...` |

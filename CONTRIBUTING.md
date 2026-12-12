@@ -13,7 +13,8 @@ paws_music/
 ├── assets/                   # App logo & bundled GoogleSans fonts
 ├── docs/
 │   ├── IN_APP_UPDATE_GUIDE.md
-│   ├── decisions/            # Architecture Decision Records (ADR-001)
+│   ├── decisions/            # Architecture Decision Records (ADR-001, ADR-002)
+│   ├── production-readiness/ # Baseline & workstream hardening/verification reports
 │   └── audits/               # Immutable Phase reports, remediation ledger & archive
 ├── integration_test/         # Flutter integration smoke tests
 ├── lib/                      # Flutter application source (core, models, providers, repositories, screens, widgets)
@@ -46,6 +47,7 @@ flutter run --debug
    - Features: `feature/<short-description>`
    - Bug / remediation fixes: `fix/<short-description>`
    - Documentation & governance: `docs/<short-description>`
+   - Hardening / verification: `hardening/<short-description>`, `validation/<short-description>`, `release/<short-description>`, `audit/<short-description>`
    - Maintenance / tooling: `chore/<short-description>`
 3. Use clear Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 4. Open a Pull Request targeting `main`. All PRs must pass the required `Android CI` check (`Analyze, Test, Debug Build & Fail-Closed Guard`).
@@ -92,6 +94,7 @@ Follow the governance rules in [`docs/audits/README.md`](docs/audits/README.md):
    - Update wave status in [`docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md`](docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md).
    - Update test traceability in [`docs/audits/remediation/REGRESSION_TEST_MATRIX.md`](docs/audits/remediation/REGRESSION_TEST_MATRIX.md).
    - Update gate evidence (without overstating readiness) in [`docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md).
+   - Sync summary totals and verified commits/CI links in [`docs/audits/README.md`](docs/audits/README.md).
    - Add a summary entry under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
 3. Only mark a finding `VERIFIED` when **all** automated, CI, and (where required) physical-device criteria have recorded evidence. Leave hardware-dependent fixes as `FIXED_PENDING_TEST` until device telemetry is attached.
 
