@@ -252,8 +252,11 @@ class AudioPlayerService {
   double _crossfadeEnvelope = 1.0;
   double _sleepFadeEnvelope = 1.0;
   double _lastAppliedPlayerVolume = 1.0;
+  double _lastLoudnessEnhancerDb = 0.0;
   int _crossfadeGeneration = 0;
+  int? _pendingFadeInGeneration;
   bool _endOfTrackCrossfadeActive = false;
+  bool _crossfadeEarlyCompleted = false;
   bool _hasCrossfadeTriggeredForCurrentLoad = false;
   Timer? _crossfadeTimer;
   Completer<void>? _crossfadeTimerCompleter;
@@ -310,6 +313,21 @@ class AudioPlayerService {
   @visibleForTesting
   List<int> get windowQueueIndicesForTest =>
       List<int>.unmodifiable(_windowQueueIndices);
+
+  @visibleForTesting
+  double get activeDspHeadroomDbForTest => _activeDspHeadroomDb;
+
+  @visibleForTesting
+  double get lastLoudnessEnhancerDbForTest => _lastLoudnessEnhancerDb;
+
+  @visibleForTesting
+  bool get hasPendingFadeInForTest => _pendingFadeInGeneration != null;
+
+  @visibleForTesting
+  int get activeWindowSlotForTest => _activeWindowSlot;
+
+  @visibleForTesting
+  int get activeWindowLengthForTest => _activeWindowLength;
 
   static const _keySavedQueue = 'player_saved_queue';
   static const _keySavedIndex = 'player_saved_index';
@@ -551,10 +569,22 @@ class AudioPlayerService {
               );
             }
 
+            if (ps.playing &&
+                ps.processingState == ProcessingState.ready &&
+                !_isLoadingSource &&
+                !_isUpdatingSource) {
+              _maybeStartPendingFadeIn();
+            }
+
             if (ps.processingState == ProcessingState.completed &&
                 !_isUpdatingSource &&
                 !_isLoadingSource) {
-              _handlePlaybackComplete();
+              if (_endOfTrackCrossfadeActive) {
+                _crossfadeEarlyCompleted = true;
+                _completeCrossfadeRampEarly();
+              } else {
+                _handlePlaybackComplete();
+              }
             }
           },
           onError: (Object error, StackTrace stackTrace) {
@@ -622,11 +652,23 @@ class AudioPlayerService {
                     clearError: true,
                   ),
                 );
-                unawaited(_resolveAndApplyReplayGainForSong(
-                  nextSong,
-                  songId: nextSong.id,
-                ));
+                _currentReplayGainDb = 0.0;
+                _currentReplayGainMultiplier = 1.0;
+                if (_applyCachedReplayGainSync(nextSong)) {
+                  unawaited(_applyEffectiveVolumeAndLoudness());
+                } else {
+                  unawaited(_resolveAndApplyReplayGainForSong(
+                    nextSong,
+                    songId: nextSong.id,
+                  ));
+                }
+                unawaited(_prefetchReplayGainForNeighbors(targetQueueIdx));
                 unawaited(_saveQueueState());
+                if (_windowQueueIndices.length >= _maxGaplessWindowLength &&
+                    (newIdx <= 1 ||
+                        newIdx >= _windowQueueIndices.length - 2)) {
+                  unawaited(_syncGaplessWindowAfterQueueMutation());
+                }
                 return;
               }
             }
@@ -992,6 +1034,7 @@ class AudioPlayerService {
     }
     _syncShuffledSongsList();
     _updateState();
+    unawaited(_syncGaplessWindowAfterQueueMutation());
   }
 
   Future<void> playIndex(int index) async {
@@ -1030,6 +1073,15 @@ class AudioPlayerService {
     }
     try {
       await _player.play();
+      if (!_isDisposed &&
+          !_isLoadingSource &&
+          !_isUpdatingSource &&
+          (_player.playing || _stateController.value.isPlaying) &&
+          (_player.processingState == ProcessingState.ready ||
+              _stateController.value.processingState ==
+                  ProcessingState.ready)) {
+        _maybeStartPendingFadeIn();
+      }
     } catch (e) {
       final sanitized = _sanitizeError(e);
       unawaited(
@@ -1056,6 +1108,8 @@ class AudioPlayerService {
     _hasUserInteraction = true;
     ++_loadGeneration;
     _cancelCrossfade(resetEnvelope: true);
+    _pendingFadeInGeneration = null;
+    _crossfadeEarlyCompleted = false;
     _hasCrossfadeTriggeredForCurrentLoad = false;
     _isLoadingSource = false;
     _isUpdatingSource = false;
@@ -1078,6 +1132,7 @@ class AudioPlayerService {
 
   Future<void> seek(Duration position) async {
     _cancelCrossfade(resetEnvelope: true);
+    _pendingFadeInGeneration = null;
     _hasCrossfadeTriggeredForCurrentLoad = false;
     try {
       await _player.seek(position);
@@ -1184,7 +1239,8 @@ class AudioPlayerService {
     );
 
     // Reserve AndroidLoudnessEnhancer strictly for ReplayGain positive headroom
-    await _syncLoudnessEnhancer();
+    // and recalculate combined player volume with active DSP headroom.
+    await _applyEffectiveVolumeAndLoudness();
   }
 
   Future<void> applyAdvancedSettings({
@@ -1194,18 +1250,28 @@ class AudioPlayerService {
     double? pitch,
     bool? gaplessPlayback,
   }) async {
+    var shouldSyncWindow = false;
     if (gaplessPlayback != null) {
+      shouldSyncWindow = shouldSyncWindow || (_gaplessPlayback != gaplessPlayback);
       _gaplessPlayback = gaplessPlayback;
       if (!gaplessPlayback) {
         _windowQueueIndices = const [];
       }
     }
     if (crossfadeSeconds != null) {
-      _crossfadeSeconds = crossfadeSeconds.clamp(0, 12);
+      final clamped = crossfadeSeconds.clamp(0, 12);
+      final wasCrossfadeEnabled = _crossfadeConfig.enabled;
+      _crossfadeSeconds = clamped;
       _crossfadeConfig = AudioCrossfadeConfig.fromSeconds(_crossfadeSeconds);
       if (!_crossfadeConfig.enabled) {
         _cancelCrossfade(resetEnvelope: true);
       }
+      if (wasCrossfadeEnabled != _crossfadeConfig.enabled) {
+        shouldSyncWindow = true;
+      }
+    }
+    if (shouldSyncWindow) {
+      await _syncGaplessWindowAfterQueueMutation();
     }
     if (volumeNormalization != null) {
       _volumeNormalization = volumeNormalization;
@@ -1436,7 +1502,6 @@ class AudioPlayerService {
   Future<void> toggleShuffle() async {
     _hasUserInteraction = true;
     _hasShuffleOverride = true;
-    _windowQueueIndices = const [];
     final s = _stateController.value;
     if (s.shuffleMode == ShuffleMode.off) {
       _emitState(s.copyWith(shuffleMode: ShuffleMode.on));
@@ -1449,6 +1514,7 @@ class AudioPlayerService {
       _emitState(s.copyWith(shuffleMode: ShuffleMode.off));
       _rebuildShuffledOrder();
     }
+    await _syncGaplessWindowAfterQueueMutation();
   }
 
   Future<void> setRepeatMode(RepeatMode mode) async {
@@ -1466,7 +1532,12 @@ class AudioPlayerService {
 
   LoopMode _resolveLoopMode(RepeatMode mode) {
     if (mode == RepeatMode.one) return LoopMode.one;
-    if (mode == RepeatMode.all && _queue.length <= 1) return LoopMode.all;
+    if (mode == RepeatMode.all &&
+        (_queue.length <= 1 ||
+            (_windowQueueIndices.isNotEmpty &&
+                _windowQueueIndices.length == _queue.length))) {
+      return LoopMode.all;
+    }
     return LoopMode.off;
   }
 
@@ -1492,7 +1563,6 @@ class AudioPlayerService {
 
   Future<void> addNext(Song song) async {
     _hasUserInteraction = true;
-    _windowQueueIndices = const [];
     if (_queue.isEmpty) {
       await setQueue([song]);
       return;
@@ -1513,12 +1583,12 @@ class AudioPlayerService {
     _syncShuffledSongsList();
 
     _updateState();
+    await _syncGaplessWindowAfterQueueMutation();
   }
 
   Future<void> removeFromQueueAt(int index) async {
     _hasUserInteraction = true;
     if (index < 0 || index >= _queue.length) return;
-    _windowQueueIndices = const [];
     _queue.removeAt(index);
 
     _shuffledIndices.removeWhere((i) => i == index);
@@ -1543,16 +1613,21 @@ class AudioPlayerService {
         ),
       );
       unawaited(_saveQueueState());
+      await _syncGaplessWindowAfterQueueMutation();
     } else if (index == currentIdx) {
+      final callToken = ++_queueCallSeq;
       final nextIdx = currentIdx.clamp(0, _queue.length - 1);
       final wasPlaying = _stateController.value.isPlaying;
       await _loadIndex(nextIdx);
-      if (wasPlaying && _queue.isNotEmpty) {
+      if (callToken != _queueCallSeq || _queue.isEmpty || _isDisposed) return;
+      if (wasPlaying) {
         await play();
       }
+      if (callToken != _queueCallSeq || _queue.isEmpty || _isDisposed) return;
       _updateState();
     } else {
       _updateState();
+      await _syncGaplessWindowAfterQueueMutation();
     }
   }
 
@@ -1591,6 +1666,7 @@ class AudioPlayerService {
       ),
     );
     unawaited(_saveQueueState());
+    await _syncGaplessWindowAfterQueueMutation();
   }
 
   Future<void> clearQueue() async {
@@ -1599,6 +1675,8 @@ class AudioPlayerService {
     ++_loadGeneration;
     ++_smartQueueGeneration;
     _cancelCrossfade(resetEnvelope: true);
+    _pendingFadeInGeneration = null;
+    _crossfadeEarlyCompleted = false;
     _hasCrossfadeTriggeredForCurrentLoad = false;
     _proactiveSmartQueueAttemptedForLoad = false;
     _ytmRecoverySongId = null;
@@ -1733,15 +1811,8 @@ class AudioPlayerService {
 
   bool _isLocalOrDirectSong(Song song) => !song.filePath.startsWith('ytm://');
 
-  Future<void> _setPlayerSourcesForWindow({
-    required int index,
-    required AudioSource activeSource,
-    required int generation,
-  }) async {
-    final windowSources = <AudioSource>[];
-    var windowQueueIndices = <int>[];
-    var activeSlot = 0;
-
+  ({List<int> windowQueueIndices, int activeSlot, bool isContiguousLocal})
+      _computeGaplessWindowPlan(int index) {
     final s = _stateController.value;
     final useShuffleOrder =
         s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty;
@@ -1797,34 +1868,154 @@ class AudioPlayerService {
         }
       }
 
+      final indices = <int>[];
+      var activeSlot = 0;
       for (var k = winStart; k <= winEnd; k++) {
-        final queueIdx = order[k];
-        windowQueueIndices.add(queueIdx);
         if (k == orderPos) {
-          activeSlot = windowSources.length;
-          windowSources.add(activeSource);
-        } else {
-          windowSources.add(_buildNeighborAudioSource(_queue[queueIdx]));
+          activeSlot = indices.length;
         }
+        indices.add(order[k]);
       }
-    } else {
-      final neighbors = _resolveNeighborIndices(index);
-      if (neighbors.prevIndex != null &&
-          neighbors.prevIndex! >= 0 &&
-          neighbors.prevIndex! < _queue.length) {
-        windowSources
-            .add(_buildNeighborAudioSource(_queue[neighbors.prevIndex!]));
-        activeSlot = 1;
-      }
-      windowSources.add(activeSource);
-      if (neighbors.nextIndex != null &&
-          neighbors.nextIndex! >= 0 &&
-          neighbors.nextIndex! < _queue.length) {
-        windowSources
-            .add(_buildNeighborAudioSource(_queue[neighbors.nextIndex!]));
-      }
-      windowQueueIndices = const [];
+      return (
+        windowQueueIndices: indices,
+        activeSlot: activeSlot,
+        isContiguousLocal: true,
+      );
     }
+
+    final neighbors = _resolveNeighborIndices(index);
+    final slotIndices = <int>[];
+    if (neighbors.prevIndex != null &&
+        neighbors.prevIndex! >= 0 &&
+        neighbors.prevIndex! < _queue.length) {
+      slotIndices.add(neighbors.prevIndex!);
+    }
+    final activeSlot = slotIndices.length;
+    slotIndices.add(index);
+    if (neighbors.nextIndex != null &&
+        neighbors.nextIndex! >= 0 &&
+        neighbors.nextIndex! < _queue.length) {
+      slotIndices.add(neighbors.nextIndex!);
+    }
+    return (
+      windowQueueIndices: slotIndices,
+      activeSlot: activeSlot,
+      isContiguousLocal: false,
+    );
+  }
+
+  /// Incrementally updates neighbor tracks in ExoPlayer's loaded
+  /// `ConcatenatingAudioSource` around the active item whenever queue/shuffle
+  /// or gapless settings mutate, avoiding stale pre-mutation transitions.
+  Future<void> _syncGaplessWindowAfterQueueMutation() async {
+    if (_isDisposed ||
+        _isLoadingSource ||
+        _isUpdatingSource ||
+        _queue.isEmpty ||
+        _activeWindowLength <= 0) {
+      return;
+    }
+
+    final activeIdx = _stateController.value.currentIndex;
+    if (activeIdx < 0 || activeIdx >= _queue.length) return;
+
+    final plan = _computeGaplessWindowPlan(activeIdx);
+    final desiredExposedIndices =
+        (plan.isContiguousLocal && plan.windowQueueIndices.length > 1)
+            ? List<int>.unmodifiable(plan.windowQueueIndices)
+            : const <int>[];
+
+    final playerSources = _player.audioSources;
+    if (playerSources.length != _activeWindowLength ||
+        _activeWindowSlot < 0 ||
+        _activeWindowSlot >= playerSources.length) {
+      _windowQueueIndices = const [];
+      try {
+        await _player.setLoopMode(
+          _resolveLoopMode(_stateController.value.repeatMode),
+        );
+      } catch (_) {}
+      return;
+    }
+
+    if (plan.isContiguousLocal &&
+        listEquals(_windowQueueIndices, desiredExposedIndices) &&
+        _activeWindowSlot == plan.activeSlot &&
+        _activeWindowLength == plan.windowQueueIndices.length) {
+      try {
+        await _player.setLoopMode(
+          _resolveLoopMode(_stateController.value.repeatMode),
+        );
+      } catch (_) {}
+      return;
+    }
+
+    _isUpdatingSource = true;
+    try {
+      final curLen = _activeWindowLength;
+      final curSlot = _activeWindowSlot;
+
+      if (curSlot + 1 < curLen) {
+        await _player.removeAudioSourceRange(curSlot + 1, curLen);
+      }
+      if (curSlot > 0) {
+        await _player.removeAudioSourceRange(0, curSlot);
+      }
+
+      final desiredSlot = plan.activeSlot;
+      final beforeSources = <AudioSource>[
+        for (var i = 0; i < desiredSlot; i++)
+          _buildNeighborAudioSource(_queue[plan.windowQueueIndices[i]]),
+      ];
+      final afterSources = <AudioSource>[
+        for (var i = desiredSlot + 1;
+            i < plan.windowQueueIndices.length;
+            i++)
+          _buildNeighborAudioSource(_queue[plan.windowQueueIndices[i]]),
+      ];
+
+      if (beforeSources.isNotEmpty) {
+        await _player.insertAudioSources(0, beforeSources);
+      }
+      if (afterSources.isNotEmpty) {
+        await _player.addAudioSources(afterSources);
+      }
+
+      _activeWindowSlot = desiredSlot;
+      _activeWindowLength = plan.windowQueueIndices.length;
+      _windowQueueIndices = desiredExposedIndices;
+
+      try {
+        await _player.setLoopMode(
+          _resolveLoopMode(_stateController.value.repeatMode),
+        );
+      } catch (_) {}
+
+      await Future<void>.delayed(Duration.zero);
+    } catch (_) {
+      _windowQueueIndices = const [];
+    } finally {
+      _isUpdatingSource = false;
+    }
+  }
+
+  Future<void> _setPlayerSourcesForWindow({
+    required int index,
+    required AudioSource activeSource,
+    required int generation,
+  }) async {
+    final plan = _computeGaplessWindowPlan(index);
+    final activeSlot = plan.activeSlot;
+    final windowSources = <AudioSource>[
+      for (var slot = 0; slot < plan.windowQueueIndices.length; slot++)
+        slot == activeSlot
+            ? activeSource
+            : _buildNeighborAudioSource(_queue[plan.windowQueueIndices[slot]]),
+    ];
+    final windowQueueIndices =
+        (plan.isContiguousLocal && plan.windowQueueIndices.length > 1)
+            ? plan.windowQueueIndices
+            : const <int>[];
 
     _activeWindowSlot = activeSlot;
     _activeWindowLength = windowSources.length;
@@ -1891,6 +2082,7 @@ class AudioPlayerService {
     var song = _queue[index];
     final gen = ++_loadGeneration;
     _isLoadingSource = true;
+    _pendingFadeInGeneration = null;
     _playRequestedWhileLoading = false;
     _lastPositionPersistMs = -1;
     _hasCrossfadeTriggeredForCurrentLoad = false;
@@ -2064,14 +2256,22 @@ class AudioPlayerService {
         ),
       );
 
-      await _resolveAndApplyReplayGainForSong(song, songId: song.id);
+      if (_applyCachedReplayGainSync(song)) {
+        await _applyEffectiveVolumeAndLoudness();
+      } else {
+        await _resolveAndApplyReplayGainForSong(song, songId: song.id);
+      }
       if (gen != _loadGeneration || _isDisposed) return;
 
       if (_crossfadeConfig.enabled) {
-        unawaited(fadeInForTrackSwitch(generation: gen));
+        _pendingFadeInGeneration = gen;
+        _crossfadeEnvelope = 0.0;
+        await _applyEffectiveVolumeAndLoudness();
+      } else {
+        _pendingFadeInGeneration = null;
       }
 
-      // Prefetch next track respecting _shuffledIndices & repeatMode
+      // Prefetch next track stream + local ReplayGain tags respecting queue/shuffle
       final neighbors = _resolveNeighborIndices(index);
       if (neighbors.nextIndex != null &&
           neighbors.nextIndex! >= 0 &&
@@ -2083,6 +2283,7 @@ class AudioPlayerService {
           ),
         );
       }
+      unawaited(_prefetchReplayGainForNeighbors(index));
 
       if (_playRequestedWhileLoading) {
         _playRequestedWhileLoading = false;
@@ -2107,6 +2308,7 @@ class AudioPlayerService {
       );
       if (gen == _loadGeneration && !_isDisposed) {
         _playRequestedWhileLoading = false;
+        _pendingFadeInGeneration = null;
         try {
           await _player.stop();
         } catch (_) {}
@@ -2131,7 +2333,13 @@ class AudioPlayerService {
       }
     }
 
-    if (gen == _loadGeneration) {
+    if (gen == _loadGeneration && !_isDisposed) {
+      if ((_player.playing || _stateController.value.isPlaying) &&
+          (_player.processingState == ProcessingState.ready ||
+              _stateController.value.processingState ==
+                  ProcessingState.ready)) {
+        _maybeStartPendingFadeIn();
+      }
       unawaited(_saveQueueState());
     }
   }
@@ -2145,17 +2353,27 @@ class AudioPlayerService {
     } catch (_) {}
   }
 
+  double get _activeDspHeadroomDb =>
+      _pendingEqualizerState?.computeAutoHeadroomDb() ?? 0.0;
+
+  double get _activeDspHeadroomLinear {
+    final db = _activeDspHeadroomDb;
+    if (db >= 0.0 || !db.isFinite) return 1.0;
+    return math.pow(10.0, db / 20.0).toDouble().clamp(0.1, 1.0);
+  }
+
   double get _effectiveTargetPlayerVolume {
     final rgMultiplier = _effectiveReplayGainMode == ReplayGainMode.off
         ? 1.0
         : _currentReplayGainMultiplier;
-    return ReplayGainParser.combineWithVolumeAndEnvelope(
+    final baseNormalized = ReplayGainParser.combineWithVolumeAndEnvelope(
       userVolume: _baseVolume,
       replayGainMultiplier: rgMultiplier,
       crossfadeEnvelope: _crossfadeEnvelope,
       sleepFadeEnvelope: _sleepFadeEnvelope,
       duckMultiplier: _isDucking ? 0.25 : 1.0,
     );
+    return (baseNormalized * _activeDspHeadroomLinear).clamp(0.0, 1.0);
   }
 
   Future<void> _applyEffectiveVolumeAndLoudness() async {
@@ -2165,25 +2383,103 @@ class AudioPlayerService {
   }
 
   Future<void> _syncLoudnessEnhancer() async {
-    final enhancer = _androidLoudnessEnhancer;
-    if (enhancer == null || _isDisposed) return;
+    if (_isDisposed) return;
     final mode = _effectiveReplayGainMode;
     final rawCombined = _baseVolume *
-        (mode == ReplayGainMode.off ? 1.0 : _currentReplayGainMultiplier);
-    final shouldBoost = mode != ReplayGainMode.off &&
-        !_isDucking &&
-        _crossfadeEnvelope > 0.05 &&
-        _sleepFadeEnvelope > 0.05 &&
-        rawCombined > 1.005;
-    final excessDb = shouldBoost
+        (mode == ReplayGainMode.off ? 1.0 : _currentReplayGainMultiplier) *
+        _activeDspHeadroomLinear;
+    final baseExcessDb = (mode != ReplayGainMode.off && rawCombined > 1.005)
         ? (20.0 * math.log(rawCombined) / math.ln10)
             .clamp(0.0, ReplayGainParser.maxGainDb)
             .toDouble()
         : 0.0;
+    final fadeFactor = (_crossfadeEnvelope *
+            _sleepFadeEnvelope *
+            (_isDucking ? 0.25 : 1.0))
+        .clamp(0.0, 1.0);
+    final effectiveExcessDb =
+        (baseExcessDb * fadeFactor).clamp(0.0, ReplayGainParser.maxGainDb).toDouble();
+    final shouldBoost = effectiveExcessDb > 0.05;
+    _lastLoudnessEnhancerDb = shouldBoost ? effectiveExcessDb : 0.0;
+    final enhancer = _androidLoudnessEnhancer;
+    if (enhancer == null) return;
     try {
-      await enhancer.setEnabled(shouldBoost && excessDb > 0.05);
-      await enhancer.setTargetGain(shouldBoost ? excessDb : 0.0);
+      await enhancer.setEnabled(shouldBoost);
+      await enhancer.setTargetGain(_lastLoudnessEnhancerDb);
     } catch (_) {}
+  }
+
+  bool _applyCachedReplayGainSync(Song song) {
+    final mode = _effectiveReplayGainMode;
+    if (mode == ReplayGainMode.off) {
+      _currentReplayGainDb = 0.0;
+      _currentReplayGainMultiplier = 1.0;
+      return true;
+    }
+
+    double? gainDb;
+    double? peak;
+    if (song.filePath.startsWith('ytm://')) {
+      final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+      if (videoId == null) return false;
+      final loudnessDb = _ytmLoudnessCache[videoId];
+      if (loudnessDb == null) return false;
+      gainDb = ReplayGainParser.gainFromYouTubeLoudnessDb(loudnessDb);
+    } else {
+      final data = _replayGainCache[song.filePath];
+      if (data == null) return false;
+      gainDb = data.selectGainDb(mode);
+      peak = data.selectPeak(mode);
+    }
+
+    if (gainDb == null) {
+      _currentReplayGainDb = 0.0;
+      _currentReplayGainMultiplier = 1.0;
+    } else {
+      final clampedDb = ReplayGainParser.clampGainDb(gainDb);
+      _currentReplayGainDb = clampedDb;
+      _currentReplayGainMultiplier = ReplayGainParser.dbToLinearMultiplier(
+        clampedDb,
+        peak: peak,
+      );
+    }
+    return true;
+  }
+
+  Future<void> _prefetchReplayGainForNeighbors(int activeIndex) async {
+    if (_isDisposed ||
+        _effectiveReplayGainMode == ReplayGainMode.off ||
+        _queue.length <= 1) {
+      return;
+    }
+    final candidates = <Song>[];
+    final neighbors = _resolveNeighborIndices(activeIndex);
+    if (neighbors.nextIndex != null &&
+        neighbors.nextIndex! >= 0 &&
+        neighbors.nextIndex! < _queue.length) {
+      candidates.add(_queue[neighbors.nextIndex!]);
+    }
+    if (_windowQueueIndices.isNotEmpty) {
+      final slot = _windowQueueIndices.indexOf(activeIndex);
+      if (slot >= 0 && slot + 2 < _windowQueueIndices.length) {
+        final idx2 = _windowQueueIndices[slot + 2];
+        if (idx2 >= 0 && idx2 < _queue.length) {
+          candidates.add(_queue[idx2]);
+        }
+      }
+    }
+    for (final song in candidates) {
+      if (_isDisposed) return;
+      if (song.filePath.startsWith('ytm://') ||
+          _replayGainCache.containsKey(song.filePath)) {
+        continue;
+      }
+      try {
+        final data = await ReplayGainParser.parseFile(song.filePath);
+        if (_isDisposed) return;
+        _putBoundedReplayGainCache(song.filePath, data);
+      } catch (_) {}
+    }
   }
 
   void _putBoundedReplayGainCache(String key, ReplayGainData data) {
@@ -2333,6 +2629,29 @@ class AudioPlayerService {
     }
   }
 
+  void _completeCrossfadeRampEarly() {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final completer = _crossfadeTimerCompleter;
+    _crossfadeTimerCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  void _maybeStartPendingFadeIn() {
+    if (_isDisposed ||
+        !_crossfadeConfig.enabled ||
+        _pendingFadeInGeneration != _loadGeneration ||
+        _isLoadingSource ||
+        _isUpdatingSource) {
+      return;
+    }
+    final gen = _pendingFadeInGeneration!;
+    _pendingFadeInGeneration = null;
+    unawaited(fadeInForTrackSwitch(generation: gen));
+  }
+
   Future<void> _performEndOfTrackCrossfade({
     required int nextIndex,
     required Duration fadeOutDuration,
@@ -2345,43 +2664,53 @@ class AudioPlayerService {
     }
     _hasCrossfadeTriggeredForCurrentLoad = true;
     _endOfTrackCrossfadeActive = true;
+    _crossfadeEarlyCompleted = false;
     final crossfadeGen = ++_crossfadeGeneration;
 
-    final completed = await _runCrossfadeEnvelopeRamp(
-      from: _crossfadeEnvelope,
-      to: 0.0,
-      duration: fadeOutDuration,
-      steps: _crossfadeConfig.clampedSteps,
-      crossfadeGen: crossfadeGen,
-      loadGen: expectedLoadGen,
-    );
+    try {
+      final completed = await _runCrossfadeEnvelopeRamp(
+        from: _crossfadeEnvelope,
+        to: 0.0,
+        duration: fadeOutDuration,
+        steps: _crossfadeConfig.clampedSteps,
+        crossfadeGen: crossfadeGen,
+        loadGen: expectedLoadGen,
+      );
 
-    if (!completed ||
-        _isDisposed ||
-        crossfadeGen != _crossfadeGeneration ||
-        expectedLoadGen != _loadGeneration ||
-        !_stateController.value.isPlaying ||
-        nextIndex < 0 ||
-        nextIndex >= _queue.length) {
+      final earlyCompleted = _crossfadeEarlyCompleted;
+      _crossfadeEarlyCompleted = false;
+      if (!completed ||
+          _isDisposed ||
+          crossfadeGen != _crossfadeGeneration ||
+          expectedLoadGen != _loadGeneration ||
+          (!earlyCompleted && !_stateController.value.isPlaying) ||
+          nextIndex < 0 ||
+          nextIndex >= _queue.length) {
+        if (crossfadeGen == _crossfadeGeneration) {
+          _endOfTrackCrossfadeActive = false;
+          _crossfadeEnvelope = 1.0;
+          if (!_isDisposed) {
+            unawaited(_applyEffectiveVolumeAndLoudness());
+          }
+        }
+        return;
+      }
+
+      await _loadIndex(nextIndex, skipFadeOut: true);
+      if (_isDisposed || nextIndex >= _queue.length) return;
+      await play();
+    } finally {
       if (crossfadeGen == _crossfadeGeneration) {
         _endOfTrackCrossfadeActive = false;
-        _crossfadeEnvelope = 1.0;
-        if (!_isDisposed) {
-          unawaited(_applyEffectiveVolumeAndLoudness());
-        }
       }
-      return;
     }
-
-    _endOfTrackCrossfadeActive = false;
-    await _loadIndex(nextIndex, skipFadeOut: true);
-    if (_isDisposed || nextIndex >= _queue.length) return;
-    await play();
   }
 
   void _cancelCrossfade({bool resetEnvelope = true}) {
     ++_crossfadeGeneration;
+    _pendingFadeInGeneration = null;
     _endOfTrackCrossfadeActive = false;
+    _crossfadeEarlyCompleted = false;
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     final completer = _crossfadeTimerCompleter;

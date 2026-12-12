@@ -166,6 +166,30 @@ class EqualizerState {
   static const double maxBandGainDb = 10.0;
   static const double minHardwareGainDb = -24.0;
   static const double maxHardwareGainDb = 24.0;
+  static const double maxAutoHeadroomAttenuationDb = 12.0;
+  static const double maxBassBoostHeadroomDb = 6.0;
+
+  /// Returns a non-positive headroom attenuation in dB (in `[-12.0, 0.0]`)
+  /// to prevent digital clipping (`> 0 dBFS`) when positive EQ bands and/or
+  /// BassBoost are enabled. Returns `0.0` when disabled or flat/cut-only.
+  double computeAutoHeadroomDb() {
+    if (!enabled) return 0.0;
+    var maxPositiveBandDb = 0.0;
+    for (final gain in bands) {
+      if (gain.isFinite && gain > maxPositiveBandDb) {
+        maxPositiveBandDb = gain;
+      }
+    }
+    final clampedBass = bassBoost.isFinite ? bassBoost.clamp(0.0, 1.0) : 0.0;
+    final bassDb = clampedBass * maxBassBoostHeadroomDb;
+    if (maxPositiveBandDb <= 0.0 && bassDb <= 0.0) return 0.0;
+    final dominant = maxPositiveBandDb >= bassDb ? maxPositiveBandDb : bassDb;
+    final secondary = maxPositiveBandDb >= bassDb ? bassDb : maxPositiveBandDb;
+    final combined = (dominant + 0.5 * secondary)
+        .clamp(0.0, maxAutoHeadroomAttenuationDb)
+        .toDouble();
+    return combined <= 0.0 ? 0.0 : -combined;
+  }
 
   static const List<String> bandLabels = [
     '60 Hz',

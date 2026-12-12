@@ -10,13 +10,17 @@ import 'package:flutter_test/flutter_test.dart';
 class JustAudioTestMock {
   JustAudioTestMock({
     this.defaultLoadDuration = const Duration(minutes: 3),
+    this.respectInitialIndex = false,
   });
 
   final Duration defaultLoadDuration;
+  final bool respectInitialIndex;
   final List<({String playerId, String method, dynamic args})> recordedCalls =
       [];
   final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
   final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
+  final Map<String, int> _currentIndices = {};
+  String? lastInitializedPlayerId;
 
   Completer<void>? pendingLoadCompleter;
 
@@ -30,6 +34,8 @@ class JustAudioTestMock {
         if (call.method == 'init') {
           final args = call.arguments as Map<dynamic, dynamic>;
           final playerId = args['id'] as String;
+          lastInitializedPlayerId = playerId;
+          _currentIndices[playerId] = 0;
           _registerPlayerChannels(playerId);
           return null;
         }
@@ -56,6 +62,11 @@ class JustAudioTestMock {
 
         switch (call.method) {
           case 'load':
+            final loadArgs = call.arguments as Map<dynamic, dynamic>?;
+            final initialIdx = respectInitialIndex
+                ? ((loadArgs?['initialIndex'] as int?) ?? 0)
+                : 0;
+            _currentIndices[playerId] = initialIdx;
             final completer = pendingLoadCompleter;
             if (completer != null) {
               await completer.future;
@@ -64,7 +75,7 @@ class JustAudioTestMock {
               playerId,
               processingStateIndex: 3, // ProcessingStateMessage.ready
               durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
+              currentIndex: initialIdx,
             );
             return {'duration': defaultLoadDuration.inMicroseconds};
 
@@ -90,12 +101,16 @@ class JustAudioTestMock {
           case 'seek':
             final args = call.arguments as Map<dynamic, dynamic>?;
             final posMicros = (args?['position'] as int?) ?? 0;
+            final targetIdx = respectInitialIndex
+                ? ((args?['index'] as int?) ?? (_currentIndices[playerId] ?? 0))
+                : 0;
+            _currentIndices[playerId] = targetIdx;
             emitPlaybackEvent(
               playerId,
               processingStateIndex: 3,
               updatePositionMicros: posMicros,
               durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
+              currentIndex: targetIdx,
             );
             return {};
 

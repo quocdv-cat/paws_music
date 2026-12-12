@@ -38,8 +38,6 @@ class MusicLibraryService {
     'opus',
     'flac',
     'wav',
-    'aiff',
-    'alac',
   };
 
   static const MethodChannel _mediaScannerChannel =
@@ -108,8 +106,6 @@ class MusicLibraryService {
     if (lower.contains('opus')) return 'opus';
     if (lower.contains('ogg')) return 'ogg';
     if (lower.contains('wav')) return 'wav';
-    if (lower.contains('aiff')) return 'aiff';
-    if (lower.contains('alac')) return 'alac';
     return '';
   }
 
@@ -354,7 +350,7 @@ class MusicLibraryService {
       final extension = p.extension(path).replaceFirst('.', '').toLowerCase();
       if (!supportedFormats.contains(extension)) {
         throw MusicLibraryException(
-          'Unsupported format: .$extension. Supported formats are MP3, AAC, M4A, OGG, OPUS, FLAC, WAV, AIFF, and ALAC.',
+          'Unsupported format: .$extension. Supported formats are MP3, AAC, M4A, OGG, OPUS, FLAC, and WAV.',
         );
       }
 
