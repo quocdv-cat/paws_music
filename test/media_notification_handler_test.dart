@@ -251,7 +251,15 @@ void main() {
   tearDown(() async {
     await AudioPlayerService.instance.clearQueue();
     if (await tempDir.exists()) {
-      await tempDir.delete(recursive: true);
+      for (var attempt = 0; attempt < 5; attempt++) {
+        try {
+          await tempDir.delete(recursive: true);
+          break;
+        } on FileSystemException {
+          if (attempt == 4) break;
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+      }
     }
   });
 

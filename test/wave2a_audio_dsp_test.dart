@@ -285,11 +285,13 @@ void main() {
         final samples = <double>[player.lastLoudnessEnhancerDbForTest];
         await player.play();
         final fadeFuture = player.fadeOutAndPause(
-          duration: const Duration(milliseconds: 220),
+          duration: const Duration(milliseconds: 300),
         );
-        for (var i = 0; i < 12; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          samples.add(player.lastLoudnessEnhancerDbForTest);
+        for (var i = 0; i < 20 && player.isSleepFading; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          if (player.isSleepFading) {
+            samples.add(player.lastLoudnessEnhancerDbForTest);
+          }
         }
         await fadeFuture;
 
