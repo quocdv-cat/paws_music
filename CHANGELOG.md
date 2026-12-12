@@ -8,6 +8,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+- Pending physical-device Phase B playback & hardware soak validation on `v1.8.5+17` (`PHB-01`–`PHB-11`) and secondary Wave 2B DB/backup items (`P2-7`–`P2-15`, `P3-1`, `P3-3`, `P3-4`).
+
+---
+
+## [1.8.5+17] — 2026-12-12
+
+**Git Tag:** [`v1.8.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.5) | **CI:** `Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) (Wave 3) & [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) (Wave 4 — `372/372` Flutter, `6/6` Kotlin JUnit, `66.7%` coverage)
+
 ### Added
 - **Governance Restoration (`55169f8`, PR #1):**
   - Restored `docs/audits/README.md`, `docs/audits/archive/README.md`, `docs/decisions/ADR-001-APPLICATION-IDENTITY.md`, `docs/IN_APP_UPDATE_GUIDE.md`, immutable Phase A/C/D/E snapshots, `PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`, reconciled `docs/audits/remediation/*` ledgers, `CHANGELOG.md`, and `CONTRIBUTING.md`.
@@ -18,20 +26,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   - Per-`videoId` download coalescing, HTTP `206` `Range` resume, startup orphan `.part` sweeper, `fileSize + 50 MB` free-space pre-check + `2 GB` default offline quota, persistent local cover artwork under `<appDocs>/downloads/art/`, 5-client fallback, and `StreamQuality` honoring (`YTM-14`, `YTM-15`, `YTM-16`).
   - InnerTube `continuation` token pagination with loop guard, EN/VI localized badge filtering, `AppLogger.w` anomaly telemetry, WebView `allowFileAccess`/`allowContentAccess = false`, synchronous `SecureSessionStore.commit()`, and zero `.withOpacity(...)` usages (`YTM-03`, `YTM-06`, `YTM-18`, `PROD-15`).
   - `test/wave3_ytm_lifecycle_downloads_test.dart` (`Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) PASS).
-- **Wave 4 *(Uncommitted — Accessibility, Hygiene, Native JUnit, CI & Strategy ADR)*:**
+- **Wave 4 (`eb5ac8b` — Accessibility, Hygiene, Native JUnit, CI & Strategy ADR):**
   - `docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md` (`PROD-07`).
   - Native JUnit suites `AudioEffectsManagerTest.kt` and `YouTubeLoginActivityHelperTest.kt` (`PROD-13`).
   - `test/wave4_accessibility_hygiene_test.dart` covering WCAG 2.1 AA token contrast, `2.0x` text scaling + `>= 48dp` targets + semantics, and a true 5,000-track file-backed SQLite benchmark (`PROD-06`, `PROD-11`, `P3-2` [C]).
 
 ### Changed
-- **Wave 4 *(Uncommitted)*:**
+- **Wave 4 (`eb5ac8b`):**
   - Raised `AppSemanticColors.light.textMuted` (`#606578`) and `AppTheme.textMutedDark` (`#A6CBD0DE`) to meet WCAG 2.1 AA (`>= 4.5:1`) contrast across Light, Dark, and OLED (`PROD-06`).
   - Upgraded floating pill nav bar height (`ConstrainedBox(minHeight: 64)`), `>= 48x48 dp` interactive hit targets, `11.5sp` nav labels, and TalkBack semantic labels in `app_router.dart` & `queue_screen.dart` (`PROD-11`).
   - Enabled `enableV2Signing = true` and `enableV3Signing = true` in `android/app/build.gradle.kts` (`P3-2` [A]).
   - Upgraded `.github/workflows/android-ci.yml` & `android-release.yml` to `actions/checkout@v7`, `actions/setup-java@v6`, `actions/upload-artifact@v7`, added CI `--coverage` + `lcov.info` upload, and normalized `SHA256SUMS.txt` output to clean asset basenames (`P3-1`, `P3-4`, `PROD-13`, `PROD-16`).
 
 ### Fixed & Removed
-- **Wave 4 *(Uncommitted)*:**
+- **Wave 4 (`eb5ac8b`):**
   - Removed all 10 `deprecated_member_use` ignores and `search_screen.dart:1` `@protected` ignore (migrated `allowMultiple`, `SizeTransition.alignment`, `RadioGroup<T>`, and `SearchQueryNotifier.setQuery`/`clear`), deleted unused `lib/repositories/music_repository.dart` & `lib/widgets/placeholder_screen.dart`, and removed unused `cupertino_icons` (`PROD-09`).
   - Eliminated app-owned Kotlin compiler warnings across `MainActivity.kt`, `AudioEffectsManager.kt`, and `YouTubeLoginActivity.kt` (added API 33+ `OnBackInvokedCallback`) (`PROD-10`).
 

@@ -2,12 +2,12 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
-**Current Reconciled Release:** `1.8.4+16` | Committed `e19298a` (`2026-12-12`) + **Uncommitted Wave 4 local changes**  
+**Current Reconciled Release:** `1.8.5+17` *(prepared from `eb5ac8b`, `2026-12-12`)*  
 **Target Distribution:** GitHub-hosted APK releases with Ed25519-signed in-app OTA updates ([`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md))  
 **Authoritative Inputs:** Phase A, C, D, and E audits ([`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md) = **UNAVAILABLE AS FORMAL HISTORICAL REPORT**)
 
 > [!NOTE]
-> These implementation waves preserve the original execution sequence and release-gate alignment without altering any finding's original audit severity (`P0`–`P3`) in [`FINDINGS_REGISTER.md`](FINDINGS_REGISTER.md). Statuses below reflect committed `e19298a` (`main`, post PR #1 `55169f8` + Wave 3 CI [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991)) plus verified local Wave 4 changes.
+> These implementation waves preserve the original execution sequence and release-gate alignment without altering any finding's original audit severity (`P0`–`P3`) in [`FINDINGS_REGISTER.md`](FINDINGS_REGISTER.md). Statuses below reflect committed `eb5ac8b` (`Android CI` [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) PASS, `15134/22673 = 66.7%` coverage) plus `1.8.5+17` release preparation.
 
 ---
 
@@ -20,7 +20,7 @@
 | **Wave 2A** | Crossfade Race, Gapless Window Sync, DSP Headroom, Loudness Smoothing & Formats | **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** | `51e26f0`, `fd4c15c` | `1/9` (`P2-3`) `VERIFIED`; `8/9` (`P1-1`–`P1-5`, `P2-1`, `P2-2`, `P2-6`) `FIXED_PENDING_TEST` — `wave2a_audio_dsp_test.dart` passes in CI [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`, mocked), awaiting Phase B hardware/aural sign-off |
 | **Wave 2B** | Playlist Reorder, DB Scaling, Queue Persistence v2, Android 10 Scoped Storage | **`PARTIALLY_COMPLETED`** | `4267baf` | `P1-7` `VERIFIED`; 7 core items (`P1-6`, `P1-8`, `P1-9`, `P2-4`, `P2-5`, `P2-13`, `PROD-12`) `FIXED_PENDING_TEST` (unit tests pass in CI [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431), awaiting widget/5k-device/Android 10 scan checks); secondary P2/P3 backlog (`P2-7`–`P2-15`, `P3-1`–`P3-4`) remains `OPEN` |
 | **Wave 3** | YTM Offline Downloads, Dynamic `expire=` Cache, Sign-out Cleanup, Continuation | **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** | `e19298a` | `Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) PASS: `9/12` Wave 3 findings (`YTM-02`, `05`, `06`, `09`, `10`, `15`, `17`, `18`, `PROD-15`) **`VERIFIED`**; `3/12` (`YTM-03`, `YTM-14`, `YTM-16`) **`FIXED_PENDING_TEST`** awaiting interactive Android OAuth & airplane-mode checks |
-| **Wave 4** | Phase B Hardware Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Governance | **`PARTIALLY_COMPLETED`** | `20013a1`, `55169f8` + *uncommitted Wave 4* | `PROD-04` **`VERIFIED`** (`55169f8` / `#48942072386`); Wave 4 local fixes (`PROD-06`, `09`, `10`, `11`, `13`, `16`, `P3-1`, `P3-2`, `P3-4`, `P3-2 [C]`) PASS `372/372` Flutter + `6/6` Kotlin JUnit on Windows -> `FIXED_PENDING_TEST` awaiting Wave 4 commit/CI; `PROD-07` `IN_PROGRESS` (`ADR-002`); `PROD-08` `OPEN`; Phase B (`PHB-01`–`PHB-11`) `UNVERIFIED` |
+| **Wave 4** | Phase B Hardware Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Governance | **`PARTIALLY_COMPLETED`** | `20013a1`, `55169f8`, `eb5ac8b` | `Android CI` [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) PASS (`372/372` Flutter, `6/6` Kotlin JUnit, `66.7%` coverage); `PROD-04`, `06`, `09`, `10`, `P3-2 [C]` `VERIFIED`; `P3-1`, `P3-2`, `P3-4` [A], `PROD-16` await `v1.8.5` Release CI; `PROD-07` `IN_PROGRESS` (`ADR-002`); `PROD-08` `OPEN`; Phase B (`PHB-01`–`PHB-11`) `UNVERIFIED` |
 
 ---
 

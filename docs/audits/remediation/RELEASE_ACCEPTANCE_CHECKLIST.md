@@ -2,7 +2,7 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
-**Current Reconciled Release:** `1.8.4+16` | Committed `e19298a` (`2026-12-12`) + *Uncommitted Wave 4 local changes*  
+**Current Reconciled Release:** `1.8.5+17` *(tag `v1.8.5` prepared from `eb5ac8b`, `2026-12-12`)*  
 **Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md))
 
 > [!CAUTION]
@@ -10,13 +10,13 @@
 
 ---
 
-## Current Gate Status Summary (`e19298a` + Wave 4, `2026-12-12`)
+## Current Gate Status Summary (`v1.8.5+17`, `2026-12-12`)
 
 | Gate | Target Audience | Current Gate Status | Evidence & Remaining Blockers |
 | :--- | :--- | :---: | :--- |
-| **Gate 1 — Internal Testing** | Developer / QA devices | **FAIL** *(1 hardware smoke gap on `v1.8.4+16`)* | Wave 0 (`ADR-001`, R8, cert pinning, OTA Stage 2), `flutter analyze` (`0` issues), `flutter test` (`368/368` Wave 3 CI [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991); `372/372` local Wave 4), `6/6` Kotlin JUnit, & `v1.8.4` in-place install + cold launch (`BAB00016546`) **PASS**; **blocked** because interactive local audio play/pause/next/prev and MediaStore scan smoke did not execute on `v1.8.4+16` after ADB went `offline`. |
+| **Gate 1 — Internal Testing** | Developer / QA devices | **FAIL** *(physical hardware smoke gap)* | Wave 0 (`ADR-001`, R8, cert pinning, OTA Stage 2), `flutter analyze` (`0` issues), `Android CI #48947486747` (`372/372` Flutter, `6/6` Kotlin JUnit, `66.7%` coverage), & `Pixel_6a` emulator smoke run **PASS**; **blocked** on physical device `BAB00016546` (`offline`) for interactive local audio play/pause/next/prev and MediaStore scan smoke on `v1.8.5+17`. |
 | **Gate 2 — Controlled GitHub APK Beta** | Opt-in beta testers via GitHub Releases + OTA | **FAIL** | **Blocked by:** `YTM-07` (`P0`, `FIXED_PENDING_TEST` — awaits live signed-in YTM device check), `YTM-01`, `YTM-03`, `YTM-11`, `YTM-14`, `YTM-16` (`FIXED_PENDING_TEST`), all Wave 2A/2B `FIXED_PENDING_TEST` audio/DSP/Android 10 items awaiting hardware sign-off (`P1-1`–`P1-6`, `P1-8`, `P1-9`), and missing multi-device Phase B Beta smoke. |
-| **Gate 3 — Stable Production** | General public (GitHub Release; Google Play blocked under `ADR-001`) | **FAIL** | **Blocked by:** All Gate 2 blockers + Wave 4 CI commit (`PROD-06`, `09`–`11`, `13`, `16`, `P3-1`/`2`/`4`, `P3-2 [C]` currently `FIXED_PENDING_TEST`), `PROD-07` (`IN_PROGRESS`), `PROD-08` & Wave 2B P2/P3 backlog (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`), TalkBack walkthrough, and unsigned [`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md). |
+| **Gate 3 — Stable Production** | General public (GitHub Release; Google Play blocked under `ADR-001`) | **FAIL** | **Blocked by:** All Gate 2 blockers + `v1.8.5` Release CI signing/v3/checksum parity (`P3-1`, `P3-2`, `P3-4`, `PROD-16`), `PROD-07` (`IN_PROGRESS`), `PROD-08` & Wave 2B P2/P3 backlog (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`), TalkBack walkthrough (`PROD-11`), and unsigned [`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md). |
 
 ---
 
@@ -70,19 +70,19 @@
 ### 3.1 Mandatory Criteria & Current Evidence (`v1.8.4+16`)
 | Requirement | Status | Observed Evidence / Gap |
 | :--- | :---: | :--- |
-| **All `P0` (`2/2`) & All `P1` (`26/26`) Resolved (`VERIFIED` / `ACCEPTED_RISK`)** | **FAIL** | `1/2` `P0` (`PROD-01` `ACCEPTED_RISK`), `12/26` `P1`s `VERIFIED` (`P1-1`–`P1-3` [A], `P1-7` [C], `YTM-08`, `YTM-09`, `YTM-12`, `YTM-15`, `PROD-02`–`PROD-05`); `1` `P0` (`YTM-07`), `13` `P1`s (`FIXED_PENDING_TEST`), and `1` `P1` (`PROD-07` `IN_PROGRESS`) remain unverified/open |
+| **All `P0` (`2/2`) & All `P1` (`26/26`) Resolved (`VERIFIED` / `ACCEPTED_RISK`)** | **FAIL** | `1/2` `P0` (`PROD-01` `ACCEPTED_RISK`), `13/26` `P1`s `VERIFIED` (`P1-1`–`P1-3` [A], `P1-7` [C], `YTM-08`, `YTM-09`, `YTM-12`, `YTM-15`, `PROD-02`–`PROD-06`); `1` `P0` (`YTM-07`), `12` `P1`s (`FIXED_PENDING_TEST`), and `1` `P1` (`PROD-07` `IN_PROGRESS`) remain unverified/open |
 | **Required Security/A11y/Scaling `P2`s (`P2-2`, `P2-3`, `P2-5` [A], `P2-7`–`P2-10` [C], `YTM-02`–`04`, `YTM-13`, `PROD-11`–`PROD-14`)** | **FAIL** | `P2-2`, `P2-3`, `P2-5` (A), `YTM-02`, `YTM-04`, `YTM-13`, `PROD-14` `VERIFIED`; `YTM-03`, `PROD-11`, `PROD-12`, `PROD-13` `FIXED_PENDING_TEST`; `P2-7`–`P2-10` (C) remain `OPEN` |
 | **Security Controls:** `!kReleaseMode` OTA key guard (`P2-2`), `maxSeenVersionCode` (`P2-3`), `production-release` deployment gate (`P2-5`), Play flavor split (`PROD-14` if Play Store) | **PASS** *(GitHub OTA)* | `P2-2`, `P2-3`, `P2-5`, `PROD-14` `VERIFIED` for GitHub APK + OTA; Google Play Store remains ineligible under [`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md) |
 | **Release Artifact & OTA Integrity Checks:** | | |
-| — APK signature verification (`apksigner verify` + `v2`/`v3` check) | **PARTIAL** | `v2=true` verified (`#48935327237`); `enableV3Signing = true` added locally (`P3-2`, awaits Release CI) |
+| — APK signature verification (`apksigner verify` + `v2`/`v3` check) | **PARTIAL** | `v2=true` verified (`#48935327237`); `enableV3Signing = true` merged (`eb5ac8b`), awaits `v1.8.5` Release CI |
 | — AAB signature verification (`jarsigner -verify` + `keytool -printcert`) | **PASS** | Verified in `#48935327237` |
 | — APK/AAB signer parity & pinned production cert (`1d8fce67...2274`) | **PASS** | Verified in `#48935327237` |
-| — `SHA256SUMS.txt` checksum verification | **PARTIAL** | Basename fix applied in `android-release.yml` (`P3-1`); awaits next Release CI run |
+| — `SHA256SUMS.txt` checksum verification | **PARTIAL** | Basename fix merged (`eb5ac8b`); awaits `v1.8.5` Release CI verification |
 | — Ed25519 manifest signature & mandatory `expiresAt <= 90d` | **PASS** | Verified on `v1.8.4` (`update/manifest.json` + `requireExpiresAt: true`) |
 | — Key rotation dry-run & emergency revocation verification | **FAIL (Untested)** | Documented in `docs/IN_APP_UPDATE_GUIDE.md`; live dual-key rotation dry-run not yet executed on device |
 | — In-place upgrade compatibility & roll-forward rollback/recovery check | **PARTIAL** | `v1.8.3 -> v1.8.4` `adb install -r` verified (`BAB00016546`); OTA UI upgrade & roll-forward recovery untested on device |
 | — GitHub Release assets (`app-release.apk`, `app-release.aab`, `SHA256SUMS.txt`) | **PASS** | Verified on [`v1.8.4`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.4) |
-| **Automated Tests:** Zero lint bypasses (`PROD-09`), 5,000-track file-backed SQLite benchmark (`P3-2`), backup/YTM/WCAG/`2.0x` text-scale tests, expanded native JUnit, fresh `lcov.info` & `integration_test` in CI (`PROD-13`) | **PARTIAL** | Local Wave 4 PASSES `0` lint bypasses, 5,000-track SQLite benchmark, Wave 3 YTM tests, WCAG/`2.0x` widget tests, `6/6` Kotlin JUnit, and adds CI `lcov.info`; awaits Wave 4 commit CI run and `integration_test` / backup debt (`P2-7`) |
+| **Automated Tests:** Zero lint bypasses (`PROD-09`), 5,000-track file-backed SQLite benchmark (`P3-2`), backup/YTM/WCAG/`2.0x` text-scale tests, expanded native JUnit, fresh `lcov.info` & `integration_test` in CI (`PROD-13`) | **PARTIAL** | `Android CI` [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) PASS (`372/372`, `6/6` JUnit, `66.7%` `lcov.info` uploaded, `0` lint bypasses, `5k` SQLite, WCAG/`2.0x`); `integration_test` & backup `P2-7` gaps remain outside headless CI |
 | **Physical-Device Validation ([`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md)):** `PHB-01`–`PHB-11` signed off (5,000-track cold start `<= 1,200 ms`, jank `< 3%`, PSS `< 250 MB`, 60m soak, battery `<= 4%/hr` local / `<= 7%/hr` streaming, gapless/DSP/focus/BT AVRCP/lockscreen, live YTM login/handoff/offline airplane mode, TalkBack + `2.0x` font scale) | **FAIL (`UNVERIFIED`)** | Zero formal Phase B sign-off; all 11 hardware categories remain `UNVERIFIED` on `v1.8.4+16` |
 | **Documentation:** Reconciled `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `IN_APP_UPDATE_GUIDE.md`, and restored `docs/audits/` merged to `main` | **PASS** | `PROD-04` **`VERIFIED`** (`55169f8` / `#48942072386`); `ADR-002` added & `CHANGELOG.md` updated in Wave 4 |
 
