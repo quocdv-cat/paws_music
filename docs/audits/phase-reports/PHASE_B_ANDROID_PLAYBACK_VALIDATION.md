@@ -38,7 +38,9 @@ Captured during Wave 0 (`2026-12-10`) and Wave 2B (`2026-12-12`) automated execu
    - **Observed PASS:** In-place `adb -s BAB00016546 install -r app-release.apk` succeeded from `versionCode=15` to `versionCode=16` (`1.8.4`), proving signing certificate parity. Cold launch `am start -W -n com.example.paws_music/.MainActivity` succeeded (`LaunchState: COLD`, `TotalTime: 2654 ms`, `PID 27542`, active `AvrcpMediaPlayerList` registration, 0 `FATAL EXCEPTION` entries).
    - **Blocked:** ADB went `offline` post-launch; interactive playback, MediaStore scan, DSP, and YTM verification could not execute.
 4. **Phase 0 Device Baseline (`2026-12-12`, Device `BAB00016546` / `vsmart Active 3`, Android 10 / API 29):**
-   - **Observed State:** Device remains installed at `com.example.paws_music` `1.8.4+16` (`versionCode=16`, `lastUpdateTime=2026-12-12 12:25:07`), active Wi-Fi (`CONNECTED`, `NOT_METERED`, `VALIDATED`), `gsm.sim.state=ABSENT,ABSENT`, `/data` `42G` free, MediaStore `31` rows (`30` `audio/flac`, `1` `audio/mpeg`), `AudioService` `PID 27542`, `MediaSession` inactive (`state=0`). Upgrade to `1.8.5+17` and formal `PHB-01`–`PHB-11` execution await Workstreams 3 & 4.
+   - **Observed State:** Device was last observed at `com.example.paws_music` `1.8.4+16` (`versionCode=16`, `lastUpdateTime=2026-12-12 12:25:07`), active Wi-Fi (`CONNECTED`, `NOT_METERED`, `VALIDATED`), `gsm.sim.state=ABSENT,ABSENT`, `/data` `42G` free, MediaStore `31` rows (`30` `audio/flac`, `1` `audio/mpeg`), `AudioService` `PID 27542`, `MediaSession` inactive (`state=0`).
+5. **Workstream 3 & Workstream 4 Revalidation Attempt (`2026-12-12`, `v1.8.5+17`):**
+   - **Observed Blocker (Stop Condition A):** `adb devices -l` returned empty (`BAB00016546` disconnected via USB/ADB) during both Workstream 3 (`validation/wave3-physical-validation`, PR #4 `Android CI` [`#48968328323`](https://github.com/quocdv-cat/paws_music/actions/runs/48968328323) PASS) and Workstream 4 (`validation/phase-b-revalidation`). Per Section 2.4 & Stop Condition A, no playback, DSP, BT AVRCP, or 60-minute soak telemetry was simulated; full source-verified procedures and `BLOCKED` / `UNVERIFIED` ledgers are recorded in [`PHASE_B_REVALIDATION_PLAN.md`](../../production-readiness/PHASE_B_REVALIDATION_PLAN.md) and [`PHASE_B_REVALIDATION_REPORT.md`](../../production-readiness/PHASE_B_REVALIDATION_REPORT.md).
 
 ---
 
@@ -91,5 +93,5 @@ Before closing Wave 1 and Wave 2B on hardware, execute and append telemetry for:
 
 | Role | Name | Verdict (`PASS` / `FAIL` / `UNVERIFIED`) | Date | Notes |
 | :--- | :--- | :---: | :---: | :--- |
-| **Device QA / Maintainer** | *Pending* | **UNVERIFIED** | *YYYY-MM-DD* | Awaiting formal `v1.8.5+17` execution across `PHB-01`–`PHB-11` |
+| **Device QA / Maintainer** | *Pending* | **UNVERIFIED (`BLOCKED`)** | `2026-12-12` | WS4 (`validation/phase-b-revalidation`): `BAB00016546` disconnected via ADB (`adb devices -l` empty); `PHB-01`–`PHB-11` remain `BLOCKED` / `UNVERIFIED` per [`PHASE_B_REVALIDATION_REPORT.md`](../../production-readiness/PHASE_B_REVALIDATION_REPORT.md) |
 | **Release Gate 3 Impact** | — | **BLOCKED (`FAIL`)** | `2026-12-12` | Gate 3 cannot pass until this Phase B validation is executed and signed off |
