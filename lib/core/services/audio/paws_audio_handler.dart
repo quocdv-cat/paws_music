@@ -179,7 +179,8 @@ class PawsAudioHandler extends BaseAudioHandler
       return;
     }
 
-    final hidePausedNotification = !_enableNotification && !state.isPlaying;
+    final hidePausedNotification =
+        !_enableNotification && !state.isPlaying && !state.isTransitioningTrack;
     _syncQueueWindow(state);
     _syncMediaItem(song, state.duration);
 
@@ -405,19 +406,30 @@ class PawsAudioHandler extends BaseAudioHandler
     PlayerStateModel state, {
     bool force = false,
   }) {
+    final isTransitioning = state.isTransitioningTrack;
     final hasNext = _playerService.hasNextTrack;
+    final rawProcessingState = _mapProcessingState(state.processingState);
+    // Keep Android's foreground service and wakelock alive across automatic
+    // track handoffs (completed -> loading/buffering -> ready/playing) by
+    // reporting active buffering + playing: true instead of a transient
+    // completed/paused drop that triggers stopForeground(false).
+    final processingState = isTransitioning &&
+            (rawProcessingState == AudioProcessingState.completed ||
+                rawProcessingState == AudioProcessingState.idle)
+        ? AudioProcessingState.buffering
+        : rawProcessingState;
+    final playing = isTransitioning ||
+        (state.isPlaying &&
+            processingState != AudioProcessingState.idle &&
+            processingState != AudioProcessingState.completed);
+
     final controls = <MediaControl>[
       MediaControl.skipToPrevious,
-      if (state.isPlaying) MediaControl.pause else MediaControl.play,
+      if (playing) MediaControl.pause else MediaControl.play,
       if (hasNext) MediaControl.skipToNext,
       MediaControl.stop,
     ];
     final compactIndices = hasNext ? const <int>[0, 1, 2] : const <int>[0, 1];
-
-    final processingState = _mapProcessingState(state.processingState);
-    final playing = state.isPlaying &&
-        processingState != AudioProcessingState.idle &&
-        processingState != AudioProcessingState.completed;
     final repeatMode = _mapRepeatMode(state.repeatMode);
     final shuffleMode = _mapShuffleMode(state.shuffleMode);
     final maxWindowIdx = math.max(0, queue.value.length - 1);
@@ -652,7 +664,8 @@ class PawsAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> onTaskRemoved() async {
-    if (!_playerService.currentState.isPlaying) {
+    final current = _playerService.currentState;
+    if (!current.isPlaying && !current.isTransitioningTrack) {
       await stop();
     }
   }
