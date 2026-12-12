@@ -324,7 +324,7 @@ class MainActivity : AudioServiceActivity() {
                 )
             }
 
-            val apkPkgName = archiveInfo.packageName ?: ""
+            val apkPkgName = archiveInfo.packageName
             val apkVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo).toInt()
             val apkVersionName = archiveInfo.versionName ?: ""
             val pkgMatches = apkPkgName == applicationContext.packageName

@@ -1,4 +1,3 @@
-// ignore_for_file: deprecated_member_use
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
@@ -1092,43 +1091,31 @@ class SettingsScreen extends ConsumerWidget {
       builder: (context) {
         return AlertDialog(
           title: const Text('Theme Mode'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RadioListTile<ThemeMode>(
-                title: const Text('System Default'),
-                value: ThemeMode.system,
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(themeModeProvider.notifier).setThemeMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<ThemeMode>(
-                title: const Text('Light'),
-                value: ThemeMode.light,
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(themeModeProvider.notifier).setThemeMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<ThemeMode>(
-                title: const Text('Dark'),
-                value: ThemeMode.dark,
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(themeModeProvider.notifier).setThemeMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-            ],
+          content: RadioGroup<ThemeMode>(
+            groupValue: current,
+            onChanged: (val) {
+              if (val != null) {
+                ref.read(themeModeProvider.notifier).setThemeMode(val);
+                Navigator.pop(context);
+              }
+            },
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RadioListTile<ThemeMode>(
+                  title: Text('System Default'),
+                  value: ThemeMode.system,
+                ),
+                RadioListTile<ThemeMode>(
+                  title: Text('Light'),
+                  value: ThemeMode.light,
+                ),
+                RadioListTile<ThemeMode>(
+                  title: Text('Dark'),
+                  value: ThemeMode.dark,
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1141,43 +1128,31 @@ class SettingsScreen extends ConsumerWidget {
       builder: (context) {
         return AlertDialog(
           title: const Text('Default Repeat Mode'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RadioListTile<String>(
-                title: const Text('Off'),
-                value: 'off',
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(playbackSettingsProvider.notifier).setDefaultRepeat(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<String>(
-                title: const Text('Repeat All'),
-                value: 'all',
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(playbackSettingsProvider.notifier).setDefaultRepeat(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<String>(
-                title: const Text('Repeat One'),
-                value: 'one',
-                groupValue: current,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(playbackSettingsProvider.notifier).setDefaultRepeat(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-            ],
+          content: RadioGroup<String>(
+            groupValue: current,
+            onChanged: (val) {
+              if (val != null) {
+                ref.read(playbackSettingsProvider.notifier).setDefaultRepeat(val);
+                Navigator.pop(context);
+              }
+            },
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RadioListTile<String>(
+                  title: Text('Off'),
+                  value: 'off',
+                ),
+                RadioListTile<String>(
+                  title: Text('Repeat All'),
+                  value: 'all',
+                ),
+                RadioListTile<String>(
+                  title: Text('Repeat One'),
+                  value: 'one',
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1205,49 +1180,33 @@ class SettingsScreen extends ConsumerWidget {
       builder: (context) {
         return AlertDialog(
           title: const Text('ReplayGain Mode'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RadioListTile<ReplayGainMode>(
-                title: const Text('Off'),
-                value: ReplayGainMode.off,
-                groupValue: currentMode,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref
-                        .read(advancedPlaybackSettingsProvider.notifier)
-                        .setReplayGainMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<ReplayGainMode>(
-                title: const Text('Track Gain'),
-                value: ReplayGainMode.track,
-                groupValue: currentMode,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref
-                        .read(advancedPlaybackSettingsProvider.notifier)
-                        .setReplayGainMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-              RadioListTile<ReplayGainMode>(
-                title: const Text('Album Gain'),
-                value: ReplayGainMode.album,
-                groupValue: currentMode,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref
-                        .read(advancedPlaybackSettingsProvider.notifier)
-                        .setReplayGainMode(val);
-                    Navigator.pop(context);
-                  }
-                },
-              ),
-            ],
+          content: RadioGroup<ReplayGainMode>(
+            groupValue: currentMode,
+            onChanged: (val) {
+              if (val != null) {
+                ref
+                    .read(advancedPlaybackSettingsProvider.notifier)
+                    .setReplayGainMode(val);
+                Navigator.pop(context);
+              }
+            },
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RadioListTile<ReplayGainMode>(
+                  title: Text('Off'),
+                  value: ReplayGainMode.off,
+                ),
+                RadioListTile<ReplayGainMode>(
+                  title: Text('Track Gain'),
+                  value: ReplayGainMode.track,
+                ),
+                RadioListTile<ReplayGainMode>(
+                  title: Text('Album Gain'),
+                  value: ReplayGainMode.album,
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1261,21 +1220,23 @@ class SettingsScreen extends ConsumerWidget {
       builder: (context) {
         return AlertDialog(
           title: const Text('Crossfade Duration'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options.map((sec) {
-              return RadioListTile<int>(
-                title: Text(sec == 0 ? 'Disabled' : '$sec seconds'),
-                value: sec,
-                groupValue: currentSeconds,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(advancedPlaybackSettingsProvider.notifier).setCrossfadeSeconds(val);
-                    Navigator.pop(context);
-                  }
-                },
-              );
-            }).toList(),
+          content: RadioGroup<int>(
+            groupValue: currentSeconds,
+            onChanged: (val) {
+              if (val != null) {
+                ref.read(advancedPlaybackSettingsProvider.notifier).setCrossfadeSeconds(val);
+                Navigator.pop(context);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: options.map((sec) {
+                return RadioListTile<int>(
+                  title: Text(sec == 0 ? 'Disabled' : '$sec seconds'),
+                  value: sec,
+                );
+              }).toList(),
+            ),
           ),
         );
       },
@@ -1289,21 +1250,23 @@ class SettingsScreen extends ConsumerWidget {
       builder: (context) {
         return AlertDialog(
           title: const Text('Default Playback Speed'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: speeds.map((spd) {
-              return RadioListTile<double>(
-                title: Text('${spd}x${spd == 1.0 ? ' (Normal)' : ''}'),
-                value: spd,
-                groupValue: currentSpeed,
-                onChanged: (val) {
-                  if (val != null) {
-                    ref.read(advancedPlaybackSettingsProvider.notifier).setPlaybackSpeed(val);
-                    Navigator.pop(context);
-                  }
-                },
-              );
-            }).toList(),
+          content: RadioGroup<double>(
+            groupValue: currentSpeed,
+            onChanged: (val) {
+              if (val != null) {
+                ref.read(advancedPlaybackSettingsProvider.notifier).setPlaybackSpeed(val);
+                Navigator.pop(context);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: speeds.map((spd) {
+                return RadioListTile<double>(
+                  title: Text('${spd}x${spd == 1.0 ? ' (Normal)' : ''}'),
+                  value: spd,
+                );
+              }).toList(),
+            ),
           ),
         );
       },

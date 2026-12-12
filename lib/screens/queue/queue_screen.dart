@@ -353,8 +353,8 @@ class _QueueCircleButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onPressed,
             child: SizedBox(
-              width: 44,
-              height: 44,
+              width: 48,
+              height: 48,
               child: Icon(
                 icon,
                 size: 20,
@@ -472,12 +472,13 @@ class _QueueTrackTile extends StatelessWidget {
                   isPlaying ? Icons.equalizer_rounded : Icons.pause_rounded,
                   color: theme.colorScheme.primary,
                   size: 20,
+                  semanticLabel: isPlaying ? 'Playing' : 'Paused',
                 ),
               ],
               IconButton(
                 tooltip: 'Remove from queue',
                 icon: const Icon(Icons.close_rounded, size: 19),
-                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 onPressed: onRemove,
               ),
             ],

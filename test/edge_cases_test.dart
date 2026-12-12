@@ -157,7 +157,7 @@ void main() {
       expect(state.currentSong?.id, equals('one_1'));
     });
 
-    test('10,000 songs: batch insertion, fast retrieval and index stability', () async {
+    test('1,000 songs: batch insertion, fast retrieval and index stability', () async {
       final massSongs = List.generate(
         1000,
         (i) => createSampleSong('bulk_$i', title: 'Song #$i', artist: 'Artist #${i % 20}', album: 'Album #${i % 10}'),

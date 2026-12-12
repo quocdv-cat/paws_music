@@ -1,4 +1,3 @@
-// ignore_for_file: invalid_use_of_visible_for_testing_member, invalid_use_of_protected_member
 import 'dart:async';
 import 'dart:io';
 
@@ -62,7 +61,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _debounceTimer = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
       final trimmed = value.trim();
-      ref.read(searchQueryProvider.notifier).state = value;
+      ref.read(searchQueryProvider.notifier).setQuery(value);
       if (trimmed.isNotEmpty) {
         ref.read(recentSearchesProvider.notifier).addQuery(trimmed);
         if (_selectedFilter == _SearchFilter.youtubeMusic) {
@@ -77,7 +76,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _clearSearch() {
     _searchController.clear();
     _debounceTimer?.cancel();
-    ref.read(searchQueryProvider.notifier).state = '';
+    ref.read(searchQueryProvider.notifier).clear();
     ref.read(ytmSearchQueryProvider.notifier).setQuery('');
   }
 
@@ -87,7 +86,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _searchController.selection = TextSelection.fromPosition(
       TextPosition(offset: query.length),
     );
-    ref.read(searchQueryProvider.notifier).state = query;
+    ref.read(searchQueryProvider.notifier).setQuery(query);
     final trimmed = query.trim();
     if (trimmed.isNotEmpty) {
       ref.read(recentSearchesProvider.notifier).addQuery(trimmed);
@@ -121,7 +120,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           _searchController.selection = TextSelection.fromPosition(
             TextPosition(offset: ytmQuery.length),
           );
-          ref.read(searchQueryProvider.notifier).state = ytmQuery;
+          ref.read(searchQueryProvider.notifier).setQuery(ytmQuery);
         } else {
           _searchController.clear();
         }
@@ -138,14 +137,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         if (_searchController.text.isNotEmpty ||
             ref.read(searchQueryProvider).isNotEmpty) {
           _searchController.clear();
-          ref.read(searchQueryProvider.notifier).state = '';
+          ref.read(searchQueryProvider.notifier).clear();
         }
       } else if (_searchController.text.trim() != trimmedNext) {
         _searchController.text = trimmedNext;
         _searchController.selection = TextSelection.fromPosition(
           TextPosition(offset: trimmedNext.length),
         );
-        ref.read(searchQueryProvider.notifier).state = trimmedNext;
+        ref.read(searchQueryProvider.notifier).setQuery(trimmedNext);
       }
     });
 

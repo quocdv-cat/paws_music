@@ -1,4 +1,3 @@
-// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,7 +43,7 @@ class MiniPlayer extends ConsumerWidget {
         );
         return SizeTransition(
           sizeFactor: curved,
-          axisAlignment: 1.0,
+          alignment: const AlignmentDirectional(-1.0, 1.0),
           child: FadeTransition(
             opacity: curved,
             child: SlideTransition(

@@ -1,5 +1,3 @@
-// ignore_for_file: deprecated_member_use
-
 import 'dart:io';
 import 'dart:isolate';
 
@@ -334,7 +332,6 @@ class MusicLibraryService {
 
   Future<List<Song>> importSelectedFiles() async {
     final result = await FilePicker.pickFiles(
-      allowMultiple: true,
       type: FileType.custom,
       allowedExtensions: supportedFormats.toList(),
     );

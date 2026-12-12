@@ -2,9 +2,9 @@
 
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
-**Current Application Version:** `1.8.4+16` | Commit `20013a1ee2d02a8cd7b5de6cd8a7c21f657a9347` (`2026-12-12`)  
+**Current Application Version:** `1.8.4+16` | Committed `e19298a` (`main`, `2026-12-12`) + *Uncommitted Wave 4 local changes*  
 **Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Last Verified Against Repository:** `2026-12-12` *(branch `docs/restore-audit-remediation-system`)*
+**Last Verified Against Repository:** `2026-12-12` *(Wave 3 `e19298a` PASS in [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) + local Wave 4 suite `372/372` & `6/6` Kotlin JUnit PASS)*
 
 ---
 
@@ -39,6 +39,7 @@ This directory is the central engineering control plane for Paws Music's securit
 | [`remediation/REGRESSION_TEST_MATRIX.md`](remediation/REGRESSION_TEST_MATRIX.md) | 15-subsystem traceability matrix distinguishing implemented, executed, unimplemented, and hardware-required tests. |
 | [`remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](remediation/RELEASE_ACCEPTANCE_CHECKLIST.md) | Hard-stop release gates (**Gate 1: Internal Testing**, **Gate 2: Controlled GitHub APK Beta**, **Gate 3: Stable Production**). |
 | [`../decisions/ADR-001-APPLICATION-IDENTITY.md`](../decisions/ADR-001-APPLICATION-IDENTITY.md) | Architecture Decision Record retaining `com.example.paws_music` for GitHub APK + OTA (Option A) and documenting Play Store exclusion. |
+| [`../decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md`](../decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md) | Architecture Decision Record covering `sqlite3_flutter_libs: +eol`, `on_audio_query_pluse`, `youtube_explode_dart`, and AGP/`compileSdk` alignment (`PROD-07`). |
 | [`../IN_APP_UPDATE_GUIDE.md`](../IN_APP_UPDATE_GUIDE.md) | Operational guide for Ed25519 OTA signing (`Stage 2`), `OtaKeyRing` rotation/revocation, roll-forward rollback, and troubleshooting. |
 | [`archive/README.md`](archive/README.md) | Forensic archive ledger covering `d1ef8c5`, `f35dc89`, external archive artifacts (`paws_music_reports_archive`), and Git recovery commands. |
 
@@ -58,30 +59,30 @@ Only five statuses are permitted in [`remediation/FINDINGS_REGISTER.md`](remedia
 
 ## 5. Historical Baseline vs Current State (`v1.8.4+16`, `2026-12-12`)
 
-### Reconciled Register Totals (Committed `main` @ `20013a1`)
+### Reconciled Register Totals (`2026-12-12` at `e19298a` + Uncommitted Wave 4)
 - **Total Registered Findings:** **75** (`2 P0`, `26 P1`, `36 P2`, `11 P3`)
-- **`VERIFIED`:** **19** (`P1-1`–`P1-3`, `P2-1`–`P2-6` [A]; `P1-7`, `P2-3` [C]; `YTM-04`, `YTM-08`, `YTM-12`, `YTM-13` [D]; `PROD-02`, `PROD-03`, `PROD-05`, `PROD-14` [E])
+- **`VERIFIED`:** **29** (`P1-1`–`P1-3`, `P2-1`–`P2-6` [A]; `P1-7`, `P2-3` [C]; `YTM-02`, `YTM-04`–`YTM-06`, `YTM-08`–`YTM-10`, `YTM-12`, `YTM-13`, `YTM-15`, `YTM-17`, `YTM-18` [D]; `PROD-02`–`PROD-05`, `PROD-14`, `PROD-15` [E])
 - **`ACCEPTED_RISK`:** **2** (`P3-3` [A], `PROD-01` [E] via `ADR-001`)
-- **`FIXED_PENDING_TEST`:** **18** (`P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13` [C]; `YTM-01`, `YTM-07`, `YTM-11` [D]; `PROD-12` [E])
-- **`IN_PROGRESS`:** **1** (`PROD-04` [E] — pending merge of `docs/restore-audit-remediation-system`)
-- **`OPEN`:** **35** (`P3-1`, `P3-2`, `P3-4` [A]; `P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`–`P3-4` [C]; `YTM-02`, `YTM-03`, `YTM-05`, `YTM-06`, `YTM-09`, `YTM-10`, `YTM-14`–`YTM-18` [D]; `PROD-06`–`PROD-11`, `PROD-13`, `PROD-15`, `PROD-16` [E])
+- **`FIXED_PENDING_TEST`:** **31** (`P3-1`, `P3-2`, `P3-4` [A]; `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13`, `P3-2` [C]; `YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16` [D]; `PROD-06`, `PROD-09`–`PROD-13`, `PROD-16` [E])
+- **`IN_PROGRESS`:** **1** (`PROD-07` [E] — `ADR-002` published & `cupertino_icons` removed; EOL SQLite & `on_audio_query_pluse` swaps deferred)
+- **`OPEN`:** **12** (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4` [C]; `PROD-08` [E])
 
 ### Wave 0–4 Execution Model & Current Status
 - **Wave 0** *(Identity, R8, CI Cert Pinning, Flaky Tests, OTA `expiresAt`)*: **`COMPLETED`** (`5bb9917`, `fd4c15c`, `f30d94f`, `6481e80`)
 - **Wave 1** *(OTA Governance, YTM Auth/Locale, 429 Backoff, Proxy & Security)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`4f49ba8`; `YTM-07`, `YTM-01`, `YTM-11` need hardware checks)
 - **Wave 2A** *(Crossfade, Gapless Window, DSP Headroom, Formats)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`51e26f0`, `fd4c15c`; awaits Phase B hardware/listening checks)
 - **Wave 2B** *(Playlist Reorder, DB Scaling, Queue v2, Android 10 Storage)*: **`PARTIALLY_COMPLETED`** (`4267baf`; core fixes merged, secondary P2/P3 backlog `OPEN`)
-- **Wave 3** *(YTM Offline Downloads, Dynamic `expire=` Cache, Session Lifecycle)*: **`PENDING`** *(no Wave 3 commits on `main` `20013a1`)*
-- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code Hygiene, CI Coverage, Docs)*: **`PARTIALLY_COMPLETED`** *(`PROD-04` `IN_PROGRESS`; hardware/a11y/hygiene `OPEN`)*
+- **Wave 3** *(YTM Offline Downloads, Dynamic `expire=` Cache, Session Lifecycle)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`e19298a`; `Android CI #48944445991` PASS; `9/12` `VERIFIED`, `3/12` await device OAuth/offline checks)
+- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Docs)*: **`PARTIALLY_COMPLETED`** (`PROD-04` `VERIFIED` via `55169f8`; local Wave 4 code/a11y/Kotlin/CI/5k-SQLite checks PASS `372/372` + `6/6` JUnit -> `FIXED_PENDING_TEST` awaiting CI commit; Phase B `PHB-01`–`PHB-11` `UNVERIFIED`)
 
 ### Release Gate Status Summary
-- **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `359/359`, OTA Stage 2, and `v1.8.4` in-place upgrade/boot on `BAB00016546`; blocked by incomplete interactive local playback + MediaStore scan smoke after ADB disconnect)*
-- **Gate 2 (Controlled GitHub APK Beta):** **`FAIL`** *(blocked by `YTM-07` [`P0`], `YTM-01`, `YTM-11`, Wave 2A/2B `FIXED_PENDING_TEST` device checks, and multi-device beta validation)*
-- **Gate 3 (Stable Production):** **`FAIL`** *(blocked by Gate 2 + Wave 3 offline downloads/cache, Wave 2B secondary items, Wave 4 a11y/hygiene/CI coverage, and unsigned Phase B validation)*
+- **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `#48944445991`, OTA Stage 2, & `v1.8.4` in-place launch on `BAB00016546`; blocked by incomplete interactive local playback + MediaStore scan smoke)*
+- **Gate 2 (Controlled GitHub APK Beta):** **`FAIL`** *(blocked by `YTM-07` [`P0`], `YTM-01`, `YTM-03`, `YTM-11`, `YTM-14`, `YTM-16`, Wave 2A/2B `FIXED_PENDING_TEST` device checks, and multi-device beta validation)*
+- **Gate 3 (Stable Production):** **`FAIL`** *(blocked by Gate 2 + remaining Phase C `P2-7`–`P2-15`/`P3-1`–`P3-4` debt, `PROD-07`/`08`, Wave 4 Linux CI run, TalkBack walkthrough, and unsigned Phase B validation)*
 
 ### Verified Commits & CI Runs
-- **Commits:** `fe246c1`, `5bb9917`, `324a401`, `4f49ba8`, `d1ef8c5`, `51e26f0`, `4267baf`, `fd4c15c`, `f30d94f` (`v1.8.4`), `6481e80`, `20013a1`
-- **GitHub Actions CI:** [`#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720), [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098), [`#48934818917`](https://github.com/quocdv-cat/paws_music/actions/runs/48934818917), [`#48936037113`](https://github.com/quocdv-cat/paws_music/actions/runs/48936037113), [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431)
+- **Commits:** `fe246c1`, `5bb9917`, `324a401`, `4f49ba8`, `d1ef8c5`, `51e26f0`, `4267baf`, `fd4c15c`, `f30d94f` (`v1.8.4`), `6481e80`, `20013a1`, `333ce43`, `55169f8`, `e19298a`
+- **GitHub Actions CI:** [`#48502561720`](https://github.com/quocdv-cat/paws_music/actions/runs/48502561720), [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098), [`#48934818917`](https://github.com/quocdv-cat/paws_music/actions/runs/48934818917), [`#48936037113`](https://github.com/quocdv-cat/paws_music/actions/runs/48936037113), [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431), [`#48942072386`](https://github.com/quocdv-cat/paws_music/actions/runs/48942072386), [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991)
 - **GitHub Actions Release & Release Tag:** [`#48504309128`](https://github.com/quocdv-cat/paws_music/actions/runs/48504309128), [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612), [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) -> [`v1.8.4`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.4)
 
 ---

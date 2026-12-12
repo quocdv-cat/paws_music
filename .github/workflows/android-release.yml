@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify no local key.properties overrides CI signing secrets
         run: |
@@ -73,7 +73,7 @@ jobs:
           fi
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -144,14 +144,12 @@ jobs:
 
       - name: Generate SHA-256 checksums
         run: |
-          sha256sum \
-            build/app/outputs/flutter-apk/app-release.apk \
-            build/app/outputs/bundle/release/app-release.aab \
-            > build/SHA256SUMS.txt
+          (cd build/app/outputs/flutter-apk && sha256sum app-release.apk) > build/SHA256SUMS.txt
+          (cd build/app/outputs/bundle/release && sha256sum app-release.aab) >> build/SHA256SUMS.txt
           cat build/SHA256SUMS.txt
 
       - name: Upload signed release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: paws-music-android-release-${{ github.ref_name }}
           path: |

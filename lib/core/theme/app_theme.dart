@@ -36,7 +36,7 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
     borderSubtle: Color(0xFFE6E8EF),
     textPrimary: Color(0xFF14151A),
     textSecondary: Color(0xFF525666),
-    textMuted: Color(0xFF7D8296),
+    textMuted: Color(0xFF606578),
     accentGlow: Color(0x331DB954),
     scrim: Color(0x66000000),
     isOled: false,
@@ -146,7 +146,7 @@ abstract final class AppTheme {
 
   static const Color textPrimaryDark = Color(0xFFF5F6FA);
   static const Color textSecondaryDark = Color(0xB8E6E8F0);
-  static const Color textMutedDark = Color(0x73CBD0DE);
+  static const Color textMutedDark = Color(0xA6CBD0DE);
 
   static const Color glassBorderDark = Color(0x24FFFFFF);
   static const Color glassBorderLight = Color(0x59FFFFFF);

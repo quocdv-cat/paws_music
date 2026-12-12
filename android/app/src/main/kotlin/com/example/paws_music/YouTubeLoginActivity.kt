@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +24,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,16 +50,49 @@ class YouTubeLoginActivity : Activity() {
             "consent.youtube.com",
             "accounts.youtube.com"
         )
+
+        internal fun isAllowedLoginHost(host: String?): Boolean {
+            val normalized = host?.trim()?.lowercase() ?: return false
+            if (normalized.isEmpty()) return false
+            return ALLOWED_HOSTS.contains(normalized)
+        }
+
+        internal fun hasRequiredAuthCookies(cookieHeader: String?): Boolean {
+            if (cookieHeader.isNullOrBlank()) return false
+            return cookieHeader.split(";").any { part ->
+                val eqIdx = part.indexOf('=')
+                if (eqIdx <= 0) return@any false
+                val name = part.substring(0, eqIdx).trim()
+                val value = part.substring(eqIdx + 1).trim()
+                value.isNotEmpty() && (
+                    name == "SAPISID" ||
+                        name == "__Secure-3PAPISID" ||
+                        name == "__Secure-1PAPISID"
+                    )
+            }
+        }
     }
 
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private var completed = false
     private val artifactsCleared = AtomicBoolean(false)
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback {
+                handleBackNavigation()
+            }
+            backInvokedCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
+        }
 
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
@@ -173,9 +209,8 @@ class YouTubeLoginActivity : Activity() {
             ): Boolean {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase() ?: ""
-                val host = uri.host?.lowercase() ?: ""
                 // Allow only trusted Google/YouTube HTTPS hosts inside the WebView
-                val allowed = scheme == "https" && ALLOWED_HOSTS.contains(host)
+                val allowed = scheme == "https" && isAllowedLoginHost(uri.host)
                 return !allowed
             }
 
@@ -198,21 +233,6 @@ class YouTubeLoginActivity : Activity() {
         webView.loadUrl(LOGIN_URL)
     }
 
-    private fun hasSapisidCookie(cookieHeader: String): Boolean {
-        if (cookieHeader.isBlank()) return false
-        return cookieHeader.split(";").any { part ->
-            val eqIdx = part.indexOf('=')
-            if (eqIdx <= 0) return@any false
-            val name = part.substring(0, eqIdx).trim()
-            val value = part.substring(eqIdx + 1).trim()
-            value.isNotEmpty() && (
-                name == "SAPISID" ||
-                    name == "__Secure-3PAPISID" ||
-                    name == "__Secure-1PAPISID"
-                )
-        }
-    }
-
     private fun tryCompleteLogin(currentUrl: String?, forceToastOnMissing: Boolean) {
         if (completed) return
         val url = currentUrl ?: ""
@@ -223,7 +243,7 @@ class YouTubeLoginActivity : Activity() {
 
         val cookieManager = CookieManager.getInstance()
         val cookie = cookieManager.getCookie(YTM_ORIGIN) ?: ""
-        val hasSapisid = hasSapisidCookie(cookie)
+        val hasSapisid = hasRequiredAuthCookies(cookie)
 
         if (!hasSapisid || !onYtm) {
             if (forceToastOnMissing) {
@@ -278,6 +298,16 @@ class YouTubeLoginActivity : Activity() {
         }
     }
 
+    private fun handleBackNavigation() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            setResult(RESULT_CANCELED)
+            finish()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) {
@@ -340,6 +370,12 @@ class YouTubeLoginActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let { callback ->
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+            }
+            backInvokedCallback = null
+        }
         clearWebViewArtifacts()
         super.onDestroy()
     }

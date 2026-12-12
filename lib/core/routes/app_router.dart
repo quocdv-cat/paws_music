@@ -1,4 +1,3 @@
-// ignore_for_file: deprecated_member_use
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -564,8 +563,7 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
               style: TextButton.styleFrom(
                 foregroundColor: colorScheme.primary,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: const Size(0, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(48, 48),
               ),
               child: Text(
                 signInLabel,
@@ -580,9 +578,8 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
                 size: 18,
                 color: Colors.white70,
               ),
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               padding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
             ),
           ],
         ),
@@ -617,8 +614,8 @@ class _FloatingPillNavBar extends StatelessWidget {
         tintColor: isDark
             ? const Color(0xFF1A1A20)
             : colorScheme.surfaceContainerHigh,
-        child: SizedBox(
-          height: 64,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 64),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(
@@ -674,11 +671,12 @@ class _FloatingNavItem extends StatelessWidget {
       label: label,
       selected: selected,
       button: true,
+      excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: SizedBox(
-          height: double.infinity,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 56),
           child: Center(
             child: AnimatedContainer(
               duration: disableAnimations
@@ -708,7 +706,7 @@ class _FloatingNavItem extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 10.0,
+                      fontSize: 11.5,
                       height: 1.15,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: selected ? activeColor : inactiveColor,

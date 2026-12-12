@@ -2,7 +2,6 @@ package com.example.paws_music
 
 import android.media.audiofx.BassBoost
 import android.media.audiofx.PresetReverb
-import android.media.audiofx.Virtualizer
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlin.math.roundToInt
@@ -14,10 +13,18 @@ import kotlin.math.roundToInt
 class AudioEffectsManager {
     companion object {
         const val CHANNEL_NAME = "com.example.paws_music/audio_effects"
+
+        internal fun normalizeEffectStrength(level: Double): Short =
+            (level.coerceIn(0.0, 1.0) * 1000.0).roundToInt().coerceIn(0, 1000).toShort()
+
+        internal fun clampReverbPreset(preset: Int): Int = preset.coerceIn(0, 6)
     }
 
     private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
+
+    // Retained for Android API < 34 compatibility; guarded by @Suppress("DEPRECATION").
+    @Suppress("DEPRECATION")
+    private var virtualizer: android.media.audiofx.Virtualizer? = null
     private var presetReverb: PresetReverb? = null
 
     private var bassBoostSupported = false
@@ -81,14 +88,7 @@ class AudioEffectsManager {
             bassBoostSupported = false
         }
 
-        try {
-            val virt = Virtualizer(0, audioSessionId)
-            virtualizer = virt
-            virtualizerSupported = virt.strengthSupported
-        } catch (_: Throwable) {
-            virtualizer = null
-            virtualizerSupported = false
-        }
+        attachVirtualizer(audioSessionId)
 
         try {
             val rev = PresetReverb(0, audioSessionId)
@@ -112,10 +112,36 @@ class AudioEffectsManager {
         lastEnabled = enabled
         lastBassBoost = bassBoostLevel.coerceIn(0.0, 1.0)
         lastVirtualizer = virtualizerLevel.coerceIn(0.0, 1.0)
-        lastReverbPreset = reverbPreset.coerceIn(0, 6)
+        lastReverbPreset = clampReverbPreset(reverbPreset)
 
         applyCurrentEffectParameters()
         return buildCapabilitiesMap()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun attachVirtualizer(audioSessionId: Int) {
+        try {
+            val virt = android.media.audiofx.Virtualizer(0, audioSessionId)
+            virtualizer = virt
+            virtualizerSupported = virt.strengthSupported
+        } catch (_: Throwable) {
+            virtualizer = null
+            virtualizerSupported = false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyVirtualizerParameters() {
+        val virt = virtualizer ?: return
+        try {
+            val shouldEnable = lastEnabled && lastVirtualizer > 0.0
+            if (virtualizerSupported) {
+                virt.setStrength(normalizeEffectStrength(lastVirtualizer))
+            }
+            virt.enabled = shouldEnable
+        } catch (_: Throwable) {
+            virtualizerSupported = false
+        }
     }
 
     private fun applyCurrentEffectParameters() {
@@ -124,8 +150,7 @@ class AudioEffectsManager {
             try {
                 val shouldEnable = lastEnabled && lastBassBoost > 0.0
                 if (bassBoostSupported) {
-                    val strength = (lastBassBoost * 1000.0).roundToInt().coerceIn(0, 1000).toShort()
-                    bb.setStrength(strength)
+                    bb.setStrength(normalizeEffectStrength(lastBassBoost))
                 }
                 bb.enabled = shouldEnable
             } catch (_: Throwable) {
@@ -133,19 +158,7 @@ class AudioEffectsManager {
             }
         }
 
-        val virt = virtualizer
-        if (virt != null) {
-            try {
-                val shouldEnable = lastEnabled && lastVirtualizer > 0.0
-                if (virtualizerSupported) {
-                    val strength = (lastVirtualizer * 1000.0).roundToInt().coerceIn(0, 1000).toShort()
-                    virt.setStrength(strength)
-                }
-                virt.enabled = shouldEnable
-            } catch (_: Throwable) {
-                virtualizerSupported = false
-            }
-        }
+        applyVirtualizerParameters()
 
         val rev = presetReverb
         if (rev != null) {
@@ -171,11 +184,7 @@ class AudioEffectsManager {
         }
         bassBoost = null
 
-        try {
-            virtualizer?.release()
-        } catch (_: Throwable) {
-        }
-        virtualizer = null
+        releaseVirtualizer()
 
         try {
             presetReverb?.release()
@@ -187,6 +196,15 @@ class AudioEffectsManager {
         virtualizerSupported = false
         reverbSupported = false
         currentSessionId = -1
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseVirtualizer() {
+        try {
+            virtualizer?.release()
+        } catch (_: Throwable) {
+        }
+        virtualizer = null
     }
 
     private fun buildCapabilitiesMap(): Map<String, Any> {
