@@ -111,6 +111,7 @@ class PlayerStateModel {
     this.speed = 1.0,
     this.pitch = 1.0,
     this.processingState = ProcessingState.idle,
+    this.isTransitioningTrack = false,
     this.lastError,
   });
 
@@ -127,6 +128,7 @@ class PlayerStateModel {
   final double speed;
   final double pitch;
   final ProcessingState processingState;
+  final bool isTransitioningTrack;
   final String? lastError;
 
   PlayerStateModel copyWith({
@@ -144,6 +146,7 @@ class PlayerStateModel {
     double? speed,
     double? pitch,
     ProcessingState? processingState,
+    bool? isTransitioningTrack,
     String? lastError,
     bool clearError = false,
   }) {
@@ -161,6 +164,7 @@ class PlayerStateModel {
       speed: speed ?? this.speed,
       pitch: pitch ?? this.pitch,
       processingState: processingState ?? this.processingState,
+      isTransitioningTrack: isTransitioningTrack ?? this.isTransitioningTrack,
       lastError: clearError ? null : (lastError ?? this.lastError),
     );
   }
@@ -278,6 +282,9 @@ class AudioPlayerService {
   EqualizerState? _pendingEqualizerState;
   bool _isLoadingSource = false;
   bool _isUpdatingSource = false;
+  bool _isTransitioningTrack = false;
+  int _transitionGeneration = 0;
+  int _playbackInterruptGeneration = 0;
   bool _playRequestedWhileLoading = false;
   int _loadGeneration = 0;
   int _queueCallSeq = 0;
@@ -364,6 +371,50 @@ class AudioPlayerService {
   double get currentReplayGainDb => _currentReplayGainDb;
   double get currentReplayGainMultiplier => _currentReplayGainMultiplier;
   bool get isEndOfTrackCrossfading => _endOfTrackCrossfadeActive;
+  bool get isTransitioningTrack => _isTransitioningTrack;
+
+  int _beginTrackTransition() {
+    final token = ++_transitionGeneration;
+    _isTransitioningTrack = true;
+    final s = _stateController.value;
+    if (!s.isTransitioningTrack) {
+      _emitState(s.copyWith(isTransitioningTrack: true));
+    }
+    return token;
+  }
+
+  void _endTrackTransition(int token) {
+    if (token != _transitionGeneration) return;
+    _clearTrackTransition();
+  }
+
+  void _clearTrackTransition() {
+    ++_transitionGeneration;
+    if (!_isTransitioningTrack && !_stateController.value.isTransitioningTrack) {
+      return;
+    }
+    _isTransitioningTrack = false;
+    final s = _stateController.value;
+    if (s.isTransitioningTrack) {
+      _emitState(s.copyWith(isTransitioningTrack: false));
+    }
+  }
+
+  bool _willAutoAdvanceOnComplete(PlayerStateModel s) {
+    if (_queue.isEmpty) return false;
+    if (s.repeatMode == RepeatMode.one || s.repeatMode == RepeatMode.all) {
+      return true;
+    }
+    if (s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty) {
+      final pos = _shuffledIndices.indexOf(s.currentIndex);
+      if (pos >= 0 && pos + 1 < _shuffledIndices.length) return true;
+    } else if (s.currentIndex + 1 < _queue.length) {
+      return true;
+    }
+    return _smartQueueEnabled &&
+        smartQueueResolver != null &&
+        s.currentSong != null;
+  }
 
   /// Returns true when advancing to a next track is available (either later in
   /// the queue/shuffled order, when Repeat All wraps, or when Smart Queue is
@@ -567,12 +618,31 @@ class AudioPlayerService {
         _player.playerStateStream.listen(
           (ps) {
             final s = _stateController.value;
+            final willAutoAdvanceOnComplete =
+                ps.processingState == ProcessingState.completed &&
+                !_isUpdatingSource &&
+                !_isLoadingSource &&
+                (_endOfTrackCrossfadeActive || _willAutoAdvanceOnComplete(s));
+            if (willAutoAdvanceOnComplete && !_isTransitioningTrack) {
+              ++_transitionGeneration;
+              _isTransitioningTrack = true;
+            } else if (_isTransitioningTrack &&
+                ps.playing &&
+                ps.processingState == ProcessingState.ready &&
+                !_isLoadingSource &&
+                !_isUpdatingSource) {
+              ++_transitionGeneration;
+              _isTransitioningTrack = false;
+            }
+
             if (ps.playing != s.isPlaying ||
-                ps.processingState != s.processingState) {
+                ps.processingState != s.processingState ||
+                _isTransitioningTrack != s.isTransitioningTrack) {
               _emitState(
                 s.copyWith(
                   isPlaying: ps.playing,
                   processingState: ps.processingState,
+                  isTransitioningTrack: _isTransitioningTrack,
                 ),
               );
             }
@@ -591,7 +661,7 @@ class AudioPlayerService {
                 _crossfadeEarlyCompleted = true;
                 _completeCrossfadeRampEarly();
               } else {
-                _handlePlaybackComplete();
+                unawaited(_handlePlaybackComplete());
               }
             }
           },
@@ -603,10 +673,12 @@ class AudioPlayerService {
                 tag: 'AudioPlayerService',
               ),
             );
+            _clearTrackTransition();
             _emitState(
               _stateController.value.copyWith(
                 isPlaying: false,
                 processingState: ProcessingState.idle,
+                isTransitioningTrack: false,
                 lastError: sanitized,
               ),
             );
@@ -902,7 +974,9 @@ class AudioPlayerService {
   }
 
   Future<void> _pauseForInterruption() async {
+    ++_playbackInterruptGeneration;
     _playRequestedWhileLoading = false;
+    _clearTrackTransition();
     try {
       await _player.pause();
     } catch (_) {}
@@ -934,9 +1008,11 @@ class AudioPlayerService {
       return;
     }
 
+    _clearTrackTransition();
     _emitState(
       s.copyWith(
         isPlaying: false,
+        isTransitioningTrack: false,
         lastError: sanitizedError,
       ),
     );
@@ -1050,9 +1126,25 @@ class AudioPlayerService {
     _hasUserInteraction = true;
     if (index < 0 || index >= _queue.length) return;
     final callToken = ++_queueCallSeq;
-    await _loadIndex(index);
-    if (callToken != _queueCallSeq || _queue.isEmpty || _isDisposed) return;
-    await play();
+    final interruptGen = _playbackInterruptGeneration;
+    final keepForeground =
+        _isTransitioningTrack || _stateController.value.isPlaying;
+    final transitionToken = keepForeground ? _beginTrackTransition() : null;
+    try {
+      await _loadIndex(index);
+      if (callToken != _queueCallSeq ||
+          interruptGen != _playbackInterruptGeneration ||
+          _queue.isEmpty ||
+          _isDisposed ||
+          _stateController.value.lastError != null) {
+        return;
+      }
+      await play();
+    } finally {
+      if (transitionToken != null) {
+        _endTrackTransition(transitionToken);
+      }
+    }
   }
 
   Future<void> play() async {
@@ -1079,6 +1171,11 @@ class AudioPlayerService {
         await seek(Duration(milliseconds: pendingPosMs));
         if (_isDisposed || _queue.isEmpty) return;
       }
+    } else if (s.currentSong != null &&
+        _player.processingState == ProcessingState.completed &&
+        _queue.isNotEmpty) {
+      await seek(Duration.zero);
+      if (_isDisposed || _queue.isEmpty) return;
     }
     try {
       await _player.play();
@@ -1102,12 +1199,18 @@ class AudioPlayerService {
 
   Future<void> pause() async {
     _hasUserInteraction = true;
+    ++_playbackInterruptGeneration;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
+    _clearTrackTransition();
     _cancelCrossfade(resetEnvelope: true);
     try {
       await _player.pause();
     } catch (_) {}
+    final s = _stateController.value;
+    if (s.isPlaying || s.isTransitioningTrack) {
+      _emitState(s.copyWith(isPlaying: false, isTransitioningTrack: false));
+    }
     if (_saveQueueDebounceTimer != null) {
       unawaited(_saveQueueState(immediate: true));
     } else {
@@ -1119,9 +1222,11 @@ class AudioPlayerService {
 
   Future<void> stop() async {
     _hasUserInteraction = true;
+    ++_playbackInterruptGeneration;
     ++_loadGeneration;
     _activeYtmResolveToken?.cancel();
     _activeYtmResolveToken = null;
+    _clearTrackTransition();
     _cancelCrossfade(resetEnvelope: true);
     _pendingFadeInGeneration = null;
     _crossfadeEarlyCompleted = false;
@@ -1141,6 +1246,7 @@ class AudioPlayerService {
         isPlaying: false,
         position: Duration.zero,
         processingState: ProcessingState.idle,
+        isTransitioningTrack: false,
       ),
     );
     unawaited(_persistSavedPositionMs(0));
@@ -1689,9 +1795,11 @@ class AudioPlayerService {
 
   Future<void> clearQueue() async {
     _hasUserInteraction = true;
+    ++_playbackInterruptGeneration;
     ++_queueCallSeq;
     ++_loadGeneration;
     ++_smartQueueGeneration;
+    _clearTrackTransition();
     _cancelCrossfade(resetEnvelope: true);
     _pendingFadeInGeneration = null;
     _crossfadeEarlyCompleted = false;
@@ -1732,6 +1840,7 @@ class AudioPlayerService {
         duration: Duration.zero,
         isPlaying: false,
         processingState: ProcessingState.idle,
+        isTransitioningTrack: false,
         clearError: true,
       ),
     );
@@ -2338,6 +2447,7 @@ class AudioPlayerService {
       if (gen == _loadGeneration && !_isDisposed) {
         _playRequestedWhileLoading = false;
         _pendingFadeInGeneration = null;
+        _clearTrackTransition();
         try {
           await _player.stop();
         } catch (_) {}
@@ -2348,6 +2458,7 @@ class AudioPlayerService {
             position: Duration.zero,
             isPlaying: false,
             processingState: ProcessingState.idle,
+            isTransitioningTrack: false,
             lastError: silentError ? null : sanitized,
             clearError: silentError,
           ),
@@ -2695,6 +2806,7 @@ class AudioPlayerService {
     _endOfTrackCrossfadeActive = true;
     _crossfadeEarlyCompleted = false;
     final crossfadeGen = ++_crossfadeGeneration;
+    final interruptGen = _playbackInterruptGeneration;
 
     try {
       final completed = await _runCrossfadeEnvelopeRamp(
@@ -2710,11 +2822,15 @@ class AudioPlayerService {
       _crossfadeEarlyCompleted = false;
       if (!completed ||
           _isDisposed ||
+          interruptGen != _playbackInterruptGeneration ||
           crossfadeGen != _crossfadeGeneration ||
           expectedLoadGen != _loadGeneration ||
           (!earlyCompleted && !_stateController.value.isPlaying) ||
           nextIndex < 0 ||
           nextIndex >= _queue.length) {
+        if (earlyCompleted) {
+          _clearTrackTransition();
+        }
         if (crossfadeGen == _crossfadeGeneration) {
           _endOfTrackCrossfadeActive = false;
           _crossfadeEnvelope = 1.0;
@@ -2725,9 +2841,19 @@ class AudioPlayerService {
         return;
       }
 
-      await _loadIndex(nextIndex, skipFadeOut: true);
-      if (_isDisposed || nextIndex >= _queue.length) return;
-      await play();
+      final transitionToken = _beginTrackTransition();
+      try {
+        await _loadIndex(nextIndex, skipFadeOut: true);
+        if (_isDisposed ||
+            interruptGen != _playbackInterruptGeneration ||
+            nextIndex >= _queue.length ||
+            _stateController.value.lastError != null) {
+          return;
+        }
+        await play();
+      } finally {
+        _endTrackTransition(transitionToken);
+      }
     } finally {
       if (crossfadeGen == _crossfadeGeneration) {
         _endOfTrackCrossfadeActive = false;
@@ -3282,14 +3408,40 @@ class AudioPlayerService {
     unawaited(_saveQueueState());
   }
 
-  void _handlePlaybackComplete() async {
+  Future<void> _handlePlaybackComplete() async {
     final s = _stateController.value;
-    if (s.repeatMode == RepeatMode.one) {
-      await seek(Duration.zero);
-      await play();
+    if (!_willAutoAdvanceOnComplete(s)) {
+      _clearTrackTransition();
+      try {
+        await _player.pause();
+      } catch (_) {}
+      if (!_isDisposed) {
+        _emitState(
+          _stateController.value.copyWith(
+            isPlaying: false,
+            processingState: ProcessingState.completed,
+            isTransitioningTrack: false,
+          ),
+        );
+      }
       return;
     }
-    await next();
+
+    final interruptGen = _playbackInterruptGeneration;
+    final transitionToken = _beginTrackTransition();
+    try {
+      if (s.repeatMode == RepeatMode.one) {
+        await seek(Duration.zero);
+        if (_isDisposed || interruptGen != _playbackInterruptGeneration) {
+          return;
+        }
+        await play();
+        return;
+      }
+      await next();
+    } finally {
+      _endTrackTransition(transitionToken);
+    }
   }
 
   /// Updates metadata/artwork in the active queue & current playback state so
@@ -3364,7 +3516,9 @@ class AudioPlayerService {
       ..addAll(remaining);
 
     if (currentWasYtm) {
+      ++_playbackInterruptGeneration;
       ++_loadGeneration;
+      _clearTrackTransition();
       _cancelCrossfade(resetEnvelope: true);
       _pendingFadeInGeneration = null;
       _isLoadingSource = false;
@@ -3385,6 +3539,7 @@ class AudioPlayerService {
               : Duration.zero,
           isPlaying: false,
           processingState: ProcessingState.idle,
+          isTransitioningTrack: false,
           clearError: true,
         ),
       );
@@ -3408,6 +3563,9 @@ class AudioPlayerService {
 
   void dispose() {
     _isDisposed = true;
+    ++_playbackInterruptGeneration;
+    ++_transitionGeneration;
+    _isTransitioningTrack = false;
     _activeYtmResolveToken?.cancel();
     _activeYtmResolveToken = null;
     _saveQueueDebounceTimer?.cancel();
