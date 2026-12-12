@@ -1,0 +1,195 @@
+# Paws Music — Master Remediation Roadmap (Waves 0–4)
+
+**Repository:** `quocdv-cat/paws_music` (`main`)  
+**Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
+**Current Reconciled Release:** `1.8.4+16` | Commit `20013a1ee2d02a8cd7b5de6cd8a7c21f657a9347` (`2026-12-12`)  
+**Target Distribution:** GitHub-hosted APK releases with Ed25519-signed in-app OTA updates ([`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md))  
+**Authoritative Inputs:** Phase A, C, D, and E audits ([`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md) = **UNAVAILABLE AS FORMAL HISTORICAL REPORT**)
+
+> [!NOTE]
+> These implementation waves preserve the original execution sequence and release-gate alignment without altering any finding's original audit severity (`P0`–`P3`) in [`FINDINGS_REGISTER.md`](FINDINGS_REGISTER.md). Statuses below reflect committed `main` (`20013a1`).
+
+---
+
+## 1. Wave Execution Status Overview (`2026-12-12`)
+
+| Wave | Scope | Reconciled Status | Key Commits on `main` | CI / Verification Summary |
+| :---: | :--- | :---: | :--- | :--- |
+| **Wave 0** | App Identity ADR, CI Cert Pinning, R8, Flaky Tests, OTA `expiresAt` | **`COMPLETED`** | `5bb9917`, `fd4c15c`, `f30d94f`, `6481e80` | `ADR-001` approved; R8 + CI cert pinning (`1d8fce67...2274`), `359/359` tests, & OTA Stage 2 (`expiresAt: 2027-03-12T00:00:00Z`) verified in CI [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237) & [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) |
+| **Wave 1** | OTA Key Governance, YTM Auth/Locale, 429 Backoff, Proxy Backpressure & Security | **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** | `4f49ba8` | `11/14` Wave 1 findings `VERIFIED` via Windows + Linux CI [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098) & [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612); `YTM-07` (`P0`), `YTM-01` (`P1`), `YTM-11` (`P1`) remain `FIXED_PENDING_TEST` awaiting live Android/SIM/debug-build verification |
+| **Wave 2A** | Crossfade Race, Gapless Window Sync, DSP Headroom, Loudness Smoothing & Formats | **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** | `51e26f0`, `fd4c15c` | `1/9` (`P2-3`) `VERIFIED`; `8/9` (`P1-1`–`P1-5`, `P2-1`, `P2-2`, `P2-6`) `FIXED_PENDING_TEST` — `wave2a_audio_dsp_test.dart` passes in CI [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`, mocked), awaiting Phase B hardware/aural sign-off |
+| **Wave 2B** | Playlist Reorder, DB Scaling, Queue Persistence v2, Android 10 Scoped Storage | **`PARTIALLY_COMPLETED`** | `4267baf` | `P1-7` `VERIFIED`; 7 core items (`P1-6`, `P1-8`, `P1-9`, `P2-4`, `P2-5`, `P2-13`, `PROD-12`) `FIXED_PENDING_TEST` (unit tests pass in CI [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431), awaiting widget/5k-device/Android 10 scan checks); secondary P2/P3 backlog (`P2-7`–`P2-15`, `P3-1`–`P3-4`) remains `OPEN` |
+| **Wave 3** | YTM Offline Downloads, Dynamic `expire=` Cache, Sign-out Cleanup, Continuation | **`PENDING`** | *None on committed `main` (`20013a1`)* | All 11 Wave 3 Phase D findings (`YTM-02`, `YTM-03`, `YTM-05`, `YTM-06`, `YTM-09`, `YTM-10`, `YTM-14`–`YTM-18`) + `PROD-15` remain `OPEN` on committed `main` |
+| **Wave 4** | Phase B Hardware Suite, A11y/WCAG, Code Hygiene, CI Coverage, Documentation | **`PARTIALLY_COMPLETED`** | `20013a1` (`README.md`) + `docs/restore-audit-remediation-system` | `PROD-04` (`IN_PROGRESS`); Phase B hardware validation (`PHB-01`–`PHB-11`), `PROD-06`–`PROD-11`, `PROD-13`, `PROD-15`, `PROD-16`, `P3-1`, `P3-2`, `P3-4` remain `OPEN` / `UNVERIFIED` |
+
+---
+
+## 2. Cross-Phase Dependency Graph
+
+```mermaid
+flowchart LR
+    W0_ID["PROD-01 P0 / P3-3 Phase A (App Identity ADR) - ACCEPTED_RISK"]
+    W0_CI["PROD-02 P1 / P1-1 / P2-6 (R8 + CI Cert Pinning) - VERIFIED"]
+    W0_TEST["PROD-03 P1 (Fix 2 Flaky Tests) - VERIFIED"]
+    W0_EXP["PROD-05 P1 / P1-2 (OTA expiresAt Stage 2) - VERIFIED"]
+
+    W1_SOP["P1-3 Phase A (OTA Rotation & Rollback SOP) - VERIFIED"]
+    W1_YTM_AUTH["YTM-07 P0 (Authenticated Stream Resolution) - FIXED_PENDING_TEST"]
+    W1_YTM_REL["YTM-08 VERIFIED + YTM-11 FIXED_PENDING_TEST + YTM-12 VERIFIED"]
+    W1_SEC["YTM-01 FIXED_PENDING_TEST + YTM-04, YTM-13, PROD-14 VERIFIED"]
+
+    W2_AUD["Wave 2A: Phase C P1-1..P1-5, P2-1, P2-2, P2-6 - FIXED_PENDING_TEST / P2-3 VERIFIED"]
+    W2_LIB["Wave 2B: P1-7 VERIFIED / P1-6, P1-8, P1-9, P2-4, P2-5, P2-13, PROD-12 FIXED_PENDING_TEST"]
+
+    W3_DL["Wave 3: YTM-09, YTM-14..YTM-16 - OPEN"]
+    W3_LIFE["Wave 3: YTM-02, YTM-03, YTM-05, YTM-06, YTM-10, YTM-17, YTM-18 - OPEN"]
+
+    W4_PHB["Wave 4: Phase B Physical Device Playback, DSP & MediaSession - UNVERIFIED"]
+    W4_A11Y["Wave 4: PROD-06 P1 + PROD-11 P2 (WCAG, 48dp, TalkBack) - OPEN"]
+    W4_PERF["Wave 4: 5,000-Track & Battery Device Benchmarks - UNVERIFIED"]
+    W4_DOCS["Wave 4: PROD-04 Docs & Archive Restore - IN_PROGRESS"]
+
+    W0_ID --> W0_CI
+    W0_EXP --> W1_SOP
+    W0_CI --> W4_DOCS
+    W0_TEST --> W2_AUD
+    W0_TEST --> W1_YTM_REL
+
+    W1_YTM_AUTH --> W1_YTM_REL
+    W1_YTM_AUTH --> W3_DL
+    W1_YTM_REL --> W4_PHB
+    W1_SEC --> W3_LIFE
+
+    W2_AUD --> W4_PHB
+    W2_LIB --> W4_PERF
+    W2_LIB --> W3_LIFE
+
+    W3_DL --> W4_PERF
+    W4_PHB --> W4_DOCS
+    W4_A11Y --> W4_DOCS
+    W4_PERF --> W4_DOCS
+```
+
+### Critical Cross-Phase Consistency Rules
+1. **Identity before OTA Signing Lock-In (`PROD-01` / `P3-3`):** Settled in [`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md) Option A (`com.example.paws_music` retained for GitHub APK + OTA; Play Store blocked).
+2. **Audio Changes Invalidate Prior Informal Listening (`Phase C` $\rightarrow$ `Phase B`):** Wave 2A (`51e26f0`) modified ExoPlayer gapless windows, crossfades, EQ headroom, and `AndroidLoudnessEnhancer`, requiring full Phase B physical-device revalidation on `v1.8.4+16`.
+3. **Deterministic CI First (`PROD-03`):** Resolved in `5bb9917` and `fd4c15c` (`359/359` passing on Windows and Linux CI).
+4. **R8 Shrinking Must Preserve Native Bridges (`PROD-02`):** Verified with `android/app/proguard-rules.pro` in `5bb9917` and confirmed on `BAB00016546`.
+
+---
+
+## 3. Detailed Wave Reconciliation (Waves 0–4)
+
+### Wave 0 — Application Identity & Critical Release Blockers (`COMPLETED`)
+- **Original Objectives:** Decide permanent package identity; enable R8 and CI cert SHA-256 pinning; eliminate flaky tests; enforce bounded OTA manifest expiry (`<= 90` days).
+- **Related Finding IDs:** `PROD-01` (E), `P3-3` (A), `PROD-02` (E), `P1-1` (A), `P2-6` (A), `PROD-03` (E), `PROD-05` (E), `P1-2` (A).
+- **Relevant Source Files:**
+  - `android/app/build.gradle.kts`, `android/app/proguard-rules.pro`, `.github/workflows/android-release.yml`
+  - `lib/core/services/update/ota_manifest_verifier.dart`, `lib/core/services/update/update_models.dart`, `lib/providers/update_provider.dart`, `tool/sign_ota_manifest.dart`, `update/manifest.json`
+  - `lib/core/services/audio/playback_tracker.dart`, `lib/core/services/media/artwork_disk_cache.dart`
+  - `test/ota_manifest_security_test.dart`, `test/media_notification_handler_test.dart`, `test/p2_smart_stats_test.dart`
+- **Actual Git Changes & Commits:**
+  - `5bb9917` (`2026-12-10`): Enabled R8 (`isMinifyEnabled = true`, `isShrinkResources = true`, `proguard-rules.pro`), pinned `EXPECTED_CERT_SHA256` (`1d8fce67...2274`) + APK/AAB parity + `key.properties` absence check in `android-release.yml`, stabilized `media_notification_handler_test.dart` and `p2_smart_stats_test.dart`, added `<= 90d` `expiresAt` policy + `ADR-001`.
+  - `fd4c15c`, `f30d94f`, `6481e80` (`2026-12-12`): Fixed Windows temp-dir cleanup lock, bumped `v1.8.4+16` with `requireExpiresAt: true` in `update_provider.dart`, and published signed `update/manifest.json` (`expiresAt: 2027-03-12T00:00:00Z`).
+- **Automated Test & CI Evidence:**
+  - `flutter analyze --no-pub`: `0` issues; `flutter test --no-pub`: `359/359` PASS in `Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) and `Android Release` [`#48935327237`](https://github.com/quocdv-cat/paws_music/actions/runs/48935327237).
+  - `dart run tool/sign_ota_manifest.dart verify` on `update/manifest.json`: `Verification PASSED (keyId=paws-ota-2026-01, versionCode=16, versionName=1.8.4)`.
+  - Physical device `BAB00016546` (`Active_3`, API 29): R8 APK booted cleanly (`538 ms` on `1.8.3`; in-place upgrade + `2654 ms` cold boot on `1.8.4`).
+- **Remaining Work:** None for Wave 0 exit criteria (ongoing 90-day manifest renewal duty documented in `docs/IN_APP_UPDATE_GUIDE.md`).
+- **Dependencies & Exit Criteria:** Satisfied; all 8 Wave 0 findings are `VERIFIED` (`6`) or `ACCEPTED_RISK` (`2`).
+
+---
+
+### Wave 1 — Release Security, OTA Integrity & YouTube Music Critical Reliability (`REQUIRES_PHYSICAL_DEVICE_VALIDATION`)
+- **Original Objectives:** Close `P0` unauthenticated YTM stream resolution; harden HTTP `429`/playability fail-fast and stream proxy backpressure/recovery; purge residual WebView login cookies; harden OTA client checks and key-rotation documentation.
+- **Related Finding IDs:** `YTM-07` (`P0`, D), `YTM-01` (D), `YTM-08` (D), `YTM-11` (D), `YTM-12` (D), `YTM-04` (D), `YTM-13` (D), `P1-3` (A), `P2-1`–`P2-5` (A), `PROD-14` (E).
+- **Relevant Source Files:**
+  - `lib/core/services/youtube/youtube_auth_service.dart`, `youtube_backend.dart`, `youtube_music_service.dart`, `youtube_stream_proxy.dart`
+  - `lib/core/services/diagnostics/crash_reporter.dart`, `lib/core/services/audio/audio_player_service.dart`
+  - `android/app/src/main/kotlin/com/example/paws_music/YouTubeLoginActivity.kt`
+  - `lib/core/services/update/{android_update_bridge,app_update_service,ota_manifest_verifier,update_models}.dart`
+  - `.github/workflows/android-release.yml`, `docs/IN_APP_UPDATE_GUIDE.md`, `test/wave1_ytm_reliability_test.dart`, `test/ota_manifest_security_test.dart`, `test/p1_crash_cache_test.dart`
+- **Actual Git Changes & Commits:**
+  - `4f49ba8` (`2026-12-10`): Propagated auth headers & `hl`/`gl` locale into `_resolveViaVisionOs` with 401/403 anonymous fallback; added `YouTubeStreamException` playability fail-fast, `_postWithBackoff`, `10s` per-client timeout, `YouTubeStreamProxy` `sub.pause()` + `flush()` backpressure, ephemeral `?token=`, bounded retries (`maxChunkRetries=2`), `YouTubeLoginActivity.clearWebViewArtifacts()`, expanded `CrashReporter` cookie/header scrubbing, `OtaKeyRing` `!_isReleaseMode` gate, `maxSeenVersionCode`, `AppVersionUnavailableException`, scoped `api.github.com`, `environment: production-release`, and `IN_APP_UPDATE_GUIDE.md` rewrite.
+- **Automated Test & CI Evidence:**
+  - `Android CI` [`#48515904098`](https://github.com/quocdv-cat/paws_music/actions/runs/48515904098) (`342/342` + `:app:testDebugUnitTest` PASS) and [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`).
+  - `Android Release` [`#48517009612`](https://github.com/quocdv-cat/paws_music/actions/runs/48517009612) proved live approval pause on `production-release` (`30254875862`) and APK/AAB parity.
+- **Remaining Work:** Physical-device verification for 3 findings:
+  1. `YTM-07` (`P0`): Live signed-in YTM account playback of Premium/age-restricted/locale-sensitive tracks.
+  2. `YTM-01` (`P1`): Debug-build `adb shell run-as com.example.paws_music` inspection confirming `app_webview/Default/Cookies` contains zero residual Google auth cookies after login and after cancel.
+  3. `YTM-11` (`P1`): Live Wi-Fi $\leftrightarrow$ LTE/5G handoff test on a SIM-equipped Android device.
+- **Dependencies & Exit Criteria:** Cannot mark `COMPLETED` until `YTM-07`, `YTM-01`, and `YTM-11` pass physical-device checks.
+
+---
+
+### Wave 2A — Audio Engine Correctness, Gapless Window & DSP Headroom (`REQUIRES_PHYSICAL_DEVICE_VALIDATION`)
+- **Original Objectives:** Fix crossfade double-skip and premature fade-in; keep ExoPlayer's `ConcatenatingAudioSource` gapless window synchronized on queue/shuffle mutations and `RepeatMode.all`; eliminate DSP clipping and `AndroidLoudnessEnhancer` step jumps; pre-cache ReplayGain; align `supportedFormats` with ExoPlayer decoders.
+- **Related Finding IDs:** `P1-1`, `P1-2`, `P1-3`, `P1-4`, `P1-5`, `P2-1`, `P2-2`, `P2-3`, `P2-6` (all Phase C).
+- **Relevant Source Files:**
+  - `lib/core/services/audio/audio_player_service.dart`, `lib/core/services/audio/equalizer_service.dart`, `lib/core/services/music/music_library_service.dart`
+  - `test/helpers/just_audio_test_mock.dart`, `test/wave2a_audio_dsp_test.dart`
+- **Actual Git Changes & Commits:**
+  - `51e26f0` (`2026-12-12`) & `fd4c15c` (`2026-12-12`): Guarded `ProcessingState.completed` during crossfade via `_completeCrossfadeRampEarly()`; held fade-in until `playing && ready` (`_maybeStartPendingFadeIn()`); added `_syncGaplessWindowAfterQueueMutation()`, incremental window slide, and `LoopMode.all` when queue fits window; added `_queueCallSeq` checks in `removeFromQueueAt`; added `EqualizerState.computeAutoHeadroomDb()` (`[-12.0, 0.0]` dB); removed `0.05` step snap in `_syncLoudnessEnhancer()`; added `_applyCachedReplayGainSync` + neighbor prefetch; removed `aiff`/`alac` from `supportedFormats`.
+- **Automated Test & CI Evidence:**
+  - `test/wave2a_audio_dsp_test.dart` passes in `Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`, mocked `JustAudioTestMock`). `P2-3` (`_queueCallSeq`) is **`VERIFIED`**; the other 8 items remain **`FIXED_PENDING_TEST`**.
+- **Remaining Work:** Real ExoPlayer/Android audio hardware validation in Phase B (`PHB-07`, `PHB-08`, `PHB-09`).
+- **Dependencies & Exit Criteria:** Feeds directly into Wave 4 Phase B validation; exits only after acoustic clipping, gapless, and crossfade pass on real hardware.
+
+---
+
+### Wave 2B — Playlist Integrity, DB Scaling, Queue Persistence & Android 10 Storage (`PARTIALLY_COMPLETED`)
+- **Original Objectives:** Fix playlist reorder corruption; unify paginated provider invalidation; move `AppDatabase` off UI isolate; replace synchronous full-queue JSON writes with compact ID persistence; migrate screens/Smart Queue off `getAllSongs()`; resolve Android 10 `EACCES`, MediaStore `albumId` artwork, `file_picker` metadata, and `content://` tag/ReplayGain parsing; resolve remaining DB/backup/cache P2–P3 debt.
+- **Related Finding IDs:**
+  - Core Implemented (`9`): `P1-6`, `P1-7`, `P1-8`, `P1-9`, `P2-4`, `P2-5`, `P2-13` (C), `PROD-12` (E) + Android 10 `EACCES`.
+  - Secondary Backlog (`12`, still `OPEN`): `P2-7`, `P2-8`, `P2-9`, `P2-10`, `P2-11`, `P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-2`, `P3-3`, `P3-4` (C).
+- **Relevant Source Files:**
+  - `lib/repositories/playlist_repository.dart`, `lib/repositories/song_repository.dart`, `lib/core/services/database/app_database.dart`
+  - `lib/core/services/audio/audio_player_service.dart`, `lib/app.dart`, `lib/core/services/audio/replay_gain_parser.dart`, `lib/core/services/metadata/song_credits_service.dart`
+  - `lib/core/services/music/music_library_service.dart`, `lib/providers/music_library_provider.dart`, `lib/widgets/artwork_image.dart`, `lib/screens/**`
+  - `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/kotlin/com/example/paws_music/{MainActivity,MediaArtworkHelper}.kt`
+  - `test/wave2b_library_db_test.dart`
+- **Actual Git Changes & Commits:**
+  - `4267baf` (`2026-12-12`): Transactional `0..N-1` `reorderPlaylistSong`; `invalidateLibrarySongLists(ref)`; `NativeDatabase.createInBackground`; debounced compact `{version:2, songIds, inlineSongs}` queue persistence + `queueSongHydrator`; SQL `getSongsByIds`, `searchSongsPage`, `getSmartQueueCandidates`, and count queries; `requestLegacyExternalStorage="true"`, read-probe `contentUri` fallback, `albumId` -> `albumart` URI, `extractAudioMetadata`, `readContentHeader`, and `extractContentArtwork`.
+- **Automated Test & CI Evidence:**
+  - `test/wave2b_library_db_test.dart` passes in `Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) (`359/359`), proving `P1-7` (`VERIFIED`), 620-ID SQL chunking, mock `SharedPreferences` 5,000-track v2 JSON (`< 200 KB`), and mocked `content://` FLAC/MP4/artwork flows.
+- **Remaining Work:**
+  1. Hardware/widget validation for `P1-6`, `P1-8`, `P1-9`, `P2-4`, `P2-5`, `P2-13`, `PROD-12` (Android 10 MediaStore scan + `content://` playback, `file_picker` import, 5,000-track file-backed SQLite & `dumpsys gfxinfo`, widget test for `invalidateLibrarySongLists`).
+  2. Implementation of the 12 unstarted Phase C P2/P3 items (`P2-7`–`P2-15`, `P3-1`–`P3-4`).
+- **Dependencies & Exit Criteria:** Exits when remaining secondary items (`P2-7`–`P2-15`, `P3-1`–`P3-4`) are implemented/tested and Android 10 + 5,000-track benchmarks pass.
+
+---
+
+### Wave 3 — YouTube Music Session Lifecycle, Cache, Streaming & Offline Downloads (`PENDING`)
+- **Original Objectives:** Bound stream caches using signed `expire=` TTL; add offline download cancellation, concurrency lock, HTTP `Range` resume, orphan `.part` cleanup, free-disk quota, `ytClients` fallback, user quality honoring, and local offline artwork; complete `signOut()` teardown; harden `YouTubeLoginActivity` and `SecureSessionStore`; add InnerTube continuation pagination and rapid-skip cancellation.
+- **Related Finding IDs (`12`):** `YTM-09` (D), `YTM-14` (D), `YTM-15` (D), `YTM-16` (D), `YTM-02` (D), `YTM-03` (D), `YTM-05` (D), `YTM-06` (D), `YTM-10` (D), `YTM-17` (D), `YTM-18` (D), `PROD-15` (E, `.commit()` portion).
+- **Relevant Source Files:** `youtube_music_service.dart`, `youtube_backend.dart`, `youtube_auth_service.dart`, `youtube_innertube_service.dart`, `audio_player_service.dart`, `YouTubeLoginActivity.kt`, `SecureSessionStore.kt`, `online_music_provider.dart`, `settings_screen.dart`, `playlist_detail_screen.dart`.
+- **Actual Git Changes & CI Evidence on Committed `main` (`20013a1`):** **None.** No Wave 3 commits exist on `main` (`20013a1`) and no Wave 3 CI runs exist. *(Any unmerged local working-tree drafts are excluded from committed repository status until committed, reviewed, and tested in CI.)*
+- **Remaining Work:** Full implementation, mocked unit tests, and airplane-mode offline playback device verification.
+- **Dependencies & Exit Criteria:** Depends on Wave 1 (`YTM-07`) and Wave 2B (`P1-8`); exits when mocked tests pass for download cancel/resume/quota/local-art, `expire=` TTL clamping, continuation pagination, sign-out cleanup, and `YouTubeLoginActivity` WebSettings hardening.
+
+---
+
+### Wave 4 — Device Validation, Accessibility, Code Hygiene & Production Readiness (`PARTIALLY_COMPLETED`)
+- **Original Objectives:** Close the Phase B physical-device playback gap; fix WCAG 2.1 AA contrast & touch/text-scaling accessibility; address dependency/code/Gradle hygiene & CI coverage; restore complete documentation governance and pass Release Gate 3.
+- **Related Finding IDs:**
+  - Phase B Gap (`PHB-01`–`PHB-11` + hardware verification for Wave 1 & Wave 2A/2B).
+  - Accessibility (`2`): `PROD-06` (E), `PROD-11` (E).
+  - Maintenance / CI (`9`): `PROD-07`, `PROD-08`, `PROD-09`, `PROD-10`, `PROD-13`, `PROD-15`, `PROD-16` (E), `P3-1`, `P3-2`, `P3-4` (A).
+  - Documentation (`1`): `PROD-04` (E).
+- **Actual Git Changes & Commits:**
+  - `20013a1` (`2026-12-12`): Synced root `README.md` with `v1.8.4+16` architecture and OTA Stage 2 (`Android CI` [`#48936695431`](https://github.com/quocdv-cat/paws_music/actions/runs/48936695431) PASS).
+  - Branch `docs/restore-audit-remediation-system`: Restores Phase A/C/D/E reports, Phase B template, `ADR-001`, `IN_APP_UPDATE_GUIDE.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/audits/README.md`, `docs/audits/archive/README.md`, and reconciled `docs/audits/remediation/*` (`PROD-04` -> `IN_PROGRESS` until PR merge).
+- **Remaining Work:**
+  1. Execute and sign off [`PHASE_B_ANDROID_PLAYBACK_VALIDATION.md`](../phase-reports/PHASE_B_ANDROID_PLAYBACK_VALIDATION.md) (`PHB-01`–`PHB-11`) + Wave 1/2B hardware checks.
+  2. Remediate `PROD-06` (WCAG contrast), `PROD-11` (`48dp` targets, `2.0x` text scale, TalkBack).
+  3. Remediate `PROD-07`–`PROD-10`, `PROD-13` (`lcov.info` CI + native JUnit + `integration_test`), `PROD-15`, `PROD-16`, `P3-1`, `P3-2`, `P3-4`.
+- **Exit Criteria:** All mandatory Gate 3 criteria in [`RELEASE_ACCEPTANCE_CHECKLIST.md`](RELEASE_ACCEPTANCE_CHECKLIST.md) verified with recorded evidence.
+
+---
+
+## 4. Code Fix vs Physical-Device Verification Split
+
+| Track | Tasks Included | Can Run on Host / CI Without Phone? | Requires Physical Android Hardware? |
+| :--- | :--- | :---: | :---: |
+| **Automated Code & Unit Fixes** | Gradle/CI pinning, R8 ProGuard, OTA `expiresAt`, YTM auth/timeout/proxy/download fixes, Audio/DSP math, Drift queries, WCAG contrast/48dp/textScaler widgets, docs | **Yes** (`flutter analyze --no-pub`, `flutter test --no-pub -j 2`, `:app:testDebugUnitTest`, Gradle build) | No (until final verification) |
+| **Physical-Device Verification (Closes Phase B & `FIXED_PENDING_TEST`)** | 1. Cold start `<= 1,200 ms`, frame jank `< 3%`, PSS `< 250 MB`, battery drain with 5,000 tracks<br>2. R8 release APK OTA self-update end-to-end<br>3. Acoustic DSP check (EQ + BassBoost + ReplayGain + LoudnessEnhancer) & gapless timing<br>4. Audio focus interruptions, BT AVRCP, lockscreen MediaSession, 60m soak<br>5. Real YTM WebView login (debug `run-as` cookie purge check), Premium/restricted playback, Wi-Fi↔cellular handoff, offline airplane-mode playback<br>6. Android 10+ MediaStore scan (`content://` art/tags) + TalkBack & `2.0x` system font scale check | **No** | **Mandatory** (`adb`, real Android device, SIM/mobile data, BT headset, audio listening, TalkBack) |

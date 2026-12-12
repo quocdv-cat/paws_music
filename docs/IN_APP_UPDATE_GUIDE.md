@@ -1,0 +1,190 @@
+# In-App OTA Update & Signing Key Governance Guide — Paws Music
+
+**Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
+**Current Version:** `1.8.4+16` (`OTA Stage 2 Active`)  
+**Distribution Channel:** GitHub Releases (`app-release.apk`) + [`update/manifest.json`](../update/manifest.json)
+
+---
+
+## 1. Current OTA Architecture (Stage 2 Active)
+
+Paws Music distributes signed Android APKs via **GitHub Releases** and checks for updates in-app using [`AppUpdateService`](../lib/core/services/update/app_update_service.dart), [`Ed25519ManifestVerifier`](../lib/core/services/update/ota_manifest_verifier.dart), [`UpdateManifest`](../lib/core/services/update/update_models.dart), [`appUpdateServiceProvider`](../lib/providers/update_provider.dart), and native Android verification in [`MainActivity.kt`](../android/app/src/main/kotlin/com/example/paws_music/MainActivity.kt).
+
+```mermaid
+flowchart LR
+    App["AppUpdateService.checkForUpdates()"] -->|"HTTPS GET (Allowlisted Host + Redirects <= 5)"| Manifest["update/manifest.json"]
+    Manifest -->|"UpdateManifest.fromJson + expiresAt <= 90d"| Verifier["Ed25519ManifestVerifier (OtaKeyRing.production(), requireExpiresAt: true)"]
+    Verifier -->|"Check maxSeenVersionCode"| Download["Download APK to <cache>/updates/*.staging.apk"]
+    Download -->|"Isolate SHA-256 + fileSize check"| Native["MainActivity.verifyApkPackage()"]
+    Native -->|"pkgMatches + signingCert SHA-256 parity"| Install["FileProvider -> ACTION_VIEW Installer"]
+```
+
+### Security Invariants Enforced by Code
+1. **Fail-Closed HTTPS Allowlist & Redirect Checks (`UpdateManifest.isValidUpdateUrl`):**
+   - Only `HTTPS` on default port (`443`) without `userInfo`, blocked URL shorteners, path traversal (`..`, `%2e`, `%2f`, `\`), or control characters.
+   - Allowed hosts: `github.com` and `raw.githubusercontent.com` (strictly prefixed `/quocdv-cat/paws_music/`), `api.github.com` (strictly prefixed `/repos/quocdv-cat/paws_music/`), `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
+   - Every HTTP redirect (up to `maxRedirects = 5`, loop-checked) is re-validated against the same allowlist before following.
+2. **Release-Mode Hardening (`kReleaseMode == true`):**
+   - Manifest URL is locked to `AppUpdateService.defaultManifestUrl`:
+     `https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json`
+   - `requireManifestSignature` is forced `true`.
+   - `appUpdateServiceProvider` (`lib/providers/update_provider.dart`) sets `requireExpiresAt: true`.
+   - `OtaKeyRing.production()` ignores `--dart-define` override keys when `bool.fromEnvironment('dart.vm.product')` is `true`, trusting only compiled `OtaKeyRing.pinnedProductionKeys`.
+3. **Anti-Replay & Anti-Downgrade Protection:**
+   - `app_update_max_seen_version_code` in `SharedPreferences` rejects any verified manifest whose `versionCode` is lower than the highest previously observed verified `versionCode`.
+   - `AppUpdateService.evaluateUpdate()` compares integer `versionCode` strictly (never string `versionName`).
+   - Manifests expire at `expiresAt` (`<= releaseDate + 90 days`).
+
+---
+
+## 2. GitHub APK Distribution vs Google Play Store Policy
+
+Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Music is distributed **exclusively via GitHub Releases + Ed25519 OTA**:
+
+| Aspect | GitHub APK + OTA (Current Model) | Google Play Store (Blocked under `ADR-001`) |
+| :--- | :--- | :--- |
+| **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
+| **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`79.1 MB`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
+
+---
+
+## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
+
+Current schema in [`update/manifest.json`](../update/manifest.json) (live `v1.8.4+16` example structure):
+
+```json
+{
+  "schemaVersion": 1,
+  "versionCode": 16,
+  "versionName": "1.8.4",
+  "minimumSupportedVersionCode": 1,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.4/app-release.apk",
+  "sha256": "<64_HEX_CHARACTERS>",
+  "fileSize": 79146966,
+  "releaseDate": "2026-12-12",
+  "expiresAt": "2027-03-12T00:00:00Z",
+  "changelog": [
+    "Release summary item 1"
+  ],
+  "signatureAlgorithm": "ed25519",
+  "signingKeyId": "paws-ota-2026-01",
+  "manifestSignature": "<BASE64_64_BYTE_ED25519_SIGNATURE>"
+}
+```
+
+### Canonical Signature Payload (`OtaCanonicalPayload`)
+- **Domain Prefix:** `PAWS_MUSIC_OTA_MANIFEST_V1\n`
+- **Body:** UTF-8 JSON of a `SplayTreeMap` (lexicographically sorted keys) containing `changelog`, `downloadUrl`, `expiresAt` (normalized UTC `YYYY-MM-DDTHH:MM:SSZ` via `formatCanonicalUtc`), `fileSize`, `keyId` (`signingKeyId`), `minimumSupportedVersionCode`, `releaseDate`, `schemaVersion`, `sha256` (uppercased), `versionCode`, and `versionName`.
+- **Fail-Closed Ambiguity Guards:** Rejects manifests containing unexpected fields, both `manifestSignature` and `signature`, both `signingKeyId` and `keyId`, whitespace inside signatures/keys, or non-`ed25519` algorithms.
+
+---
+
+## 4. Trusted Key Separation & Configuration
+
+Two independent cryptographic key pairs protect Paws Music:
+
+1. **Android APK/AAB Release Keystore (`.jks`):**
+   - Stored **outside Git** (local `android/key.properties` for authorized local builds, or GitHub Actions Secrets `PAWS_KEYSTORE_BASE64` / `PAWS_KEYSTORE_PASSWORD` / `PAWS_KEY_ALIAS` / `PAWS_KEY_PASSWORD` scoped to deployment environment `production-release`).
+   - `.github/workflows/android-release.yml` pins the production signing certificate SHA-256 digest:
+     `1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274`
+   - CI fails closed if `android/key.properties` exists in workspace, or if `app-release.apk` (`apksigner`) and `app-release.aab` (`keytool`) differ from the pinned digest.
+2. **OTA Manifest Signing Key (Ed25519 Seed `.ed25519.key`):**
+   - 32-byte private seed stored **strictly outside the Git repository** (`tool/sign_ota_manifest.dart` refuses to generate keys inside any `.git` or `pubspec.yaml` tree).
+   - Compiled public key in `OtaKeyRing.pinnedProductionKeys` (`lib/core/services/update/ota_manifest_verifier.dart`):
+     - `keyId`: `paws-ota-2026-01`
+     - `publicKeyBase64`: `ARfY7mWYu1VQgvbd7aXToriJKEyqERAqo/xwqkBdkKc=`
+
+---
+
+## 5. Offline Signing CLI (`tool/sign_ota_manifest.dart`)
+
+> [!CAUTION]
+> Never store `.ed25519.key`, `.jks`, or `key.properties` inside the repository or pass secrets into logs/commits.
+
+### Generate a New Key Pair (Outside Repository)
+```powershell
+dart run tool/sign_ota_manifest.dart generate-key `
+  --out-dir D:\secure-keys\paws-ota `
+  --key-id paws-ota-2026-02
+```
+
+### Sign `update/manifest.json` (with 90-Day Expiry)
+*(If `--expires-at` is omitted, the CLI defaults to `releaseDate + 90 days` UTC.)*
+```powershell
+dart run tool/sign_ota_manifest.dart sign `
+  --manifest update/manifest.json `
+  --private-key D:\secure-keys\paws-ota\paws-ota-2026-01.ed25519.key `
+  --key-id paws-ota-2026-01 `
+  --expires-at 2027-03-12T00:00:00Z
+```
+
+### Verify Signed Manifest Locally
+```powershell
+dart run tool/sign_ota_manifest.dart verify `
+  --manifest update/manifest.json `
+  --public-key "ARfY7mWYu1VQgvbd7aXToriJKEyqERAqo/xwqkBdkKc=" `
+  --key-id paws-ota-2026-01
+```
+
+### Standard Release Workflow
+1. Bump `version: X.Y.Z+N` in `pubspec.yaml`, pass `flutter analyze --no-pub`, `flutter test --no-pub -j 2`, and `./gradlew :app:testDebugUnitTest`.
+2. Push tag `vX.Y.Z` -> approve `production-release` deployment in GitHub Actions `Android Release`.
+3. Download `app-release.apk` and `SHA256SUMS.txt` from the GitHub Release; record exact `fileSize` (bytes) and 64-char `sha256`.
+4. Update `update/manifest.json`, sign with `tool/sign_ota_manifest.dart sign`, run `verify`, commit `update/manifest.json`, and push to `main`.
+
+---
+
+## 6. Key Rotation, Revocation & Emergency Compromise SOP
+
+### 6.1 Planned Two-Release Dual-Key Rotation
+1. **Generate next key** (`paws-ota-2026-02`) outside the repository.
+2. **Release `vN` (Bridge Release):** Add `paws-ota-2026-02` alongside `paws-ota-2026-01` in `OtaKeyRing.pinnedProductionKeys`, while still signing `update/manifest.json` with `paws-ota-2026-01` so existing `< vN` clients accept `vN`.
+3. **Cut over signing (`vN+1`):** Once `vN` is released, sign future manifests with `paws-ota-2026-02`.
+4. **Retire old key:** Remove `paws-ota-2026-01` from `pinnedProductionKeys` only after older versions (`< vN`) are no longer supported for direct OTA (set `minimumSupportedVersionCode >= N` or revoke).
+
+### 6.2 Emergency Key Revocation (Key Compromise)
+If a private `.ed25519.key` seed is suspected compromised:
+1. Generate a replacement key (`<new-key-id>`) outside the repo and isolate/destroy the compromised `.ed25519.key`.
+2. Update `OtaKeyRing` in `lib/core/services/update/ota_manifest_verifier.dart`:
+   - Add `<new-key-id>` to `pinnedProductionKeys`.
+   - Add the compromised `keyId` to `revokedProductionKeyIds` (or set `isRevoked: true`). Any manifest signed by a revoked key fails closed with `errorCode: 'key_revoked'`.
+3. Immediately build and publish an emergency GitHub Release (`vN+1`) signed with the production Android `.jks` certificate (`1d8fce67...2274`) and sign `update/manifest.json` with `<new-key-id>`.
+   - **Operational Caveat:** Clients on versions older than `vN+1` do not yet have the updated `revokedProductionKeyIds` list; users on older builds may need to install the emergency GitHub Release APK directly once to receive the updated keyring.
+
+---
+
+## 7. APK Download, Verification, Rollback & Recovery
+
+### 7.1 Client Download & Install Flow
+1. `AppUpdateService.downloadAndVerifyApk` validates `manifest.versionCode > current.versionCode`, URL allowlist, and `fileSize <= 250 MB`.
+2. Clears stale `*.staging.apk` files, then checks free space via `getAvailableStorageBytes` requiring `fileSize + 20 MB` buffer (`insufficientStorage` if unknown or short).
+3. Streams APK to `<temp>/updates/paws_music_v<versionCode>_<ts>.staging.apk`, computes SHA-256 in a background `Isolate.run`, and deletes the file immediately on mismatch (`checksumMismatch`).
+4. Calls `MainActivity.verifyApkPackage` -> `verifyApkInternal`:
+   - Verifies `archiveInfo.packageName == applicationContext.packageName` (`com.example.paws_music`).
+   - Verifies signing certificate SHA-256 digests match the currently installed app.
+   - Verifies `apkVersionCode == manifest.versionCode` and `> currentVersion.versionCode`.
+5. Launches `ACTION_VIEW` via `${packageName}.app_updater.fileprovider` (`res/xml/file_paths.xml`).
+
+### 7.2 Rollback Limitations & Roll-Forward Recovery
+- **Downgrades are blocked at three layers:** Android `PackageManager` forbids installing a lower `versionCode` over a higher one without uninstalling (which wipes app data), `MainActivity.verifyApkInternal` / `AppUpdateService` enforce strictly higher `versionCode`, and `app_update_max_seen_version_code` blocks replaying older manifests.
+- **Standard Bad-Release Recovery (Roll-Forward SOP):**
+  1. Immediately mark the faulty GitHub Release as pre-release / withdraw assets if needed.
+  2. `git revert <bad-commit>` on `main` (or apply hotfix).
+  3. Increment `versionCode` (`N + 1`) and `versionName` in `pubspec.yaml`.
+  4. Build via `Android Release` CI, sign new `update/manifest.json` with `--expires-at` `<= 90` days, and publish. Both prior-version users and affected `vN` users upgrade cleanly to `vN+1` preserving Drift SQLite data.
+
+---
+
+## 8. Troubleshooting Reference
+
+| Error / Code | Cause | Resolution |
+| :--- | :--- | :--- |
+| `missing_expires_at` | `requireExpiresAt: true` (`v1.8.4+16`) rejected manifest lacking `expiresAt` | Re-sign `update/manifest.json` with `tool/sign_ota_manifest.dart sign` |
+| `expires_at_exceeds_policy` | `expiresAt` is `> 90` days after `releaseDate` | Set `--expires-at` within `90` days UTC of `releaseDate` |
+| `manifest_expired` | Current UTC time is past `expiresAt` (or device clock is wrong) | Re-sign `update/manifest.json` with a fresh 90-day window; check device UTC time |
+| `unknown_key_id` / `key_revoked` | `signingKeyId` missing from `OtaKeyRing.pinnedProductionKeys` or listed in `revokedProductionKeyIds` | Sign with active pinned key or update binary keyring |
+| `checksumMismatch` | `sha256` or `fileSize` does not match uploaded GitHub Release APK | Recompute from the exact CI-built `app-release.apk` (never a local build) |
+| `incompatibleApk` | `applicationId` or APK signing cert differs from installed app | Ensure `com.example.paws_music` and cert `1d8fce67...2274` |
+| `AppVersionUnavailableException` | `com.example.paws_music/app_updater` `getAppInfo` failed (`P2-1` fail-closed) | Inspect native channel wiring in `MainActivity.kt` |

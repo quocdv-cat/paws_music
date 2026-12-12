@@ -173,3 +173,13 @@ cd android; .\gradlew.bat :app:testDebugUnitTest; cd ..
 # Verify live OTA manifest signature and 90-day expiry locally
 dart run tool/sign_ota_manifest.dart verify --manifest update/manifest.json --public-key "ARfY7mWYu1VQgvbd7aXToriJKEyqERAqo/xwqkBdkKc=" --key-id paws-ota-2026-01
 ```
+
+---
+
+## 📚 Documentation & Governance
+
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v1.8.4+16`) and `[Unreleased]` tracking
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development setup, PR workflow, testing, and security restrictions
+- **[In-App Update & Key Governance Guide](docs/IN_APP_UPDATE_GUIDE.md)** — Ed25519 OTA architecture, signing CLI, key rotation/revocation, and rollback SOP
+- **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Package ID decision (`com.example.paws_music`) and GitHub APK vs Google Play Store policy boundaries
+- **[Audit & Remediation Governance System](docs/audits/README.md)** — Phase A–E audit reports (`phase-reports/`), [Findings Register](docs/audits/remediation/FINDINGS_REGISTER.md), [Remediation Roadmap](docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md), [Regression Test Matrix](docs/audits/remediation/REGRESSION_TEST_MATRIX.md), [Release Acceptance Checklist](docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md), and [Audit Archive Policy](docs/audits/archive/README.md)
