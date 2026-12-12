@@ -147,7 +147,8 @@ class YouTubeLoginActivity : Activity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
 import '../../../models/song.dart';
+import '../diagnostics/app_logger.dart';
 import 'youtube_auth_service.dart';
 
 class YtmAccountProfile {
@@ -125,21 +127,92 @@ class YouTubeInnerTubeService {
     return parseAccountProfile(json);
   }
 
-  Future<List<Song>> getLikedSongs(YouTubeAccountSession session) async {
-    final primary = await _post(
-      'browse',
-      {'browseId': 'FEmusic_liked_videos'},
+  /// Extracts a continuation token from InnerTube `nextContinuationData` or
+  /// `continuationItemRenderer.continuationEndpoint.continuationCommand`.
+  static String? extractContinuationToken(Map<String, dynamic> root) {
+    final nextNodes = _findAllByKey(root, 'nextContinuationData');
+    for (final node in nextNodes) {
+      if (node is Map<String, dynamic>) {
+        final token = (node['continuation'] as String?)?.trim();
+        if (token != null && token.isNotEmpty) return token;
+      }
+    }
+    final itemNodes = _findAllByKey(root, 'continuationItemRenderer');
+    for (final node in itemNodes) {
+      if (node is Map<String, dynamic>) {
+        final token = (node['continuationEndpoint']?['continuationCommand']
+                ?['token'] as String?)
+            ?.trim();
+        if (token != null && token.isNotEmpty) return token;
+      }
+    }
+    return null;
+  }
+
+  Future<List<Song>> _fetchBrowseSongsPaginated(
+    YouTubeAccountSession session,
+    Map<String, dynamic> initialBody, {
+    required String defaultAlbum,
+    int maxPages = 10,
+  }) async {
+    final allSongs = <Song>[];
+    final seenSongIds = <String>{};
+    final seenTokens = <String>{};
+
+    var responseJson = await _post('browse', initialBody, session);
+    for (var page = 0; page < maxPages; page++) {
+      final pageSongs = parseSongsFromBrowse(
+        responseJson,
+        defaultAlbum: defaultAlbum,
+      );
+      if (page == 0 &&
+          pageSongs.isEmpty &&
+          (responseJson.containsKey('contents') ||
+              responseJson.containsKey('continuationContents'))) {
+        unawaited(
+          AppLogger.w(
+            'InnerTube browse returned 0 playable tracks despite non-empty payload for "$defaultAlbum"',
+            tag: 'YTM-InnerTube',
+          ),
+        );
+      }
+      for (final song in pageSongs) {
+        if (seenSongIds.add(song.id)) {
+          allSongs.add(song);
+        }
+      }
+
+      if (page + 1 >= maxPages) break;
+      final token = extractContinuationToken(responseJson);
+      if (token == null || !seenTokens.add(token)) break;
+
+      responseJson = await _post(
+        'browse',
+        {'continuation': token},
+        session,
+      );
+    }
+    return allSongs;
+  }
+
+  Future<List<Song>> getLikedSongs(
+    YouTubeAccountSession session, {
+    int maxPages = 10,
+  }) async {
+    final songs = await _fetchBrowseSongsPaginated(
       session,
+      {'browseId': 'FEmusic_liked_videos'},
+      defaultAlbum: 'Liked Songs',
+      maxPages: maxPages,
     );
-    final songs = parseSongsFromBrowse(primary, defaultAlbum: 'Liked Songs');
     if (songs.isNotEmpty) return songs;
 
-    final fallback = await _post(
-      'browse',
-      {'browseId': 'VLLM'},
+    return _fetchBrowseSongsPaginated(
       session,
+      {'browseId': 'VLLM'},
+      defaultAlbum: 'Liked Songs',
+      maxPages: maxPages,
     );
-    return parseSongsFromBrowse(fallback, defaultAlbum: 'Liked Songs');
   }
 
   Future<List<YtmPlaylistInfo>> getUserPlaylists(
@@ -157,6 +230,7 @@ class YouTubeInnerTubeService {
     YouTubeAccountSession session,
     String browseId, {
     String? playlistTitle,
+    int maxPages = 10,
   }) async {
     final trimmed = browseId.trim();
     if (trimmed.isEmpty) return const [];
@@ -169,14 +243,11 @@ class YouTubeInnerTubeService {
         ? trimmed
         : 'VL$trimmed';
 
-    final json = await _post(
-      'browse',
-      {'browseId': normalizedBrowseId},
+    return _fetchBrowseSongsPaginated(
       session,
-    );
-    return parseSongsFromBrowse(
-      json,
+      {'browseId': normalizedBrowseId},
       defaultAlbum: playlistTitle ?? 'YouTube Music Playlist',
+      maxPages: maxPages,
     );
   }
 
@@ -492,15 +563,27 @@ class YouTubeInnerTubeService {
     return totalSeconds * 1000;
   }
 
+  static final RegExp _playCountBadgePattern = RegExp(
+    r'^\d+(?:[.,]\d+)?\s*[kmbtr]?\s*(?:plays|views|lượt phát|lượt xem|người nghe)$',
+    caseSensitive: false,
+  );
+
   static bool _looksLikeMetadataBadge(String text) {
-    final lower = text.toLowerCase();
+    final lower = text.trim().toLowerCase();
     return lower == 'song' ||
         lower == 'video' ||
         lower == 'album' ||
         lower == 'single' ||
         lower == 'ep' ||
+        lower == 'playlist' ||
+        lower == 'bài hát' ||
+        lower == 'đĩa đơn' ||
+        lower == 'danh sách phát' ||
         lower.endsWith('plays') ||
-        lower.endsWith('views');
+        lower.endsWith('views') ||
+        lower.contains('lượt phát') ||
+        lower.contains('lượt xem') ||
+        _playCountBadgePattern.hasMatch(lower);
   }
 
   static String _extractRunsText(dynamic node) {

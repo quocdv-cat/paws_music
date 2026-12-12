@@ -83,7 +83,7 @@ class SecureSessionStore(context: Context) {
         val stored = prefs.getString(key, null) ?: return null
         val parts = stored.split(":")
         if (parts.size != 2) {
-            prefs.edit().remove(key).apply()
+            prefs.edit().remove(key).commit()
             return null
         }
 
@@ -100,7 +100,7 @@ class SecureSessionStore(context: Context) {
             String(plaintext, Charsets.UTF_8)
         } catch (_: Exception) {
             // Purge corrupted or un-decryptable entries (e.g., invalidated keystore key)
-            prefs.edit().remove(key).apply()
+            prefs.edit().remove(key).commit()
             null
         }
     }
@@ -111,11 +111,11 @@ class SecureSessionStore(context: Context) {
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         val encoded = "${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ciphertext, Base64.NO_WRAP)}"
-        prefs.edit().putString(key, encoded).apply()
+        prefs.edit().putString(key, encoded).commit()
     }
 
     fun delete(key: String) = synchronized(lock) {
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

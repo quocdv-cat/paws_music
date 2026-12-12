@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
+import 'core/services/youtube/youtube_backend.dart';
 import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
 import 'models/song.dart';
@@ -68,6 +69,7 @@ class _AppState extends ConsumerState<App> {
         return {for (final s in songs) s.id: s};
       };
       await playerService.ensureInitialized();
+      unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
       if (!mounted) return;
 
       final settings =

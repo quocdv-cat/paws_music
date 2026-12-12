@@ -10,6 +10,7 @@ class YouTubeAccountSession {
     required this.cookie,
     this.visitorData = '',
     this.dataSyncId = '',
+    this.authUser = '0',
     this.accountName,
     this.accountHandle,
     this.avatarUrl,
@@ -19,6 +20,7 @@ class YouTubeAccountSession {
   final String cookie;
   final String visitorData;
   final String dataSyncId;
+  final String authUser;
   final String? accountName;
   final String? accountHandle;
   final String? avatarUrl;
@@ -30,6 +32,7 @@ class YouTubeAccountSession {
     String? cookie,
     String? visitorData,
     String? dataSyncId,
+    String? authUser,
     String? accountName,
     String? accountHandle,
     String? avatarUrl,
@@ -39,6 +42,7 @@ class YouTubeAccountSession {
       cookie: cookie ?? this.cookie,
       visitorData: visitorData ?? this.visitorData,
       dataSyncId: dataSyncId ?? this.dataSyncId,
+      authUser: authUser ?? this.authUser,
       accountName: accountName ?? this.accountName,
       accountHandle: accountHandle ?? this.accountHandle,
       avatarUrl: avatarUrl ?? this.avatarUrl,
@@ -51,6 +55,7 @@ class YouTubeAccountSession {
       'cookie': cookie,
       'visitorData': visitorData,
       'dataSyncId': dataSyncId,
+      'authUser': authUser,
       'accountName': accountName,
       'accountHandle': accountHandle,
       'avatarUrl': avatarUrl,
@@ -60,10 +65,13 @@ class YouTubeAccountSession {
 
   factory YouTubeAccountSession.fromJson(Map<String, dynamic> json) {
     final signedInAtRaw = json['signedInAt'] as String?;
+    final rawAuthUser = (json['authUser'] as String?)?.trim();
     return YouTubeAccountSession(
       cookie: json['cookie'] as String? ?? '',
       visitorData: json['visitorData'] as String? ?? '',
       dataSyncId: json['dataSyncId'] as String? ?? '',
+      authUser:
+          (rawAuthUser != null && rawAuthUser.isNotEmpty) ? rawAuthUser : '0',
       accountName: json['accountName'] as String?,
       accountHandle: json['accountHandle'] as String?,
       avatarUrl: json['avatarUrl'] as String?,
@@ -248,6 +256,9 @@ class YouTubeAuthService {
         ? origin.substring(0, origin.length - 1)
         : origin;
 
+    final effectiveAuthUser =
+        session.authUser.trim().isNotEmpty ? session.authUser.trim() : '0';
+
     final headers = <String, String>{
       'Authorization': buildSapisidHash(
         sapisid,
@@ -258,7 +269,7 @@ class YouTubeAuthService {
       'Origin': normalizedOrigin,
       'Referer': '$normalizedOrigin/',
       'X-Origin': normalizedOrigin,
-      'X-Goog-AuthUser': '0',
+      'X-Goog-AuthUser': effectiveAuthUser,
       'Content-Type': 'application/json',
       'User-Agent': _defaultUserAgent,
     };
@@ -345,33 +356,109 @@ class YouTubeAuthService {
     }
   }
 
+  static const _savedPositionPrefsKey = 'player_saved_position_ms';
+
+  static bool _isYtmSongIdOrPath(String? id, String? filePath) {
+    if (filePath != null && filePath.startsWith('ytm://')) return true;
+    if (id != null && id.startsWith('ytm_')) return true;
+    return false;
+  }
+
   Future<void> _clearSavedYtmQueue() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_savedQueuePrefsKey);
       if (raw == null || raw.isEmpty) return;
 
-      var hasYtmTrack = false;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          for (final item in decoded) {
-            if (item is Map && item['filePath'] is String) {
-              final path = item['filePath'] as String;
-              if (path.startsWith('ytm://')) {
-                hasYtmTrack = true;
-                break;
-              }
+      final savedIdx = prefs.getInt(_savedIndexPrefsKey) ?? 0;
+      final decoded = jsonDecode(raw);
+
+      if (decoded is List) {
+        final kept = <dynamic>[];
+        var newIndex = 0;
+        var currentWasYtm = false;
+        for (var i = 0; i < decoded.length; i++) {
+          final item = decoded[i];
+          final id = item is Map ? item['id'] as String? : null;
+          final path = item is Map ? item['filePath'] as String? : null;
+          final isYtm = _isYtmSongIdOrPath(id, path);
+          if (i == savedIdx && isYtm) {
+            currentWasYtm = true;
+          }
+          if (!isYtm) {
+            if (i < savedIdx) newIndex++;
+            kept.add(item);
+          }
+        }
+        if (kept.length == decoded.length) return;
+        if (kept.isEmpty) {
+          await prefs.remove(_savedQueuePrefsKey);
+          await prefs.remove(_savedIndexPrefsKey);
+          await prefs.remove(_savedPositionPrefsKey);
+          return;
+        }
+        await prefs.setString(_savedQueuePrefsKey, jsonEncode(kept));
+        await prefs.setInt(
+          _savedIndexPrefsKey,
+          newIndex.clamp(0, kept.length - 1),
+        );
+        if (currentWasYtm) {
+          await prefs.remove(_savedPositionPrefsKey);
+        }
+        return;
+      }
+
+      if (decoded is Map<String, dynamic>) {
+        final songIds = (decoded['songIds'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false);
+        if (songIds.isEmpty) return;
+        final rawInline =
+            decoded['inlineSongs'] as Map<String, dynamic>? ?? const {};
+        final keptIds = <String>[];
+        final keptInline = <String, dynamic>{};
+        var newIndex = 0;
+        var currentWasYtm = false;
+        for (var i = 0; i < songIds.length; i++) {
+          final id = songIds[i];
+          final inlineEntry = rawInline[id];
+          final filePath =
+              inlineEntry is Map ? inlineEntry['filePath'] as String? : null;
+          final isYtm = _isYtmSongIdOrPath(id, filePath);
+          if (i == savedIdx && isYtm) {
+            currentWasYtm = true;
+          }
+          if (!isYtm) {
+            if (i < savedIdx) newIndex++;
+            keptIds.add(id);
+            if (inlineEntry != null) {
+              keptInline[id] = inlineEntry;
             }
           }
         }
-      } catch (_) {
-        hasYtmTrack = raw.contains('ytm://');
-      }
-
-      if (hasYtmTrack) {
-        await prefs.remove(_savedQueuePrefsKey);
-        await prefs.remove(_savedIndexPrefsKey);
+        if (keptIds.length == songIds.length) return;
+        if (keptIds.isEmpty) {
+          await prefs.remove(_savedQueuePrefsKey);
+          await prefs.remove(_savedIndexPrefsKey);
+          await prefs.remove(_savedPositionPrefsKey);
+          return;
+        }
+        final updatedPayload = <String, dynamic>{
+          ...decoded,
+          'songIds': keptIds,
+          if (keptInline.isNotEmpty) 'inlineSongs': keptInline,
+        };
+        if (keptInline.isEmpty) {
+          updatedPayload.remove('inlineSongs');
+        }
+        await prefs.setString(_savedQueuePrefsKey, jsonEncode(updatedPayload));
+        await prefs.setInt(
+          _savedIndexPrefsKey,
+          newIndex.clamp(0, keptIds.length - 1),
+        );
+        if (currentWasYtm) {
+          await prefs.remove(_savedPositionPrefsKey);
+        }
       }
     } catch (_) {
       // Best-effort cleanup
@@ -389,10 +476,13 @@ class YouTubeAuthService {
       );
     }
 
+    final rawAuthUser = result['authUser']?.trim();
     final session = YouTubeAccountSession(
       cookie: cookie,
       visitorData: result['visitorData']?.trim() ?? '',
       dataSyncId: result['dataSyncId']?.trim() ?? '',
+      authUser:
+          (rawAuthUser != null && rawAuthUser.isNotEmpty) ? rawAuthUser : '0',
       signedInAt: DateTime.now(),
     );
     await saveSession(session);
@@ -403,6 +493,7 @@ class YouTubeAuthService {
     String rawCookie, {
     String visitorData = '',
     String dataSyncId = '',
+    String authUser = '0',
   }) async {
     final trimmed = rawCookie.trim();
     if (trimmed.contains('\r') || trimmed.contains('\n')) {
@@ -414,10 +505,12 @@ class YouTubeAuthService {
       );
     }
 
+    final cleanAuthUser = authUser.trim();
     final session = YouTubeAccountSession(
       cookie: trimmed,
       visitorData: visitorData.trim(),
       dataSyncId: dataSyncId.trim(),
+      authUser: cleanAuthUser.isNotEmpty ? cleanAuthUser : '0',
       signedInAt: DateTime.now(),
     );
     await saveSession(session);

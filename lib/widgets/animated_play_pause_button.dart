@@ -205,7 +205,7 @@ class _AnimatedPlayPauseButtonState extends State<AnimatedPlayPauseButton>
           shape: BoxShape.circle,
           boxShadow: [
             BoxShadow(
-              color: bgColor.withOpacity(0.35),
+              color: bgColor.withValues(alpha: 0.35),
               blurRadius: 12,
               offset: const Offset(0, 4),
             ),

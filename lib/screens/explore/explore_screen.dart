@@ -42,8 +42,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     }
 
     try {
-      final localSong =
-          await ref.read(youtubeBackendProvider).downloadToLocal(song);
+      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
+      final localSong = await ref.read(youtubeBackendProvider).downloadToLocal(
+            song,
+            quality: quality,
+          );
       await ref.read(songRepositoryProvider).upsertSongs([localSong]);
       invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);

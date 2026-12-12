@@ -38,7 +38,7 @@ class ErrorStateView extends StatelessWidget {
               width: 80,
               height: 80,
               decoration: BoxDecoration(
-                color: theme.colorScheme.errorContainer.withOpacity(0.5),
+                color: theme.colorScheme.errorContainer.withValues(alpha: 0.5),
                 shape: BoxShape.circle,
               ),
               child: Icon(

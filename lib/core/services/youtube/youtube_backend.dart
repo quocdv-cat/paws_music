@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../../models/song.dart';
 import 'youtube_auth_service.dart';
 import 'youtube_innertube_service.dart';
@@ -70,6 +72,19 @@ class YouTubeBackend {
   final Map<String, Future<List<Song>>> _inflightSongLists = {};
   final Map<String, _TtlEntry<List<YtmPlaylistInfo>>> _playlistsCache = {};
   final Map<String, Future<List<YtmPlaylistInfo>>> _inflightPlaylists = {};
+
+  @visibleForTesting
+  int get streamCacheLengthForTest => _streamCache.length;
+
+  @visibleForTesting
+  int get songListCacheLengthForTest => _songListCache.length;
+
+  void sweepExpiredCaches() {
+    _streamCache.removeWhere((_, e) => !e.isValid);
+    _songListCache.removeWhere((_, e) => !e.isValid);
+    _playlistsCache.removeWhere((_, e) => !e.isValid);
+    _musicService.sweepExpiredCaches();
+  }
 
   T? _getBoundedTtl<T>(Map<String, _TtlEntry<T>> cache, String key) {
     final entry = cache[key];
@@ -213,11 +228,13 @@ class YouTubeBackend {
     String rawCookie, {
     String visitorData = '',
     String dataSyncId = '',
+    String authUser = '0',
   }) async {
     final session = await _authService.signInWithCookie(
       rawCookie,
       visitorData: visitorData,
       dataSyncId: dataSyncId,
+      authUser: authUser,
     );
     _activeSession = session;
     _sessionLoaded = true;
@@ -247,7 +264,9 @@ class YouTubeBackend {
     YouTubeAccountSession? session,
     String? hl,
     String? gl,
+    YouTubeCancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     final activeSession = await _resolveActiveSession(session);
     final authScope = activeSession != null ? 'auth' : 'anon';
     final locale = YouTubeMusicService.resolveLocale(
@@ -261,9 +280,11 @@ class YouTubeBackend {
     } else {
       final cached = _getBoundedTtl(_streamCache, key);
       if (cached != null) return cached;
-      final inflight = _inflightStreamResolves[key];
-      if (inflight != null) {
-        return inflight;
+      if (cancelToken == null) {
+        final inflight = _inflightStreamResolves[key];
+        if (inflight != null) {
+          return inflight;
+        }
       }
     }
 
@@ -279,6 +300,7 @@ class YouTubeBackend {
       session: activeSession,
       hl: locale.hl,
       gl: locale.gl,
+      cancelToken: cancelToken,
     );
     _inflightStreamResolves[key] = future;
     try {
@@ -299,8 +321,11 @@ class YouTubeBackend {
     YouTubeAccountSession? session,
     String? hl,
     String? gl,
+    YouTubeCancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     await _ensureOnline();
+    cancelToken?.throwIfCancelled();
     final resolver = streamResolverOverride;
     final resolved = resolver != null
         ? await resolver(videoId, quality: quality)
@@ -311,16 +336,27 @@ class YouTubeBackend {
             session: session,
             hl: hl,
             gl: gl,
+            cancelToken: cancelToken,
           );
 
     if (_streamResolveGen[cacheKey] == resolveGen) {
-      _putBoundedTtl(
-        _streamCache,
-        cacheKey,
-        resolved,
-        _streamTtl,
-        _maxStreamCacheEntries,
-      );
+      final now = DateTime.now();
+      final effectiveExpiry = resolved.expiresAt ??
+          YouTubeMusicService.computeEffectiveStreamExpiry(
+            resolved.url,
+            now: now,
+          );
+      final remaining = effectiveExpiry.difference(now);
+      if (remaining > Duration.zero) {
+        final clampedTtl = remaining < _streamTtl ? remaining : _streamTtl;
+        _putBoundedTtl(
+          _streamCache,
+          cacheKey,
+          resolved,
+          clampedTtl,
+          _maxStreamCacheEntries,
+        );
+      }
     }
     return resolved;
   }
@@ -683,8 +719,24 @@ class YouTubeBackend {
   Future<Song> downloadToLocal(
     Song ytmSong, {
     void Function(double progress)? onProgress,
+    StreamQuality quality = StreamQuality.high,
+    YouTubeAccountSession? session,
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    final activeSession = await _resolveActiveSession(session);
+    return _musicService.downloadTrackToLocal(
+      ytmSong,
+      onProgress: onProgress,
+      quality: quality,
+      session: activeSession,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<int> cleanupOrphanPartFiles({
+    Duration maxAge = const Duration(hours: 24),
   }) =>
-      _musicService.downloadTrackToLocal(ytmSong, onProgress: onProgress);
+      _musicService.cleanupOrphanPartFiles(maxAge: maxAge);
 
   void invalidateUserCache() {
     _playlistsCache.clear();

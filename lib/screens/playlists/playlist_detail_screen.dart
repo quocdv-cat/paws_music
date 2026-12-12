@@ -309,12 +309,22 @@ class _YtmPlaylistDetailScreenState
 
   final Set<String> _sessionDownloadedIds = <String>{};
   bool _isDownloadingAll = false;
+  YouTubeCancelToken? _batchDownloadCancelToken;
+
+  @override
+  void dispose() {
+    _batchDownloadCancelToken?.cancel();
+    _batchDownloadCancelToken = null;
+    super.dispose();
+  }
 
   Future<void> _downloadTrack(Song song) async {
     if (!YouTubeMusicService.isYouTubeSong(song)) return;
     try {
-      final localSong =
-          await ref.read(youtubeBackendProvider).downloadToLocal(song);
+      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
+      final localSong = await ref
+          .read(youtubeBackendProvider)
+          .downloadToLocal(song, quality: quality);
       await ref.read(songRepositoryProvider).upsertSongs([localSong]);
       _invalidateLibraryAfterDownload();
       if (mounted) {
@@ -353,14 +363,23 @@ class _YtmPlaylistDetailScreenState
       return;
     }
 
+    final cancelToken = YouTubeCancelToken();
+    _batchDownloadCancelToken?.cancel();
+    _batchDownloadCancelToken = cancelToken;
     setState(() => _isDownloadingAll = true);
     var successCount = 0;
     try {
       final backend = ref.read(youtubeBackendProvider);
+      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
       final songRepo = ref.read(songRepositoryProvider);
       for (final track in ytmTracks) {
+        if (cancelToken.isCancelled || !mounted) break;
         try {
-          final localSong = await backend.downloadToLocal(track);
+          final localSong = await backend.downloadToLocal(
+            track,
+            quality: quality,
+            cancelToken: cancelToken,
+          );
           await songRepo.upsertSongs([localSong]);
           successCount++;
           if (mounted) {
@@ -368,6 +387,8 @@ class _YtmPlaylistDetailScreenState
               _sessionDownloadedIds.add(track.id);
             });
           }
+        } on YouTubeCancelledException {
+          break;
         } catch (_) {
           // Continue downloading remaining tracks even if one fails.
         }

@@ -4,9 +4,11 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../../models/song.dart';
@@ -59,6 +61,57 @@ class YouTubeStreamException implements Exception {
   String toString() => message;
 }
 
+class YouTubeCancelledException implements Exception {
+  const YouTubeCancelledException([this.message = 'Request cancelled']);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class YouTubeCancelToken {
+  bool _isCancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _isCancelled;
+
+  void cancel() {
+    if (_isCancelled) return;
+    _isCancelled = true;
+    final listeners = List<void Function()>.from(_listeners);
+    _listeners.clear();
+    for (final cb in listeners) {
+      try {
+        cb();
+      } catch (_) {}
+    }
+  }
+
+  void addListener(void Function() listener) {
+    if (_isCancelled) {
+      try {
+        listener();
+      } catch (_) {}
+      return;
+    }
+    _listeners.add(listener);
+  }
+
+  void throwIfCancelled() {
+    if (_isCancelled) throw const YouTubeCancelledException();
+  }
+}
+
+class DownloadStorageException implements Exception {
+  const DownloadStorageException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class ResolvedAudioStream {
   const ResolvedAudioStream({
     required this.url,
@@ -69,6 +122,7 @@ class ResolvedAudioStream {
     this.mimeType = 'audio/mp4',
     this.requiresProxy = false,
     this.loudnessDb,
+    this.expiresAt,
   });
 
   final String url;
@@ -79,6 +133,7 @@ class ResolvedAudioStream {
   final String mimeType;
   final bool requiresProxy;
   final double? loudnessDb;
+  final DateTime? expiresAt;
 }
 
 class _CachedStreamEntry {
@@ -110,7 +165,10 @@ class YouTubeMusicService {
         _delayFn = _defaultDelay,
         _jitterFn = _defaultJitter,
         _fallbackClientTimeout = defaultFallbackClientTimeout,
-        fallbackManifestFetcher = null;
+        fallbackManifestFetcher = null,
+        downloadsDirectoryProvider = null,
+        availableStorageBytesProvider = null,
+        downloadQuotaBytesProvider = null;
 
   @visibleForTesting
   YouTubeMusicService.forTesting({
@@ -120,6 +178,9 @@ class YouTubeMusicService {
     double Function()? jitterFn,
     Duration? fallbackClientTimeout,
     this.fallbackManifestFetcher,
+    this.downloadsDirectoryProvider,
+    this.availableStorageBytesProvider,
+    this.downloadQuotaBytesProvider,
   })  : _ownsProbeClient = httpClient == null,
         _probeClient = httpClient ?? http.Client(),
         _delayFn = delayFn ?? _defaultDelay,
@@ -136,9 +197,24 @@ class YouTubeMusicService {
   static const int _maxStreamCacheEntries = 64;
   static const int _maxQuickPicksCacheEntries = 24;
   static const Duration streamCacheTtl = Duration(minutes: 15);
+  static const Duration defaultStreamExpirySafetyMargin = Duration(seconds: 120);
   static const Duration defaultFallbackClientTimeout = Duration(seconds: 10);
   static const Duration maxBackoffDelay = Duration(seconds: 15);
+  static const int minFreeDiskSafetyBytes = 50 * 1024 * 1024;
+  static const int defaultDownloadQuotaBytes = 2 * 1024 * 1024 * 1024;
+  static const String downloadQuotaPrefsKey = 'ytm_offline_download_quota_bytes';
+  static const MethodChannel _appUpdaterChannel =
+      MethodChannel('com.example.paws_music/app_updater');
   static const String _youtubeOrigin = 'https://www.youtube.com';
+
+  static final List<List<YoutubeApiClient>> _clientFallbackOrder =
+      <List<YoutubeApiClient>>[
+    [YoutubeApiClient.androidSdkless],
+    [YoutubeApiClient.android],
+    [YoutubeApiClient.ios],
+    [YoutubeApiClient.androidVr],
+    [YoutubeApiClient.tv],
+  ];
 
   static const String _visionOsUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
@@ -155,11 +231,25 @@ class YouTubeMusicService {
   final Duration _fallbackClientTimeout;
   @visibleForTesting
   final FallbackManifestFetcher? fallbackManifestFetcher;
+  @visibleForTesting
+  final Future<Directory> Function()? downloadsDirectoryProvider;
+  @visibleForTesting
+  final Future<int?> Function(String path)? availableStorageBytesProvider;
+  @visibleForTesting
+  final Future<int> Function()? downloadQuotaBytesProvider;
+
   String? _visitorData;
   DateTime? _visitorDataExpiresAt;
 
   final Map<String, _CachedStreamEntry> _streamCache = {};
   final Map<String, _CachedSongListEntry> _quickPicksCache = {};
+  final Map<String, Future<Song>> _activeDownloads = {};
+
+  @visibleForTesting
+  int get streamCacheLengthForTest => _streamCache.length;
+
+  @visibleForTesting
+  int get quickPicksCacheLengthForTest => _quickPicksCache.length;
 
   static const Map<String, String> quickPickQueries = {
     'Top Hits': 'Top Music Hits official audio',
@@ -237,14 +327,80 @@ class YouTubeMusicService {
     return results;
   }
 
-  void _cacheStream(String key, ResolvedAudioStream stream) {
+  /// Computes the effective cache expiration for a resolved stream URL using
+  /// upstream `expire=` Unix timestamps or `expiresInSeconds` minus a safety
+  /// margin, clamped to [maxTtl].
+  static DateTime computeEffectiveStreamExpiry(
+    String url, {
+    int? expiresInSeconds,
+    DateTime? now,
+    Duration maxTtl = streamCacheTtl,
+    Duration safetyMargin = defaultStreamExpirySafetyMargin,
+  }) {
+    final current = now ?? DateTime.now();
+    var deadline = current.add(maxTtl);
+
+    if (expiresInSeconds != null && expiresInSeconds > 0) {
+      final fromRelative = current
+          .add(Duration(seconds: expiresInSeconds))
+          .subtract(safetyMargin);
+      if (fromRelative.isBefore(deadline)) {
+        deadline = fromRelative;
+      }
+    }
+
+    final parsedUri = Uri.tryParse(url);
+    final rawExpire = parsedUri?.queryParameters['expire'];
+    if (rawExpire != null && rawExpire.isNotEmpty) {
+      final epochSecs = int.tryParse(rawExpire);
+      if (epochSecs != null && epochSecs > 0) {
+        final fromEpoch = DateTime.fromMillisecondsSinceEpoch(
+          epochSecs * 1000,
+          isUtc: true,
+        ).toLocal().subtract(safetyMargin);
+        if (fromEpoch.isBefore(deadline)) {
+          deadline = fromEpoch;
+        }
+      }
+    }
+
+    return deadline;
+  }
+
+  /// Scores audio formats with Opus codec preference over equivalent-bitrate
+  /// AAC while still preserving higher-bitrate Premium tiers (e.g. 256 kbps).
+  static double computeAudioFormatScore({
+    required int bitrateBps,
+    required String mimeType,
+    String? codecs,
+  }) {
+    final lowerMime = mimeType.toLowerCase();
+    final lowerCodecs = (codecs ?? '').toLowerCase();
+    final isOpus =
+        lowerCodecs.contains('opus') || lowerMime.contains('audio/webm');
+    return bitrateBps * (isOpus ? 1.25 : 1.0);
+  }
+
+  void sweepExpiredCaches() {
     final now = DateTime.now();
     _streamCache.removeWhere((_, entry) => !now.isBefore(entry.expiresAt));
+    _quickPicksCache.removeWhere((_, entry) => !entry.isValid);
+    if (_visitorDataExpiresAt != null && !now.isBefore(_visitorDataExpiresAt!)) {
+      _visitorData = null;
+      _visitorDataExpiresAt = null;
+    }
+  }
+
+  void _cacheStream(String key, ResolvedAudioStream stream) {
+    final now = DateTime.now();
+    sweepExpiredCaches();
+    final effectiveExpiry =
+        stream.expiresAt ?? computeEffectiveStreamExpiry(stream.url, now: now);
     _streamCache.remove(key);
-    _streamCache[key] = _CachedStreamEntry(
-      stream,
-      now.add(streamCacheTtl),
-    );
+    if (!effectiveExpiry.isAfter(now)) {
+      return;
+    }
+    _streamCache[key] = _CachedStreamEntry(stream, effectiveExpiry);
     while (_streamCache.length > _maxStreamCacheEntries) {
       _streamCache.remove(_streamCache.keys.first);
     }
@@ -364,7 +520,9 @@ class YouTubeMusicService {
     YouTubeAccountSession? session,
     String? hl,
     String? gl,
+    YouTubeCancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     final activeSession =
         (session != null && session.isValid) ? session : null;
     final locale = resolveLocale(
@@ -378,6 +536,7 @@ class YouTubeMusicService {
     if (forceRefresh) {
       _streamCache.remove(cacheKey);
     } else {
+      sweepExpiredCaches();
       final cached = _streamCache[cacheKey];
       if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
         _streamCache.remove(cacheKey);
@@ -389,6 +548,7 @@ class YouTubeMusicService {
     final skipProbe = Platform.environment.containsKey('FLUTTER_TEST');
 
     if (activeSession != null) {
+      cancelToken?.throwIfCancelled();
       try {
         final authedResolved = await _resolveViaVisionOs(
           videoId,
@@ -397,6 +557,7 @@ class YouTubeMusicService {
           session: activeSession,
           hl: locale.hl,
           gl: locale.gl,
+          cancelToken: cancelToken,
         );
         if (authedResolved != null) {
           _cacheStream(cacheKey, authedResolved);
@@ -409,30 +570,25 @@ class YouTubeMusicService {
       }
     }
 
+    cancelToken?.throwIfCancelled();
     final visionResolved = await _resolveViaVisionOs(
       videoId,
       quality,
       skipProbe: skipProbe,
       hl: locale.hl,
       gl: locale.gl,
+      cancelToken: cancelToken,
     );
     if (visionResolved != null) {
       _cacheStream(cacheKey, visionResolved);
       return visionResolved;
     }
 
-    final clientFallbackOrder = <List<YoutubeApiClient>>[
-      [YoutubeApiClient.androidSdkless],
-      [YoutubeApiClient.android],
-      [YoutubeApiClient.ios],
-      [YoutubeApiClient.androidVr],
-      [YoutubeApiClient.tv],
-    ];
-
     Object? lastError;
     var sawTimeout = false;
 
-    for (final clients in clientFallbackOrder) {
+    for (final clients in _clientFallbackOrder) {
+      cancelToken?.throwIfCancelled();
       try {
         final fetcher = fallbackManifestFetcher;
         final manifest = await (fetcher != null
@@ -442,8 +598,22 @@ class YouTubeMusicService {
                     ytClients: clients,
                   ))
             .timeout(_fallbackClientTimeout);
+        cancelToken?.throwIfCancelled();
         final List<StreamInfo> sorted = manifest.audioOnly.isNotEmpty
-            ? manifest.audioOnly.sortByBitrate()
+            ? (manifest.audioOnly.toList()
+              ..sort(
+                (a, b) => computeAudioFormatScore(
+                  bitrateBps: a.bitrate.bitsPerSecond,
+                  mimeType: a.codec.mimeType,
+                  codecs: a.codec.parameters['codecs'] ?? a.codec.toString(),
+                ).compareTo(
+                  computeAudioFormatScore(
+                    bitrateBps: b.bitrate.bitsPerSecond,
+                    mimeType: b.codec.mimeType,
+                    codecs: b.codec.parameters['codecs'] ?? b.codec.toString(),
+                  ),
+                ),
+              ))
             : manifest.muxed.sortByBitrate();
         if (sorted.isEmpty) continue;
 
@@ -455,23 +625,28 @@ class YouTubeMusicService {
         };
 
         for (final candidate in candidates) {
+          cancelToken?.throwIfCancelled();
           final playable = skipProbe ||
               await _probeStreamUrl(candidate.url, headers: headers);
           if (!playable) continue;
 
+          final urlStr = candidate.url.toString();
           final containerName = candidate.container.name.toLowerCase();
           final resolved = ResolvedAudioStream(
-            url: candidate.url.toString(),
+            url: urlStr,
             format: candidate.container.name.toUpperCase(),
             bitrateKbps: candidate.bitrate.kiloBitsPerSecond.round(),
             headers: headers,
             contentLength: candidate.size.totalBytes,
             mimeType: containerName == 'webm' ? 'audio/webm' : 'audio/mp4',
             requiresProxy: true,
+            expiresAt: computeEffectiveStreamExpiry(urlStr),
           );
           _cacheStream(cacheKey, resolved);
           return resolved;
         }
+      } on YouTubeCancelledException {
+        rethrow;
       } on TimeoutException catch (e) {
         sawTimeout = true;
         lastError = e;
@@ -516,11 +691,14 @@ class YouTubeMusicService {
     required String body,
     Duration timeout = const Duration(seconds: 10),
     int maxRetries = 2,
+    YouTubeCancelToken? cancelToken,
   }) async {
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      cancelToken?.throwIfCancelled();
       final resp = await _probeClient
           .post(uri, headers: headers, body: body)
           .timeout(timeout);
+      cancelToken?.throwIfCancelled();
       if (!_isRetryableHttpStatus(resp.statusCode)) {
         return resp;
       }
@@ -638,13 +816,16 @@ class YouTubeMusicService {
     YouTubeAccountSession? session,
     String hl = 'en',
     String gl = 'US',
+    YouTubeCancelToken? cancelToken,
   }) async {
     try {
+      cancelToken?.throwIfCancelled();
       String visitorData = session?.visitorData.trim() ?? '';
       if (visitorData.isEmpty) {
         visitorData = (await _getVisitorData()) ?? '';
       }
       if (visitorData.isEmpty && session == null) return null;
+      cancelToken?.throwIfCancelled();
 
       final headers = <String, String>{
         if (session != null && session.isValid)
@@ -681,6 +862,7 @@ class YouTubeMusicService {
           },
         }),
         timeout: const Duration(seconds: 10),
+        cancelToken: cancelToken,
       );
 
       if (session != null && (resp.statusCode == 401 || resp.statusCode == 403)) {
@@ -703,6 +885,8 @@ class YouTubeMusicService {
 
       final streamingData = json['streamingData'] as Map<String, dynamic>?;
       if (streamingData == null) return null;
+      final expiresInSeconds =
+          int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
 
       final rawFormats =
           (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
@@ -714,16 +898,24 @@ class YouTubeMusicService {
             return mime.startsWith('audio/') && url.isNotEmpty;
           })
           .toList()
-        ..sort(
-          (a, b) => (((a['bitrate'] as num?)?.toInt() ?? 0))
-              .compareTo((b['bitrate'] as num?)?.toInt() ?? 0),
-        );
+        ..sort((a, b) {
+          final scoreA = computeAudioFormatScore(
+            bitrateBps: (a['bitrate'] as num?)?.toInt() ?? 0,
+            mimeType: (a['mimeType'] as String?) ?? '',
+          );
+          final scoreB = computeAudioFormatScore(
+            bitrateBps: (b['bitrate'] as num?)?.toInt() ?? 0,
+            mimeType: (b['mimeType'] as String?) ?? '',
+          );
+          return scoreA.compareTo(scoreB);
+        });
 
       const cdnHeaders = {
         'User-Agent': _visionOsUserAgent,
         'Accept-Encoding': 'identity',
       };
       for (final f in _orderByQuality(audioMaps, quality)) {
+        cancelToken?.throwIfCancelled();
         final rawUrl = f['url'] as String;
         final uri = Uri.tryParse(rawUrl);
         if (uri == null) continue;
@@ -759,11 +951,16 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           requiresProxy: false,
           loudnessDb: loudnessDb,
+          expiresAt: computeEffectiveStreamExpiry(
+            rawUrl,
+            expiresInSeconds: expiresInSeconds,
+          ),
         );
       }
 
       final hlsUrl = streamingData['hlsManifestUrl'] as String?;
       if (hlsUrl != null && hlsUrl.isNotEmpty) {
+        cancelToken?.throwIfCancelled();
         final hlsUri = Uri.tryParse(hlsUrl);
         if (hlsUri != null &&
             (skipProbe ||
@@ -781,10 +978,16 @@ class YouTubeMusicService {
             mimeType: 'application/x-mpegURL',
             requiresProxy: false,
             loudnessDb: loudnessDb,
+            expiresAt: computeEffectiveStreamExpiry(
+              hlsUrl,
+              expiresInSeconds: expiresInSeconds,
+            ),
           );
         }
       }
       return null;
+    } on YouTubeCancelledException {
+      rethrow;
     } on YouTubeStreamException {
       rethrow;
     } catch (_) {
@@ -872,56 +1075,268 @@ class YouTubeMusicService {
     return actualSize;
   }
 
+  Future<Directory> _getDownloadsDirectory() async {
+    if (downloadsDirectoryProvider != null) {
+      return downloadsDirectoryProvider!();
+    }
+    final docsDir = await getApplicationDocumentsDirectory();
+    return Directory(p.join(docsDir.path, 'downloads'));
+  }
+
+  Future<int?> _getAvailableStorageBytes(String path) async {
+    if (availableStorageBytesProvider != null) {
+      return availableStorageBytesProvider!(path);
+    }
+    if (!Platform.isAndroid || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return null;
+    }
+    try {
+      return await _appUpdaterChannel.invokeMethod<int>(
+        'getAvailableStorageBytes',
+        <String, dynamic>{'path': path},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<int> _getDownloadQuotaBytes() async {
+    if (downloadQuotaBytesProvider != null) {
+      return downloadQuotaBytesProvider!();
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt(downloadQuotaPrefsKey) ?? defaultDownloadQuotaBytes;
+    } catch (_) {
+      return defaultDownloadQuotaBytes;
+    }
+  }
+
+  Future<int> _computeDirectoryUsageBytes(Directory dir) async {
+    if (!await dir.exists()) return 0;
+    var total = 0;
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          total += await entity.length();
+        } catch (_) {}
+      }
+    }
+    return total;
+  }
+
+  Future<void> _ensureDownloadStorageCapacity(
+    Directory downloadsDir, {
+    required int additionalBytesNeeded,
+  }) async {
+    final safeAdditional = additionalBytesNeeded < 0 ? 0 : additionalBytesNeeded;
+    final freeBytes = await _getAvailableStorageBytes(downloadsDir.path);
+    if (freeBytes != null &&
+        freeBytes < safeAdditional + minFreeDiskSafetyBytes) {
+      throw const DownloadStorageException(
+        'Insufficient device storage for offline download (minimum 50 MB buffer required).',
+      );
+    }
+
+    final quotaBytes = await _getDownloadQuotaBytes();
+    if (quotaBytes > 0) {
+      final currentUsage = await _computeDirectoryUsageBytes(downloadsDir);
+      if (currentUsage + safeAdditional > quotaBytes) {
+        throw const DownloadStorageException(
+          'Offline download storage quota exceeded.',
+        );
+      }
+    }
+  }
+
+  /// Removes orphaned `.part` download files that are not part of an active
+  /// download and exceed [maxAge]. Returns the number of files deleted.
+  Future<int> cleanupOrphanPartFiles({
+    Duration maxAge = const Duration(hours: 24),
+  }) async {
+    var deleted = 0;
+    try {
+      final downloadsDir = await _getDownloadsDirectory();
+      if (!await downloadsDir.exists()) return 0;
+      final cutoff = DateTime.now().subtract(maxAge);
+      await for (final entity in downloadsDir.list(recursive: true, followLinks: false)) {
+        if (entity is! File || !entity.path.endsWith('.part')) continue;
+        final baseName = p.basenameWithoutExtension(
+          p.basenameWithoutExtension(entity.path),
+        );
+        if (_activeDownloads.containsKey(baseName)) continue;
+        try {
+          final stat = await entity.stat();
+          if (maxAge == Duration.zero || stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+            deleted++;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return deleted;
+  }
+
+  Future<String?> _saveOfflineArtwork(
+    String? rawUrl,
+    String videoId,
+    Directory downloadsDir,
+  ) async {
+    final url = rawUrl?.trim();
+    if (url == null ||
+        (!url.startsWith('https://') && !url.startsWith('http://'))) {
+      return url;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+
+    final artDir = Directory(p.join(downloadsDir.path, 'art'));
+    if (!await artDir.exists()) {
+      await artDir.create(recursive: true);
+    }
+    final targetFile = File(p.join(artDir.path, '$videoId.jpg'));
+    if (await targetFile.exists() && (await targetFile.length()) > 0) {
+      return targetFile.path;
+    }
+
+    final partFile = File('${targetFile.path}.part');
+    await _safeDeleteFile(partFile);
+    try {
+      final resp = await _probeClient.get(uri).timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200 &&
+          resp.bodyBytes.isNotEmpty &&
+          resp.bodyBytes.length <= 5 * 1024 * 1024) {
+        await partFile.writeAsBytes(resp.bodyBytes, flush: true);
+        if (Platform.isWindows && await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        await partFile.rename(targetFile.path);
+        return targetFile.path;
+      }
+    } catch (_) {
+      await _safeDeleteFile(partFile);
+    }
+    return url;
+  }
+
   Future<Song> downloadTrackToLocal(
     Song ytmSong, {
     void Function(double progress)? onProgress,
+    StreamQuality quality = StreamQuality.high,
+    YouTubeAccountSession? session,
+    YouTubeCancelToken? cancelToken,
   }) async {
     final videoId = extractVideoId(ytmSong.filePath);
     if (videoId == null) {
       throw ArgumentError('Song is not a YouTube Music track');
     }
+    cancelToken?.throwIfCancelled();
 
-    final docsDir = await getApplicationDocumentsDirectory();
-    final downloadsDir = Directory(p.join(docsDir.path, 'downloads'));
+    final existing = _activeDownloads[videoId];
+    if (existing != null) {
+      final song = await existing;
+      cancelToken?.throwIfCancelled();
+      return song;
+    }
+
+    final future = _executeDownloadTrackToLocal(
+      ytmSong,
+      videoId,
+      onProgress: onProgress,
+      quality: quality,
+      session: session,
+      cancelToken: cancelToken,
+    );
+    _activeDownloads[videoId] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_activeDownloads[videoId], future)) {
+        _activeDownloads.remove(videoId);
+      }
+    }
+  }
+
+  Future<Song> _executeDownloadTrackToLocal(
+    Song ytmSong,
+    String videoId, {
+    void Function(double progress)? onProgress,
+    StreamQuality quality = StreamQuality.high,
+    YouTubeAccountSession? session,
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    final downloadsDir = await _getDownloadsDirectory();
     if (!await downloadsDir.exists()) {
       await downloadsDir.create(recursive: true);
     }
 
-    // Prefer direct full-stream URL from VISIONOS when available
+    await _ensureDownloadStorageCapacity(downloadsDir, additionalBytesNeeded: 0);
+
+    // Prefer direct full-stream URL from VISIONOS (or resolved stream) first
     try {
       final resolved = await resolveAudioStream(
         videoId,
-        quality: StreamQuality.high,
+        quality: quality,
+        session: session,
+        cancelToken: cancelToken,
       );
       if (!resolved.requiresProxy && resolved.format != 'HLS') {
+        cancelToken?.throwIfCancelled();
         final ext = resolved.format.toLowerCase() == 'webm' ? 'webm' : 'm4a';
         final filePath = p.join(downloadsDir.path, '$videoId.$ext');
         final file = File(filePath);
         final partFile = File('$filePath.part');
-        await _safeDeleteFile(partFile);
+        final existingLen =
+            await partFile.exists() ? await partFile.length() : 0;
+
+        await _ensureDownloadStorageCapacity(
+          downloadsDir,
+          additionalBytesNeeded: resolved.contentLength > existingLen
+              ? resolved.contentLength - existingLen
+              : 0,
+        );
 
         final req = http.Request('GET', Uri.parse(resolved.url));
         req.headers.addAll(resolved.headers);
+        if (existingLen > 0) {
+          req.headers['Range'] = 'bytes=$existingLen-';
+        }
         final resp = await _probeClient
             .send(req)
             .timeout(const Duration(seconds: 20));
+        cancelToken?.throwIfCancelled();
+
         if (resp.statusCode == 200 || resp.statusCode == 206) {
-          IOSink? sink = partFile.openWrite();
-          final expectedBytes =
+          final isResume = resp.statusCode == 206 && existingLen > 0;
+          final remainingLen =
               (resp.contentLength != null && resp.contentLength! > 0)
                   ? resp.contentLength!
-                  : (resp.statusCode == 200 ? resolved.contentLength : 0);
-          final totalBytes = expectedBytes > 0
-              ? expectedBytes
-              : resolved.contentLength;
-          var downloadedBytes = 0;
+                  : 0;
+          final expectedTotal = isResume
+              ? (remainingLen > 0
+                  ? existingLen + remainingLen
+                  : resolved.contentLength)
+              : (remainingLen > 0 ? remainingLen : resolved.contentLength);
+
+          await _ensureDownloadStorageCapacity(
+            downloadsDir,
+            additionalBytesNeeded:
+                expectedTotal > existingLen ? expectedTotal - existingLen : 0,
+          );
+
+          IOSink? sink = partFile.openWrite(
+            mode: isResume ? FileMode.append : FileMode.write,
+          );
+          var downloadedBytes = isResume ? existingLen : 0;
           try {
             await for (final chunk
                 in resp.stream.timeout(const Duration(seconds: 30))) {
+              cancelToken?.throwIfCancelled();
               sink.add(chunk);
               downloadedBytes += chunk.length;
-              if (onProgress != null && totalBytes > 0) {
-                onProgress((downloadedBytes / totalBytes).clamp(0.0, 1.0));
+              if (onProgress != null && expectedTotal > 0) {
+                onProgress((downloadedBytes / expectedTotal).clamp(0.0, 1.0));
               }
             }
             await sink.flush();
@@ -930,7 +1345,12 @@ class YouTubeMusicService {
             final actualSize = await _finalizePartFile(
               partFile,
               file,
-              expectedBytes: expectedBytes,
+              expectedBytes: expectedTotal,
+            );
+            final localArtPath = await _saveOfflineArtwork(
+              ytmSong.artworkPath,
+              videoId,
+              downloadsDir,
             );
             return ytmSong.copyWith(
               id: 'local_ytm_$videoId',
@@ -939,8 +1359,12 @@ class YouTubeMusicService {
               format: ext.toUpperCase(),
               bitrate: resolved.bitrateKbps,
               fileSize: actualSize,
+              artworkPath: localArtPath,
               dateAdded: DateTime.now(),
             );
+          } on YouTubeCancelledException {
+            await _safeCloseSink(sink);
+            rethrow;
           } catch (_) {
             await _safeCloseSink(sink);
             await _safeDeleteFile(partFile);
@@ -949,34 +1373,75 @@ class YouTubeMusicService {
         }
         await resp.stream.drain<void>().catchError((_) {});
       }
+    } on YouTubeCancelledException {
+      rethrow;
+    } on DownloadStorageException {
+      rethrow;
     } catch (_) {
-      // Fall through to youtube_explode_dart download fallback
+      // Fall through to multi-client youtube_explode_dart download fallback
     }
 
-    final manifest = await _yt.videos.streamsClient
-        .getManifest(videoId)
-        .timeout(const Duration(seconds: 20));
-    final audioStreams = manifest.audioOnly.sortByBitrate();
-    if (audioStreams.isEmpty) {
+    StreamInfo? selectedStream;
+    for (final clients in _clientFallbackOrder) {
+      cancelToken?.throwIfCancelled();
+      try {
+        final fetcher = fallbackManifestFetcher;
+        final manifest = await (fetcher != null
+                ? fetcher(videoId, clients)
+                : _yt.videos.streamsClient.getManifest(
+                    videoId,
+                    ytClients: clients,
+                  ))
+            .timeout(_fallbackClientTimeout);
+        final audioStreams = manifest.audioOnly.isNotEmpty
+            ? (manifest.audioOnly.toList()
+              ..sort(
+                (a, b) => computeAudioFormatScore(
+                  bitrateBps: a.bitrate.bitsPerSecond,
+                  mimeType: a.codec.mimeType,
+                  codecs: a.codec.parameters['codecs'] ?? a.codec.toString(),
+                ).compareTo(
+                  computeAudioFormatScore(
+                    bitrateBps: b.bitrate.bitsPerSecond,
+                    mimeType: b.codec.mimeType,
+                    codecs: b.codec.parameters['codecs'] ?? b.codec.toString(),
+                  ),
+                ),
+              ))
+            : const <StreamInfo>[];
+        if (audioStreams.isEmpty) continue;
+        selectedStream = _orderByQuality(audioStreams, quality).first;
+        break;
+      } on YouTubeCancelledException {
+        rethrow;
+      } catch (_) {}
+    }
+
+    if (selectedStream == null) {
       throw StateError('No downloadable audio stream for $videoId');
     }
 
-    final streamInfo = audioStreams.last;
-    final ext = streamInfo.container.name.toLowerCase();
+    final ext = selectedStream.container.name.toLowerCase();
     final filePath = p.join(downloadsDir.path, '$videoId.$ext');
     final file = File(filePath);
     final partFile = File('$filePath.part');
     await _safeDeleteFile(partFile);
 
+    final totalBytes = selectedStream.size.totalBytes;
+    await _ensureDownloadStorageCapacity(
+      downloadsDir,
+      additionalBytesNeeded: totalBytes,
+    );
+
     IOSink? sink = partFile.openWrite();
-    final totalBytes = streamInfo.size.totalBytes;
     var downloadedBytes = 0;
 
     try {
       final stream = _yt.videos.streamsClient
-          .get(streamInfo)
+          .get(selectedStream)
           .timeout(const Duration(seconds: 30));
       await for (final chunk in stream) {
+        cancelToken?.throwIfCancelled();
         sink.add(chunk);
         downloadedBytes += chunk.length;
         if (onProgress != null && totalBytes > 0) {
@@ -991,15 +1456,24 @@ class YouTubeMusicService {
         file,
         expectedBytes: totalBytes,
       );
+      final localArtPath = await _saveOfflineArtwork(
+        ytmSong.artworkPath,
+        videoId,
+        downloadsDir,
+      );
       return ytmSong.copyWith(
         id: 'local_ytm_$videoId',
         filePath: filePath,
         fileName: '$videoId.$ext',
         format: ext.toUpperCase(),
-        bitrate: streamInfo.bitrate.kiloBitsPerSecond.round(),
+        bitrate: selectedStream.bitrate.kiloBitsPerSecond.round(),
         fileSize: actualSize,
+        artworkPath: localArtPath,
         dateAdded: DateTime.now(),
       );
+    } on YouTubeCancelledException {
+      await _safeCloseSink(sink);
+      rethrow;
     } catch (_) {
       await _safeCloseSink(sink);
       await _safeDeleteFile(partFile);

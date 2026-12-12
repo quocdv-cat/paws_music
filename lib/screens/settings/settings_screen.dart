@@ -306,6 +306,15 @@ class SettingsScreen extends ConsumerWidget {
                       label: Text(strings.ytmSignIn),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _showCookieSignInDialog(ctx, ref, strings),
+                      icon: const Icon(Icons.cookie_outlined),
+                      label: Text(strings.ytmSignInWithCookie),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -313,6 +322,81 @@ class SettingsScreen extends ConsumerWidget {
         ];
       },
     );
+  }
+
+  Future<void> _showCookieSignInDialog(
+    BuildContext ctx,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
+    final cookieController = TextEditingController();
+    final authUserController = TextEditingController(text: '0');
+    try {
+      final submitted = await showDialog<bool>(
+        context: ctx,
+        builder: (dialogCtx) => AlertDialog(
+          title: Text(strings.ytmSignInWithCookie),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: cookieController,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Cookie (music.youtube.com)',
+                  hintText: 'SAPISID=...; ...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: authUserController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'AuthUser index (optional)',
+                  hintText: '0',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text(strings.ytmSignIn),
+            ),
+          ],
+        ),
+      );
+      if (submitted != true || !ctx.mounted) return;
+      final session =
+          await ref.read(ytmAccountProvider.notifier).signInWithCookie(
+                cookieController.text,
+                authUser: authUserController.text,
+              );
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Signed in as ${session.accountName ?? "YouTube Music"}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          SnackBar(content: Text('$e')),
+        );
+      }
+    } finally {
+      cookieController.dispose();
+      authUserController.dispose();
+    }
   }
 
   void _openPlaybackPage(BuildContext context) {

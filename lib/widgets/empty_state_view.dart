@@ -157,7 +157,7 @@ class EmptyStateView extends StatelessWidget {
                 width: 96,
                 height: 96,
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.6),
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(

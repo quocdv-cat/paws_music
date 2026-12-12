@@ -281,6 +281,7 @@ class AudioPlayerService {
   bool _playRequestedWhileLoading = false;
   int _loadGeneration = 0;
   int _queueCallSeq = 0;
+  YouTubeCancelToken? _activeYtmResolveToken;
 
   // Startup race protection
   final Completer<void> _initCompleter = Completer<void>();
@@ -1119,6 +1120,8 @@ class AudioPlayerService {
   Future<void> stop() async {
     _hasUserInteraction = true;
     ++_loadGeneration;
+    _activeYtmResolveToken?.cancel();
+    _activeYtmResolveToken = null;
     _cancelCrossfade(resetEnvelope: true);
     _pendingFadeInGeneration = null;
     _crossfadeEarlyCompleted = false;
@@ -2096,6 +2099,13 @@ class AudioPlayerService {
     if (index < 0 || index >= _queue.length) return;
     var song = _queue[index];
     final gen = ++_loadGeneration;
+    _activeYtmResolveToken?.cancel();
+    final resolveToken = song.filePath.startsWith('ytm://')
+        ? (_activeYtmResolveToken = YouTubeCancelToken())
+        : null;
+    if (resolveToken == null) {
+      _activeYtmResolveToken = null;
+    }
     _isLoadingSource = true;
     _pendingFadeInGeneration = null;
     _playRequestedWhileLoading = false;
@@ -2161,6 +2171,7 @@ class AudioPlayerService {
         final resolved = await YouTubeBackend.instance.resolveStream(
           ytmVideoId,
           quality: _streamQuality,
+          cancelToken: resolveToken,
         );
         if (gen != _loadGeneration || _isDisposed) return;
         if (resolved.loudnessDb != null) {
@@ -2212,6 +2223,7 @@ class AudioPlayerService {
             ytmVideoId,
             quality: _streamQuality,
             forceRefresh: true,
+            cancelToken: resolveToken,
           );
           if (gen != _loadGeneration || _isDisposed) return;
           if (refreshed.loudnessDb != null) {
@@ -2313,6 +2325,8 @@ class AudioPlayerService {
           );
         }
       }
+    } on YouTubeCancelledException {
+      return;
     } catch (e) {
       final sanitized = _sanitizeError(e);
       unawaited(
@@ -3308,8 +3322,94 @@ class AudioPlayerService {
     unawaited(_saveQueueState());
   }
 
+  /// Stops active YouTube Music playback on sign-out and removes `ytm://`
+  /// tracks from the in-memory & persisted queue while keeping local audio
+  /// playback undisturbed when a local track is playing.
+  Future<void> stopAndStripYouTubeTracksOnSignOut() async {
+    _activeYtmResolveToken?.cancel();
+    _activeYtmResolveToken = null;
+    if (_queue.isEmpty) return;
+
+    final current = _stateController.value;
+    final currentIdx = current.currentIndex.clamp(0, _queue.length - 1);
+    final currentSong = current.currentSong ?? _queue[currentIdx];
+    final currentWasYtm = currentSong.filePath.startsWith('ytm://') ||
+        currentSong.id.startsWith('ytm_');
+
+    final remaining = <Song>[];
+    int? preservedLocalIndex;
+    for (var i = 0; i < _queue.length; i++) {
+      final item = _queue[i];
+      final isYtm =
+          item.filePath.startsWith('ytm://') || item.id.startsWith('ytm_');
+      if (!isYtm) {
+        if (!currentWasYtm && i == currentIdx) {
+          preservedLocalIndex = remaining.length;
+        }
+        remaining.add(item);
+      }
+    }
+
+    if (remaining.length == _queue.length && !currentWasYtm) {
+      return;
+    }
+
+    if (remaining.isEmpty) {
+      await clearQueue();
+      return;
+    }
+
+    _queue
+      ..clear()
+      ..addAll(remaining);
+
+    if (currentWasYtm) {
+      ++_loadGeneration;
+      _cancelCrossfade(resetEnvelope: true);
+      _pendingFadeInGeneration = null;
+      _isLoadingSource = false;
+      _isUpdatingSource = false;
+      _playRequestedWhileLoading = false;
+      try {
+        await _player.stop();
+      } catch (_) {}
+      _rebuildShuffledOrder(anchorIndex: 0);
+      _emitState(
+        _stateController.value.copyWith(
+          currentSong: _queue[0],
+          currentIndex: 0,
+          queue: List.unmodifiable(_queue),
+          position: Duration.zero,
+          duration: _queue[0].duration > 0
+              ? Duration(milliseconds: _queue[0].duration)
+              : Duration.zero,
+          isPlaying: false,
+          processingState: ProcessingState.idle,
+          clearError: true,
+        ),
+      );
+      await _saveQueueState(immediate: true);
+      unawaited(_persistSavedPositionMs(0));
+      return;
+    }
+
+    final nextIdx = (preservedLocalIndex ?? 0).clamp(0, _queue.length - 1);
+    _rebuildShuffledOrder(anchorIndex: nextIdx);
+    _emitState(
+      _stateController.value.copyWith(
+        currentSong: _queue[nextIdx],
+        currentIndex: nextIdx,
+        queue: List.unmodifiable(_queue),
+      ),
+    );
+    await _saveQueueState(immediate: true);
+    await _syncGaplessWindowAfterQueueMutation();
+  }
+
   void dispose() {
     _isDisposed = true;
+    _activeYtmResolveToken?.cancel();
+    _activeYtmResolveToken = null;
     _saveQueueDebounceTimer?.cancel();
     _saveQueueDebounceTimer = null;
     _fadeCancelled = true;
