@@ -8,13 +8,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-- Pending physical-device Phase B playback & hardware soak validation on `v1.8.5+17` (`PHB-01`–`PHB-11`) and secondary Wave 2B DB/backup items (`P2-7`–`P2-15`, `P3-1`, `P3-3`, `P3-4`).
+- Reconciled Stage 0 baseline and Workstream 1 documentation (`docs/production-readiness/BASELINE_REPORT.md`, `WORKSTREAM_1_DOCUMENTATION_REPORT.md`, and governance ledgers) against `main` `2333db5` (`v1.8.5+17`).
+- Enforced CI coverage threshold (`>= 60.0%` raw `coverage/lcov.info` via `scripts/ci/check_coverage.py`, `8` Python `unittest` cases in `scripts/ci/test_check_coverage.py`, `if: ${{ !cancelled() }}` + `if-no-files-found: warn` in `.github/workflows/android-ci.yml`, `60% -> 70% -> 80%` ladder in `docs/production-readiness/WORKSTREAM_2_COVERAGE_REPORT.md`; `PROD-13` remains `FIXED_PENDING_TEST` pending CI `integration_test`).
+- Completed Workstream 3 (`docs/production-readiness/WAVE3_PHYSICAL_VALIDATION_PLAN.md`, `WAVE3_PHYSICAL_VALIDATION_REPORT.md`) and Workstream 4 (`PHASE_B_REVALIDATION_PLAN.md`, `PHASE_B_REVALIDATION_REPORT.md`) under Stop Condition A (`BAB00016546` disconnected via ADB; `YTM-01`–`YTM-10` & `PHB-01`–`PHB-11` honestly marked `BLOCKED` / `UNVERIFIED`).
+- Completed Workstream 5 release verification & `v1.8.6+18` candidate preparation (`docs/production-readiness/RELEASE_CANDIDATE_REPORT.md`, `APK_SIGNING_VERIFICATION.md`, `AAB_SIGNING_VERIFICATION.md`, `OTA_VALIDATION_REPORT.md`): independently verified published `v1.8.5+17` APK (`v2+v3`), AAB signer parity (`1d8fce67...2274`), `SHA256SUMS.txt`, live Ed25519 `update/manifest.json` (`paws-ota-2026-01`, `expiresAt: 2027-03-12T00:00:00Z`), `41/41` OTA tests, and fail-closed Gradle signing; marked `v1.8.6+18` production signing & OTA manifest signing `BLOCKED` per Stop Condition B without modifying `pubspec.yaml` or `update/manifest.json`.
+- Completed Workstream 6 final production readiness audit (`docs/production-readiness/FINAL_PRODUCTION_READINESS_AUDIT.md`) reconciling all 75 findings (`37 VERIFIED`, `2 ACCEPTED_RISK`, `23 FIXED_PENDING_TEST`, `1 IN_PROGRESS`, `12 OPEN`), Waves 0–4, security/OTA controls, coverage/performance posture, and Release Gates 1–3 (`FAIL` / `NOT READY`).
+- Pending physical-device Phase B playback & hardware soak validation on `v1.8.5+17` (`PHB-01`–`PHB-11`), Wave 1/2B/3/4 hardware checks (`YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16`, `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13`, `PROD-11`, `PROD-12`), `PROD-07` dependency migrations, `PROD-08` refactoring, and secondary Wave 2B DB/backup items (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`).
 
 ---
 
 ## [1.8.5+17] — 2026-12-12
 
-**Git Tag:** [`v1.8.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.5) (`2ff5999`, `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743)) | **Signed Manifest:** `paws-ota-2026-01` (`expiresAt: 2027-03-12T00:00:00Z`) | **CI:** `Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) (Wave 3), [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) (Wave 4 — `372/372` Flutter, `6/6` Kotlin JUnit, `66.7%` coverage), & [`#48950691715`](https://github.com/quocdv-cat/paws_music/actions/runs/48950691715)
+**Git Tag:** [`v1.8.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.5) (`2ff5999`, `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743)) | **Main HEAD & Signed Manifest:** `2333db5` (`paws-ota-2026-01`, `expiresAt: 2027-03-12T00:00:00Z`) | **CI:** `Android CI` [`#48944445991`](https://github.com/quocdv-cat/paws_music/actions/runs/48944445991) (Wave 3), [`#48947486747`](https://github.com/quocdv-cat/paws_music/actions/runs/48947486747) (Wave 4 — `372/372` Flutter, `6/6` Kotlin JUnit, `66.7%` coverage), [`#48950691715`](https://github.com/quocdv-cat/paws_music/actions/runs/48950691715), & [`#48951744880`](https://github.com/quocdv-cat/paws_music/actions/runs/48951744880) (`15138/22673 = 66.8%` CI coverage)
 
 ### Added
 - **Governance Restoration (`55169f8`, PR #1):**
@@ -30,6 +35,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   - `docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md` (`PROD-07`).
   - Native JUnit suites `AudioEffectsManagerTest.kt` and `YouTubeLoginActivityHelperTest.kt` (`PROD-13`).
   - `test/wave4_accessibility_hygiene_test.dart` covering WCAG 2.1 AA token contrast, `2.0x` text scaling + `>= 48dp` targets + semantics, and a true 5,000-track file-backed SQLite benchmark (`PROD-06`, `PROD-11`, `P3-2` [C]).
+- **Signed OTA Manifest Publication (`2333db5`):**
+  - Published Ed25519-signed `update/manifest.json` for `v1.8.5+17` (`fileSize: 79281532`, `expiresAt: 2027-03-12T00:00:00Z`, verified by `Android CI` [`#48951744880`](https://github.com/quocdv-cat/paws_music/actions/runs/48951744880)).
 
 ### Changed
 - **Wave 4 (`eb5ac8b`):**
