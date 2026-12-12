@@ -52,27 +52,22 @@ jobs:
       - name: Run Flutter static analysis
         run: flutter analyze --no-pub
 
+      - name: Run CI coverage script unit tests
+        run: python3 -m unittest discover -s scripts/ci -p "test_*.py" -v
+
       - name: Run Flutter unit and widget tests with coverage
         run: flutter test --no-pub --coverage
 
-      - name: Summarize and check coverage threshold
-        run: |
-          python3 -c '
-          import pathlib
-          lines = pathlib.Path("coverage/lcov.info").read_text().splitlines()
-          lf = sum(int(l[3:]) for l in lines if l.startswith("LF:"))
-          lh = sum(int(l[3:]) for l in lines if l.startswith("LH:"))
-          pct = (lh / lf * 100.0) if lf else 0.0
-          print(f"Flutter line coverage: {lh}/{lf} ({pct:.1f}%)")
-          if lf == 0:
-              raise SystemExit("ERROR: Empty lcov.info")
-          '
+      - name: Enforce Flutter coverage threshold
+        run: python3 scripts/ci/check_coverage.py --lcov coverage/lcov.info --threshold 60 --json-out coverage/coverage-summary.json
 
       - name: Upload coverage report artifact
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: flutter-coverage-lcov
           path: coverage/lcov.info
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Build Debug APK without release credentials
