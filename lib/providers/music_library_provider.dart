@@ -10,6 +10,37 @@ final librarySongsProvider = FutureProvider<List<Song>>((ref) async {
   return songRepository.getAllSongs();
 });
 
+final localSongCountProvider = FutureProvider<int>((ref) async {
+  final songRepository = ref.watch(songRepositoryProvider);
+  return songRepository.getLocalDeviceSongCount();
+});
+
+final downloadedSongsProvider = FutureProvider<List<Song>>((ref) async {
+  final songRepository = ref.watch(songRepositoryProvider);
+  return songRepository.getDownloadedSongs();
+});
+
+final downloadedSongCountProvider = FutureProvider<int>((ref) async {
+  final songRepository = ref.watch(songRepositoryProvider);
+  return songRepository.getDownloadedSongCount();
+});
+
+final downloadedSongIdsProvider = FutureProvider<Set<String>>((ref) async {
+  final songRepository = ref.watch(songRepositoryProvider);
+  return songRepository.getDownloadedSongIds();
+});
+
+/// Invalidates all library song list and count providers together so tag edits,
+/// scans, deletes, favorites, and offline downloads never leave stale views.
+void invalidateLibrarySongLists(WidgetRef ref) {
+  ref.invalidate(librarySongsProvider);
+  ref.invalidate(paginatedLibrarySongsProvider);
+  ref.invalidate(localSongCountProvider);
+  ref.invalidate(downloadedSongsProvider);
+  ref.invalidate(downloadedSongCountProvider);
+  ref.invalidate(downloadedSongIdsProvider);
+}
+
 class PaginatedSongsState {
   const PaginatedSongsState({
     this.songs = const [],

@@ -75,8 +75,7 @@ class _DuplicateSongsSheetState extends ConsumerState<_DuplicateSongsSheet> {
           .read(songRepositoryProvider)
           .deduplicateSongs(groups: _groups);
 
-      ref.invalidate(librarySongsProvider);
-      ref.invalidate(paginatedLibrarySongsProvider);
+      invalidateLibrarySongLists(ref);
       ref.invalidate(playlistsProvider);
       ref.invalidate(storageStatsProvider);
       ref.invalidate(albumsListProvider);

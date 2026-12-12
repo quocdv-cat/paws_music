@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/animation/app_motion.dart';
@@ -72,21 +73,74 @@ class ArtworkImage extends StatefulWidget {
 }
 
 class _ArtworkImageState extends State<ArtworkImage> {
+  static const MethodChannel _mediaArtworkChannel =
+      MethodChannel('com.example.paws_music/media_artwork');
+  static const int _maxContentCacheEntries = 64;
+  static final Map<String, Uint8List?> _contentArtworkCache =
+      <String, Uint8List?>{};
+
   File? _cachedFile;
   String? _resolvedUrl;
+  Uint8List? _contentArtworkBytes;
+  String? _resolvedContentUri;
 
   @override
   void initState() {
     super.initState();
-    _syncOrWarmNetworkArtwork();
+    _syncArtworkSources();
   }
 
   @override
   void didUpdateWidget(covariant ArtworkImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.artworkPath != widget.artworkPath) {
-      _syncOrWarmNetworkArtwork();
+      _syncArtworkSources();
     }
+  }
+
+  void _syncArtworkSources() {
+    _syncOrWarmNetworkArtwork();
+    _syncOrLoadContentArtwork();
+  }
+
+  static bool _isContentUri(String? path) =>
+      path != null && path.trim().toLowerCase().startsWith('content://');
+
+  void _syncOrLoadContentArtwork() {
+    final rawPath = widget.artworkPath?.trim();
+    if (!_isContentUri(rawPath)) {
+      _resolvedContentUri = null;
+      _contentArtworkBytes = null;
+      return;
+    }
+    final uri = rawPath!;
+    _resolvedContentUri = uri;
+    if (_contentArtworkCache.containsKey(uri)) {
+      _contentArtworkBytes = _contentArtworkCache[uri];
+      return;
+    }
+    _contentArtworkBytes = null;
+    unawaited(_fetchContentArtwork(uri));
+  }
+
+  Future<void> _fetchContentArtwork(String uri) async {
+    Uint8List? bytes;
+    try {
+      bytes = await _mediaArtworkChannel.invokeMethod<Uint8List>(
+        'extractContentArtwork',
+        <String, dynamic>{'uri': uri},
+      );
+    } catch (_) {
+      bytes = null;
+    }
+    if (_contentArtworkCache.length >= _maxContentCacheEntries) {
+      _contentArtworkCache.remove(_contentArtworkCache.keys.first);
+    }
+    _contentArtworkCache[uri] = bytes;
+    if (!mounted || _resolvedContentUri != uri || bytes == null) return;
+    setState(() {
+      _contentArtworkBytes = bytes;
+    });
   }
 
   void _syncOrWarmNetworkArtwork() {
@@ -184,6 +238,32 @@ class _ArtworkImageState extends State<ArtworkImage> {
               disableAnimations: disableAnimations,
             ),
           );
+        }
+      } else if (_isContentUri(path)) {
+        final contentBytes =
+            _resolvedContentUri == path ? _contentArtworkBytes : null;
+        if (contentBytes != null && contentBytes.isNotEmpty) {
+          imageWidget = Image.memory(
+            contentBytes,
+            width: effectiveWidth,
+            height: effectiveHeight,
+            fit: widget.fit,
+            gaplessPlayback: true,
+            cacheWidth: targetCacheWidth,
+            cacheHeight: targetCacheHeight,
+            errorBuilder: (context, error, stackTrace) =>
+                _buildPlaceholder(theme),
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+                _buildFrameWithFade(
+              theme: theme,
+              child: child,
+              frame: frame,
+              wasSynchronouslyLoaded: wasSynchronouslyLoaded,
+              disableAnimations: disableAnimations,
+            ),
+          );
+        } else {
+          imageWidget = _buildPlaceholder(theme);
         }
       } else {
         final file = File(path);

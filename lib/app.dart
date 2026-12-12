@@ -63,6 +63,10 @@ class _AppState extends ConsumerState<App> {
     try {
       final playerService = ref.read(audioPlayerServiceProvider);
       playerService.smartQueueResolver = _resolveSmartQueueTracks;
+      playerService.queueSongHydrator = (ids) async {
+        final songs = await ref.read(songRepositoryProvider).getSongsByIds(ids);
+        return {for (final s in songs) s.id: s};
+      };
       await playerService.ensureInitialized();
       if (!mounted) return;
 
@@ -135,34 +139,16 @@ class _AppState extends ConsumerState<App> {
     }
 
     try {
-      final allSongs = await ref.read(songRepositoryProvider).getAllSongs();
-      final seedArtist = currentSong.artist.trim().toLowerCase();
-      final seedGenre = currentSong.genre.trim().toLowerCase();
-      final localCandidates = <Song>[];
-      final fallbackCandidates = <Song>[];
-
-      for (final song in allSongs) {
-        if (song.duration <= 0 || song.filePath.trim().isEmpty) continue;
-        if (existingIds.contains(song.id) ||
-            existingPaths.contains(song.filePath)) {
-          continue;
-        }
-        final sameArtist =
-            seedArtist.isNotEmpty && song.artist.trim().toLowerCase() == seedArtist;
-        final sameGenre =
-            seedGenre.isNotEmpty && song.genre.trim().toLowerCase() == seedGenre;
-        if (sameArtist || sameGenre) {
-          localCandidates.add(song);
-        } else {
-          fallbackCandidates.add(song);
-        }
-      }
-
+      final localCandidates =
+          await ref.read(songRepositoryProvider).getSmartQueueCandidates(
+                seedArtist: currentSong.artist,
+                seedGenre: currentSong.genre,
+                excludeIds: existingIds,
+                excludePaths: existingPaths,
+                limit: 15,
+              );
       if (localCandidates.isNotEmpty) {
-        return localCandidates.take(15).toList(growable: false);
-      }
-      if (fallbackCandidates.isNotEmpty) {
-        return fallbackCandidates.take(10).toList(growable: false);
+        return localCandidates;
       }
     } catch (_) {}
 

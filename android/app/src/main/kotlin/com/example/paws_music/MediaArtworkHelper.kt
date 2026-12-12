@@ -1,11 +1,13 @@
 package com.example.paws_music
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -72,9 +74,59 @@ class MediaArtworkHelper(
                         }
                     }
 
+                    "extractContentArtwork" -> {
+                        val rawUri = call.argument<String>("uri")
+                        if (!isContentUri(rawUri)) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        val normalized = rawUri!!.trim()
+                        executor.execute {
+                            val bytes = readContentArtworkBytes(normalized)
+                            mainHandler.post {
+                                result.success(bytes)
+                            }
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+        }
+    }
+
+    private fun readContentArtworkBytes(uriString: String): ByteArray? {
+        return try {
+            val parsed = Uri.parse(uriString)
+            val mimeType = context.contentResolver.getType(parsed)?.lowercase()
+            if (mimeType != null && mimeType.startsWith("audio/")) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, parsed)
+                    return retriever.embeddedPicture
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {}
+                }
+            }
+
+            context.contentResolver.openInputStream(parsed)?.use { input ->
+                val maxBytes = 2 * 1024 * 1024
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (total < maxBytes) {
+                    val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                val result = out.toByteArray()
+                if (result.isEmpty()) null else result
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -1325,7 +1325,7 @@ class SettingsScreen extends ConsumerWidget {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
       await service.scanDevice();
-      ref.invalidate(librarySongsProvider);
+      invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
@@ -1428,7 +1428,7 @@ class SettingsScreen extends ConsumerWidget {
     if (confirmed == true) {
       final repo = ref.read(settingsRepositoryProvider);
       final count = await repo.removeMissingSongs();
-      ref.invalidate(librarySongsProvider);
+      invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
@@ -1478,7 +1478,7 @@ class SettingsScreen extends ConsumerWidget {
 
       ref.invalidate(playlistsProvider);
       ref.invalidate(favoriteSongsProvider);
-      ref.invalidate(librarySongsProvider);
+      invalidateLibrarySongLists(ref);
       ref.invalidate(equalizerStateProvider);
       ref.invalidate(storageStatsProvider);
 

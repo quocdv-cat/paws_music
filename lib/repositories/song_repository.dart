@@ -146,6 +146,198 @@ class SongRepository {
     return row == null ? null : Song.fromDriftRow(row);
   }
 
+  /// Hydrates [Song] rows for the ordered list of [ids] using chunked SQL queries,
+  /// preserving the requested ID order.
+  Future<List<Song>> getSongsByIds(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final uniqueIds = ids.toSet().toList();
+    final byId = <String, Song>{};
+    for (var i = 0; i < uniqueIds.length; i += _chunkSize) {
+      final end = (i + _chunkSize).clamp(0, uniqueIds.length);
+      final chunk = uniqueIds.sublist(i, end);
+      final rows = await (database.select(database.musicSongs)
+            ..where((tbl) => tbl.id.isIn(chunk)))
+          .get();
+      for (final row in rows) {
+        byId[row.id] = Song.fromDriftRow(row);
+      }
+    }
+    return [
+      for (final id in ids) ?byId[id],
+    ];
+  }
+
+  /// Queries a paginated slice matching [query] against title, artist, or album.
+  Future<List<Song>> searchSongsPage({
+    required String query,
+    required int limit,
+    required int offset,
+    String sortBy = 'title',
+    bool ascending = true,
+  }) async {
+    if (limit <= 0) return const [];
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return getSongsPage(
+        limit: limit,
+        offset: offset,
+        sortBy: sortBy,
+        ascending: ascending,
+      );
+    }
+    final pattern = '%$trimmed%';
+    final safeOffset = offset < 0 ? 0 : offset;
+    final mode = ascending ? OrderingMode.asc : OrderingMode.desc;
+
+    final rows = await (database.select(database.musicSongs)
+          ..where((tbl) =>
+              tbl.title.like(pattern) |
+              tbl.artist.like(pattern) |
+              tbl.album.like(pattern))
+          ..orderBy([
+            (tbl) => switch (sortBy) {
+                  'dateAdded' ||
+                  'date_added' ||
+                  'recentlyAdded' =>
+                    OrderingTerm(expression: tbl.dateAdded, mode: mode),
+                  'playCount' ||
+                  'play_count' ||
+                  'mostPlayed' =>
+                    OrderingTerm(expression: tbl.playCount, mode: mode),
+                  'artist' => OrderingTerm(expression: tbl.artist, mode: mode),
+                  'album' => OrderingTerm(expression: tbl.album, mode: mode),
+                  'duration' => OrderingTerm(expression: tbl.duration, mode: mode),
+                  _ => OrderingTerm(expression: tbl.title, mode: mode),
+                },
+            (tbl) => OrderingTerm(expression: tbl.id, mode: OrderingMode.asc),
+          ])
+          ..limit(limit, offset: safeOffset))
+        .get();
+
+    return rows.map(Song.fromDriftRow).toList();
+  }
+
+  Expression<bool> _isDownloadedPredicate(MusicSongs tbl) =>
+      tbl.id.like('local_ytm_%') |
+      tbl.filePath.like('%/downloads/%') |
+      tbl.filePath.like(r'%\downloads\%');
+
+  Future<int> getDownloadedSongCount() async {
+    final countCol = database.musicSongs.id.count();
+    final row = await (database.selectOnly(database.musicSongs)
+          ..where(_isDownloadedPredicate(database.musicSongs))
+          ..addColumns([countCol]))
+        .getSingle();
+    return row.read(countCol) ?? 0;
+  }
+
+  Future<int> getLocalDeviceSongCount() async {
+    final countCol = database.musicSongs.id.count();
+    final tbl = database.musicSongs;
+    final row = await (database.selectOnly(tbl)
+          ..where(_isDownloadedPredicate(tbl).not() &
+              tbl.filePath.like('ytm://%').not())
+          ..addColumns([countCol]))
+        .getSingle();
+    return row.read(countCol) ?? 0;
+  }
+
+  Future<List<Song>> getDownloadedSongs({
+    int limit = 500,
+    int offset = 0,
+  }) async {
+    if (limit <= 0) return const [];
+    final safeOffset = offset < 0 ? 0 : offset;
+    final rows = await (database.select(database.musicSongs)
+          ..where(_isDownloadedPredicate)
+          ..orderBy([
+            (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
+            (tbl) => OrderingTerm(expression: tbl.id, mode: OrderingMode.asc),
+          ])
+          ..limit(limit, offset: safeOffset))
+        .get();
+    return rows.map(Song.fromDriftRow).toList();
+  }
+
+  Future<Set<String>> getDownloadedSongIds() async {
+    final query = database.selectOnly(database.musicSongs)
+      ..where(_isDownloadedPredicate(database.musicSongs))
+      ..addColumns([database.musicSongs.id]);
+    final rows = await query.get();
+    return {
+      for (final row in rows) ?row.read(database.musicSongs.id),
+    };
+  }
+
+  /// Resolves bounded local Smart Queue recommendations via SQL without loading
+  /// the entire `music_songs` table into Dart memory.
+  Future<List<Song>> getSmartQueueCandidates({
+    required String seedArtist,
+    required String seedGenre,
+    Set<String> excludeIds = const {},
+    Set<String> excludePaths = const {},
+    int limit = 15,
+  }) async {
+    if (limit <= 0) return const [];
+    final trimmedArtist = seedArtist.trim();
+    final trimmedGenre = seedGenre.trim();
+    final seenIds = <String>{...excludeIds};
+    final seenPaths = <String>{...excludePaths};
+    final results = <Song>[];
+
+    bool accept(Song song) {
+      if (song.duration <= 0 || song.filePath.trim().isEmpty) return false;
+      if (!seenIds.add(song.id) || !seenPaths.add(song.filePath)) return false;
+      results.add(song);
+      return results.length >= limit;
+    }
+
+    if (trimmedArtist.isNotEmpty || trimmedGenre.isNotEmpty) {
+      final matching = await (database.select(database.musicSongs)
+            ..where((tbl) {
+              var cond = tbl.duration.isBiggerThanValue(0) &
+                  tbl.filePath.equals('').not();
+              Expression<bool>? matchExpr;
+              if (trimmedArtist.isNotEmpty) {
+                matchExpr = tbl.artist.lower().equals(trimmedArtist.toLowerCase());
+              }
+              if (trimmedGenre.isNotEmpty) {
+                final genreExpr =
+                    tbl.genre.lower().equals(trimmedGenre.toLowerCase());
+                matchExpr = matchExpr == null ? genreExpr : (matchExpr | genreExpr);
+              }
+              return cond & (matchExpr ?? const Constant(false));
+            })
+            ..limit(limit * 3 + excludeIds.length))
+          .get();
+
+      for (final row in matching) {
+        if (accept(Song.fromDriftRow(row))) return results;
+      }
+    }
+
+    if (results.isEmpty) {
+      final fallbackLimit = limit.clamp(1, 10);
+      final general = await (database.select(database.musicSongs)
+            ..where((tbl) =>
+                tbl.duration.isBiggerThanValue(0) &
+                tbl.filePath.equals('').not())
+            ..orderBy([
+              (tbl) => OrderingTerm(expression: tbl.playCount, mode: OrderingMode.desc),
+              (tbl) => OrderingTerm(expression: tbl.dateAdded, mode: OrderingMode.desc),
+            ])
+            ..limit(fallbackLimit * 3 + excludeIds.length))
+          .get();
+
+      for (final row in general) {
+        final s = Song.fromDriftRow(row);
+        if (accept(s) || results.length >= fallbackLimit) break;
+      }
+    }
+
+    return results;
+  }
+
   Future<void> upsertSongs(List<Song> songs) async {
     if (songs.isEmpty) {
       return;

@@ -303,6 +303,13 @@ class AudioPlayerService {
   int _activeWindowSlot = 0;
   int _activeWindowLength = 0;
   List<int> _windowQueueIndices = const [];
+  static const Duration queueSaveDebounceDuration = Duration(milliseconds: 350);
+
+  /// Optional hydrator resolving song IDs from the local repository during v2
+  /// compact queue restoration.
+  Future<Map<String, Song>> Function(List<String> ids)? queueSongHydrator;
+
+  Timer? _saveQueueDebounceTimer;
   int _lastPositionPersistMs = -1;
   static const int maxYtmRecoveriesPerTrack = 3;
   static const Duration ytmRecoveryCooldown = Duration(seconds: 15);
@@ -1016,6 +1023,7 @@ class AudioPlayerService {
 
     _updateState();
     await _loadIndex(clampedStart);
+    await _saveQueueState(immediate: true);
   }
 
   Future<void> addToQueue(Song song) async {
@@ -1099,9 +1107,13 @@ class AudioPlayerService {
     try {
       await _player.pause();
     } catch (_) {}
-    unawaited(
-      _persistSavedPositionMs(_stateController.value.position.inMilliseconds),
-    );
+    if (_saveQueueDebounceTimer != null) {
+      unawaited(_saveQueueState(immediate: true));
+    } else {
+      unawaited(
+        _persistSavedPositionMs(_stateController.value.position.inMilliseconds),
+      );
+    }
   }
 
   Future<void> stop() async {
@@ -1120,6 +1132,7 @@ class AudioPlayerService {
     try {
       await _player.stop();
     } catch (_) {}
+    unawaited(_saveQueueState(immediate: true));
     _emitState(
       _stateController.value.copyWith(
         isPlaying: false,
@@ -1327,6 +1340,8 @@ class AudioPlayerService {
     if (rememberQueue != null) {
       _rememberQueue = rememberQueue;
       if (!rememberQueue) {
+        _saveQueueDebounceTimer?.cancel();
+        _saveQueueDebounceTimer = null;
         try {
           final prefs = await SharedPreferences.getInstance();
           await prefs.remove(_keySavedQueue);
@@ -1334,7 +1349,7 @@ class AudioPlayerService {
           await prefs.remove(_keySavedPositionMs);
         } catch (_) {}
       } else {
-        await _saveQueueState();
+        await _saveQueueState(immediate: true);
       }
     }
     if (defaultShuffle != null) {
@@ -1717,7 +1732,7 @@ class AudioPlayerService {
         clearError: true,
       ),
     );
-    unawaited(_saveQueueState());
+    await _saveQueueState(immediate: true);
   }
 
   // Internal helpers
@@ -3071,8 +3086,41 @@ class AudioPlayerService {
     } catch (_) {}
   }
 
-  Future<void> _saveQueueState() async {
-    if (!_rememberQueue) return;
+  Future<void> _saveQueueState({bool immediate = false}) async {
+    if (_isDisposed) return;
+    if (!_rememberQueue) {
+      _saveQueueDebounceTimer?.cancel();
+      _saveQueueDebounceTimer = null;
+      return;
+    }
+    if (!immediate) {
+      _saveQueueDebounceTimer?.cancel();
+      _saveQueueDebounceTimer = Timer(queueSaveDebounceDuration, () {
+        _saveQueueDebounceTimer = null;
+        if (!_isDisposed) {
+          unawaited(_persistQueueStateNow());
+        }
+      });
+      return;
+    }
+    _saveQueueDebounceTimer?.cancel();
+    _saveQueueDebounceTimer = null;
+    await _persistQueueStateNow();
+  }
+
+  @visibleForTesting
+  Future<void> flushPendingQueueSaveForTest() async {
+    await _saveQueueState(immediate: true);
+  }
+
+  bool _requiresInlineQueueEntry(Song song) {
+    return queueSongHydrator == null ||
+        song.filePath.startsWith('ytm://') ||
+        song.id.startsWith('ytm_');
+  }
+
+  Future<void> _persistQueueStateNow() async {
+    if (!_rememberQueue || _isDisposed) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_queue.isEmpty) {
@@ -3080,7 +3128,18 @@ class AudioPlayerService {
         await prefs.remove(_keySavedIndex);
         await prefs.remove(_keySavedPositionMs);
       } else {
-        final encoded = jsonEncode(_queue.map((s) => s.toJson()).toList());
+        final songIds = _queue.map((s) => s.id).toList(growable: false);
+        final inlineSongs = <String, Map<String, dynamic>>{};
+        for (final song in _queue) {
+          if (_requiresInlineQueueEntry(song)) {
+            inlineSongs[song.id] = song.toJson();
+          }
+        }
+        final encoded = jsonEncode(<String, dynamic>{
+          'version': 2,
+          'songIds': songIds,
+          if (inlineSongs.isNotEmpty) 'inlineSongs': inlineSongs,
+        });
         await prefs.setString(_keySavedQueue, encoded);
         await prefs.setInt(_keySavedIndex, _stateController.value.currentIndex);
         if (_resumePlayback) {
@@ -3109,9 +3168,49 @@ class AudioPlayerService {
       if (_hasUserInteraction || _isDisposed || _queue.isNotEmpty) return;
       final raw = prefs.getString(_keySavedQueue);
       if (raw == null || raw.isEmpty) return;
-      final list = (jsonDecode(raw) as List<dynamic>)
-          .map((e) => Song.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final decoded = jsonDecode(raw);
+      final List<Song> list;
+      if (decoded is List<dynamic>) {
+        list = decoded
+            .map((e) => Song.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } else if (decoded is Map<String, dynamic>) {
+        final songIds = (decoded['songIds'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false);
+        if (songIds.isEmpty) return;
+        final inlineMap = <String, Song>{};
+        final rawInline = decoded['inlineSongs'];
+        if (rawInline is Map<String, dynamic>) {
+          for (final entry in rawInline.entries) {
+            final value = entry.value;
+            if (value is Map<String, dynamic>) {
+              try {
+                inlineMap[entry.key] = Song.fromJson(value);
+              } catch (_) {}
+            }
+          }
+        }
+        final missingIds = songIds
+            .where((id) => !inlineMap.containsKey(id))
+            .toSet()
+            .toList(growable: false);
+        var hydratedMap = const <String, Song>{};
+        if (missingIds.isNotEmpty && queueSongHydrator != null) {
+          try {
+            hydratedMap = await queueSongHydrator!(missingIds);
+          } catch (_) {}
+        }
+        list = <Song>[];
+        for (final id in songIds) {
+          final song = inlineMap[id] ?? hydratedMap[id];
+          if (song != null) {
+            list.add(song);
+          }
+        }
+      } else {
+        return;
+      }
       if (list.isEmpty || _hasUserInteraction || _isDisposed || _queue.isNotEmpty) {
         return;
       }
@@ -3211,6 +3310,8 @@ class AudioPlayerService {
 
   void dispose() {
     _isDisposed = true;
+    _saveQueueDebounceTimer?.cancel();
+    _saveQueueDebounceTimer = null;
     _fadeCancelled = true;
     _sleepFadeGeneration++;
     _isSleepFading = false;

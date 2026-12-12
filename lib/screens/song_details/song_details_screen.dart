@@ -223,7 +223,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                         if (!mounted) return;
                         ref.invalidate(isSongFavoriteProvider(song.id));
                         ref.invalidate(favoriteSongsProvider);
-                        ref.invalidate(librarySongsProvider);
+                        invalidateLibrarySongLists(ref);
                         _refresh();
                       },
                       icon: Icon(song.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded),
@@ -271,7 +271,7 @@ class _SongDetailsScreenState extends ConsumerState<SongDetailsScreen> {
                         if (confirmed == true) {
                           await ref.read(songRepositoryProvider).deleteSong(song.id);
                           if (!mounted) return;
-                          ref.invalidate(librarySongsProvider);
+                          invalidateLibrarySongLists(ref);
                           if (context.mounted) {
                             Navigator.of(context).pop();
                           }

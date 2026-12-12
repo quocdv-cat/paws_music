@@ -233,7 +233,7 @@ class AppDatabase extends _$AppDatabase {
     return LazyDatabase(() async {
       final dbFolder = await getApplicationDocumentsDirectory();
       final file = File(p.join(dbFolder.path, 'paws_music.sqlite'));
-      return NativeDatabase(file);
+      return NativeDatabase.createInBackground(file);
     });
   }
 }

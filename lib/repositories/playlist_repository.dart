@@ -112,17 +112,40 @@ class PlaylistRepository {
         .go();
   }
 
-  /// Reorder songs in playlist
+  /// Reorder songs in playlist transactionally and normalize contiguous `0..N-1` positions.
   Future<void> reorderPlaylistSong(
     String playlistId,
     String songId,
     int newPosition,
   ) async {
-    await (database.update(database.playlistEntries)
-          ..where((e) =>
-              e.playlistId.equals(playlistId) &
-              e.songId.equals(songId)))
-        .write(PlaylistEntriesCompanion(position: Value(newPosition)));
+    await database.transaction(() async {
+      final entries = await (database.select(database.playlistEntries)
+            ..where((e) => e.playlistId.equals(playlistId))
+            ..orderBy([
+              (e) => OrderingTerm(expression: e.position, mode: OrderingMode.asc),
+              (e) => OrderingTerm(expression: e.songId, mode: OrderingMode.asc),
+            ]))
+          .get();
+
+      final oldIdx = entries.indexWhere((e) => e.songId == songId);
+      if (oldIdx < 0) return;
+
+      final reordered = List<PlaylistEntry>.from(entries);
+      final moved = reordered.removeAt(oldIdx);
+      final targetIdx = newPosition.clamp(0, reordered.length);
+      reordered.insert(targetIdx, moved);
+
+      for (var i = 0; i < reordered.length; i++) {
+        final entry = reordered[i];
+        if (entry.position != i) {
+          await (database.update(database.playlistEntries)
+                ..where((e) =>
+                    e.playlistId.equals(playlistId) &
+                    e.songId.equals(entry.songId)))
+              .write(PlaylistEntriesCompanion(position: Value(i)));
+        }
+      }
+    });
   }
 
   /// Update playlist details (name and optional description)

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// ReplayGain normalization mode.
 enum ReplayGainMode {
@@ -208,16 +209,36 @@ class ReplayGainParser {
     return combined.clamp(0.0, 1.0).toDouble();
   }
 
+  @visibleForTesting
+  static Future<Uint8List?> Function(String uri)? contentHeaderReaderForTest;
+
+  static const MethodChannel _mediaScannerChannel =
+      MethodChannel('com.example.paws_music/media_scanner');
+
   /// Inspects a local audio file's metadata headers asynchronously without
   /// reading full audio frames or blocking the UI thread.
   static Future<ReplayGainData> parseFile(String filePath) async {
     final trimmed = filePath.trim();
     if (trimmed.isEmpty ||
         trimmed.startsWith('ytm://') ||
-        trimmed.startsWith('content://') ||
         trimmed.startsWith('http://') ||
         trimmed.startsWith('https://')) {
       return ReplayGainData.empty;
+    }
+
+    if (trimmed.startsWith('content://')) {
+      try {
+        final slice = contentHeaderReaderForTest != null
+            ? await contentHeaderReaderForTest!(trimmed)
+            : await _mediaScannerChannel.invokeMethod<Uint8List>(
+                'readContentHeader',
+                <String, dynamic>{'uri': trimmed, 'maxBytes': 524288},
+              );
+        if (slice == null || slice.length < 12) return ReplayGainData.empty;
+        return await _runIsolateParse(slice);
+      } catch (_) {
+        return ReplayGainData.empty;
+      }
     }
 
     final file = File(trimmed);

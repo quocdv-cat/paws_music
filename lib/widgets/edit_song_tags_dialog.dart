@@ -205,7 +205,7 @@ class _EditSongTagsDialogState extends ConsumerState<_EditSongTagsDialog> {
       ref.read(audioPlayerServiceProvider).updateSongMetadata(updatedSong);
 
       if (!mounted) return;
-      ref.invalidate(librarySongsProvider);
+      invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);

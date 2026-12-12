@@ -28,6 +28,7 @@ class MusicLibraryService {
     this._nativeScanner,
     this._fallbackScanner,
     this._isAndroidOverride,
+    this._metadataExtractor,
   });
 
   static const Set<String> supportedFormats = {
@@ -49,6 +50,7 @@ class MusicLibraryService {
   final Future<List<dynamic>?> Function()? _nativeScanner;
   final Future<List<SongModel>> Function()? _fallbackScanner;
   final bool? _isAndroidOverride;
+  final Future<Map<String, dynamic>?> Function(String path)? _metadataExtractor;
 
   String _trimOrEmpty(String? s) => s == null ? '' : s.trim();
 
@@ -63,6 +65,8 @@ class MusicLibraryService {
         try {
           final file = File(path);
           if (file.existsSync()) {
+            final raf = file.openSync(mode: FileMode.read);
+            raf.closeSync();
             var size = 0;
             try {
               size = file.lengthSync();
@@ -294,6 +298,10 @@ class MusicLibraryService {
       if (size == 0 && hasReadableFile) {
         size = stat?.size ?? 0;
       }
+      final albumId = (entry['albumId'] as num?)?.toInt() ?? 0;
+      final artworkPath = albumId > 0
+          ? 'content://media/external/audio/albumart/$albumId'
+          : null;
 
       songs.add(
         Song(
@@ -313,7 +321,7 @@ class MusicLibraryService {
           bitrate: 0,
           sampleRate: 0,
           fileSize: size,
-          artworkPath: null,
+          artworkPath: artworkPath,
           dateAdded: DateTime.now(),
           lastPlayed: null,
           playCount: 0,
@@ -357,22 +365,43 @@ class MusicLibraryService {
       final fileName = p.basename(path);
       final baseName = p.basenameWithoutExtension(fileName);
       final fileSize = await fileEntity.length();
+      final meta = await _extractImportMetadata(path);
+      final rawTitle = _trimOrEmpty(meta?['title'] as String?);
+      final rawArtist = _trimOrEmpty(meta?['artist'] as String?);
+      final rawAlbum = _trimOrEmpty(meta?['album'] as String?);
+      final rawAlbumArtist = _trimOrEmpty(meta?['albumArtist'] as String?);
+      final rawGenre = _trimOrEmpty(meta?['genre'] as String?);
+      final title = rawTitle.isNotEmpty
+          ? rawTitle
+          : (baseName.isEmpty ? 'Untitled Track' : baseName);
+      final artist = (rawArtist.isEmpty || rawArtist == '<unknown>')
+          ? 'Unknown Artist'
+          : rawArtist;
+      final album = (rawAlbum.isEmpty || rawAlbum == '<unknown>')
+          ? 'Unknown Album'
+          : rawAlbum;
+      final albumArtist = (rawAlbumArtist.isEmpty || rawAlbumArtist == '<unknown>')
+          ? artist
+          : rawAlbumArtist;
+      final genre = (rawGenre.isEmpty || rawGenre == '<unknown>')
+          ? 'Unknown Genre'
+          : rawGenre;
       importedSongs.add(
         Song(
           id: _songIdFromPath(path),
-          title: baseName.isEmpty ? 'Untitled Track' : baseName,
-          artist: 'Unknown Artist',
-          album: 'Unknown Album',
-          albumArtist: 'Unknown Artist',
-          genre: 'Unknown Genre',
-          year: 0,
-          trackNumber: 0,
+          title: title,
+          artist: artist,
+          album: album,
+          albumArtist: albumArtist,
+          genre: genre,
+          year: (meta?['year'] as num?)?.toInt() ?? 0,
+          trackNumber: (meta?['track'] as num?)?.toInt() ?? 0,
           discNumber: 0,
-          duration: 0,
+          duration: (meta?['duration'] as num?)?.toInt() ?? 0,
           filePath: path,
           fileName: fileName,
           format: extension.toUpperCase(),
-          bitrate: 0,
+          bitrate: (meta?['bitrate'] as num?)?.toInt() ?? 0,
           sampleRate: 0,
           fileSize: fileSize,
           artworkPath: null,
@@ -389,6 +418,27 @@ class MusicLibraryService {
     }
 
     return importedSongs;
+  }
+
+  Future<Map<String, dynamic>?> _extractImportMetadata(String path) async {
+    if (_metadataExtractor != null) {
+      try {
+        return await _metadataExtractor(path);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (!(_isAndroidOverride ?? Platform.isAndroid)) {
+      return null;
+    }
+    try {
+      return await _mediaScannerChannel.invokeMapMethod<String, dynamic>(
+        'extractAudioMetadata',
+        <String, dynamic>{'path': path},
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   static String _songIdFromPath(String path) {

@@ -394,7 +394,7 @@ class _YtmPlaylistDetailScreenState
   }
 
   void _invalidateLibraryAfterDownload() {
-    ref.invalidate(librarySongsProvider);
+    invalidateLibrarySongLists(ref);
     ref.invalidate(albumsListProvider);
     ref.invalidate(artistsListProvider);
     ref.invalidate(homeScreenDataProvider);
@@ -434,12 +434,13 @@ class _YtmPlaylistDetailScreenState
     final strings = ref.watch(appStringsProvider);
     final isVi = strings.language == AppLanguage.vi;
 
-    final localSongs = _isTestEnv
-        ? const <Song>[]
-        : (ref.watch(librarySongsProvider).asData?.value ?? const <Song>[]);
+    final dbDownloadedIds = _isTestEnv
+        ? const <String>{}
+        : (ref.watch(downloadedSongIdsProvider).asData?.value ??
+            const <String>{});
     final downloadedIds = <String>{
       ..._sessionDownloadedIds,
-      for (final s in localSongs) s.id,
+      ...dbDownloadedIds,
     };
 
     final subtitle = widget.playlist.subtitle.isNotEmpty

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -23,6 +24,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -51,6 +53,15 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scanDeviceAudio" -> scanDeviceAudio(result)
+                    "readContentHeader" -> {
+                        val uri = call.argument<String>("uri")
+                        val maxBytes = call.argument<Int>("maxBytes") ?: 524288
+                        readContentHeader(uri, maxBytes, result)
+                    }
+                    "extractAudioMetadata" -> {
+                        val path = call.argument<String>("path")
+                        extractAudioMetadata(path, result)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -470,6 +481,86 @@ class MainActivity : AudioServiceActivity() {
                     result.error("SCAN_ERROR", e.message ?: "Failed to scan MediaStore audio", null)
                 }
             }
+        }
+    }
+
+    private fun readContentHeader(
+        rawUri: String?,
+        requestedMaxBytes: Int,
+        result: MethodChannel.Result
+    ) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (rawUri.isNullOrBlank() || !rawUri.trim().startsWith("content://", ignoreCase = true)) {
+            result.success(null)
+            return
+        }
+        val maxBytes = requestedMaxBytes.coerceIn(1, 2 * 1024 * 1024)
+        val appCtx = applicationContext
+        mediaScanExecutor.execute {
+            val bytes = try {
+                val parsed = Uri.parse(rawUri.trim())
+                appCtx.contentResolver.openInputStream(parsed)?.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var remaining = maxBytes
+                    while (remaining > 0) {
+                        val read = input.read(buf, 0, minOf(buf.size, remaining))
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        remaining -= read
+                    }
+                    out.toByteArray()
+                }
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post { result.success(bytes) }
+        }
+    }
+
+    private fun extractAudioMetadata(rawPath: String?, result: MethodChannel.Result) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (rawPath.isNullOrBlank()) {
+            result.success(null)
+            return
+        }
+        val target = rawPath.trim()
+        val appCtx = applicationContext
+        mediaScanExecutor.execute {
+            val retriever = MediaMetadataRetriever()
+            val metadata = try {
+                if (target.startsWith("content://", ignoreCase = true)) {
+                    retriever.setDataSource(appCtx, Uri.parse(target))
+                } else {
+                    retriever.setDataSource(target)
+                }
+                val rawTrack = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                val parsedTrack = rawTrack?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
+                val rawYear = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+                val parsedYear = rawYear?.trim()?.take(4)?.toIntOrNull() ?: 0
+                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+
+                mapOf(
+                    "title" to retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                    "artist" to retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                    "album" to retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                    "albumArtist" to retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                    "genre" to retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE),
+                    "duration" to duration,
+                    "track" to parsedTrack,
+                    "year" to parsedYear,
+                    "bitrate" to bitrate
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {}
+            }
+            mainHandler.post { result.success(metadata) }
         }
     }
 

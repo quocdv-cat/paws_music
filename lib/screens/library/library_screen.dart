@@ -104,8 +104,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
       await service.scanDevice();
-      ref.invalidate(librarySongsProvider);
-      ref.invalidate(paginatedLibrarySongsProvider);
+      _lastSearchKey = null;
+      invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
@@ -139,8 +139,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
       await service.importSelectedFiles();
-      ref.invalidate(librarySongsProvider);
-      ref.invalidate(paginatedLibrarySongsProvider);
+      _lastSearchKey = null;
+      invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
       ref.invalidate(genresListProvider);
@@ -389,13 +389,34 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
+  String? _lastSearchKey;
+  Future<List<Song>>? _lastSearchFuture;
+
+  Future<List<Song>> _searchSongsCached(String queryLower) {
+    final (sortBy, ascending) = _sortParamsFor(_sortMode);
+    final key = '$queryLower|$sortBy|$ascending';
+    if (_lastSearchKey == key && _lastSearchFuture != null) {
+      return _lastSearchFuture!;
+    }
+    _lastSearchKey = key;
+    _lastSearchFuture = ref.read(songRepositoryProvider).searchSongsPage(
+          query: queryLower,
+          sortBy: sortBy,
+          ascending: ascending,
+          limit: 150,
+          offset: 0,
+        );
+    return _lastSearchFuture!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    final songsAsync = ref.watch(librarySongsProvider);
+    final localSongCountAsync = ref.watch(localSongCountProvider);
+    final downloadedSongCountAsync = ref.watch(downloadedSongCountProvider);
     final playlistsAsync = ref.watch(playlistsProvider);
     final albumsAsync = ref.watch(albumsListProvider);
     final artistsAsync = ref.watch(artistsListProvider);
@@ -413,14 +434,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         : (ref.watch(ytmPersonalizedHomeProvider).asData?.value ??
             const <Song>[]);
 
-    final localSongs = songsAsync.asData?.value ?? const <Song>[];
+    final localSongCount = localSongCountAsync.asData?.value ?? 0;
+    final downloadedCount = downloadedSongCountAsync.asData?.value ?? 0;
     final localPlaylists =
         playlistsAsync.asData?.value ?? const <PlaylistData>[];
     final localArtists = artistsAsync.asData?.value ?? const <ArtistInfo>[];
     final localAlbums = albumsAsync.asData?.value ?? const <AlbumInfo>[];
     final favSongs = favoritesAsync.asData?.value ?? const <Song>[];
 
-    final downloadedSongs = localSongs.where(_isDownloadedSong).toList();
     final totalCollectionCount =
         2 + ytmPlaylists.length + localPlaylists.length;
 
@@ -640,8 +661,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               const SliverToBoxAdapter(child: SizedBox(height: 18)),
               _buildCollectionsSliver(
                 strings: strings,
-                localSongsCount: localSongs.length,
-                downloadedCount: downloadedSongs.length,
+                localSongsCount: localSongCount,
+                downloadedCount: downloadedCount,
                 ytmPlaylists: ytmPlaylists,
                 localPlaylists: localPlaylists,
                 favoritesCount: favSongs.length,
@@ -657,22 +678,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             else if (_selectedFilter == _LibraryFilter.albums)
               _buildAlbumsFilterSliver(localAlbums, queryLower)
             else if (_selectedFilter == _LibraryFilter.songs)
-              _buildSongsFilterSliver(
-                localSongs,
-                queryLower,
-                songsAsync.isLoading,
-              ),
+              _buildSongsFilterSliver(queryLower),
           ],
         ),
       ),
     );
   }
 
-  bool _isDownloadedSong(Song song) {
-    return song.id.startsWith('local_ytm_') ||
-        song.filePath.contains('/downloads/') ||
-        song.filePath.contains(r'\downloads\');
-  }
 
   Widget _buildFollowedArtistsSection({
     required AppStrings strings,
@@ -1105,11 +1117,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Widget _buildSongsFilterSliver(
-    List<Song> songs,
-    String queryLower,
-    bool isLoading,
-  ) {
+  Widget _buildSongsFilterSliver(String queryLower) {
     if (queryLower.isEmpty) {
       final paginatedState = ref.watch(paginatedLibrarySongsProvider);
       if (paginatedState.isLoadingInitial && paginatedState.songs.isEmpty) {
@@ -1149,8 +1157,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               onTap: () => _playSong(pagedSongs, index),
               onFavoriteToggle: () async {
                 await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
-                ref.invalidate(librarySongsProvider);
-                ref.invalidate(paginatedLibrarySongsProvider);
+                _lastSearchKey = null;
+                invalidateLibrarySongLists(ref);
                 ref.invalidate(favoriteSongsProvider);
               },
             );
@@ -1159,58 +1167,52 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
     }
 
-    if (isLoading) {
-      return const SliverPadding(
-        padding: EdgeInsets.fromLTRB(16, 12, 16, 185),
-        sliver: SliverToBoxAdapter(
-          child: SongListSkeleton(itemCount: 6),
-        ),
-      );
-    }
-
-    final list = songs
-        .where((s) =>
-            s.title.toLowerCase().contains(queryLower) ||
-            s.artist.toLowerCase().contains(queryLower))
-        .toList();
-
-    switch (_sortMode) {
-      case _LibrarySort.titleAZ:
-        list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-      case _LibrarySort.mostPlayed:
-        list.sort((a, b) => b.playCount.compareTo(a.playCount));
-      case _LibrarySort.recentlyAdded:
-        list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
-    }
-
-    if (list.isEmpty) {
-      return SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
-        sliver: SliverToBoxAdapter(
-          child: EmptyStateView.library(onAction: _scanDevice),
-        ),
-      );
-    }
-
-    return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
-      sliver: SliverList.builder(
-        itemCount: list.length,
-        itemBuilder: (context, index) {
-          final song = list[index];
-          return SongListTile(
-            song: song,
-            showFavoriteButton: true,
-            onTap: () => _playSong(list, index),
-            onFavoriteToggle: () async {
-              await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
-              ref.invalidate(librarySongsProvider);
-              ref.invalidate(paginatedLibrarySongsProvider);
-              ref.invalidate(favoriteSongsProvider);
-            },
+    return FutureBuilder<List<Song>>(
+      future: _searchSongsCached(queryLower),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 185),
+            sliver: SliverToBoxAdapter(
+              child: SongListSkeleton(itemCount: 6),
+            ),
           );
-        },
-      ),
+        }
+
+        final list = snapshot.data ?? const <Song>[];
+        if (list.isEmpty) {
+          return SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+            sliver: SliverToBoxAdapter(
+              child: EmptyStateView.library(onAction: _scanDevice),
+            ),
+          );
+        }
+
+        return SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
+          sliver: SliverList.builder(
+            itemCount: list.length,
+            itemBuilder: (context, index) {
+              final song = list[index];
+              return SongListTile(
+                song: song,
+                showFavoriteButton: true,
+                onTap: () => _playSong(list, index),
+                onFavoriteToggle: () async {
+                  await ref
+                      .read(favoritesRepositoryProvider)
+                      .toggleFavorite(song.id);
+                  _lastSearchKey = null;
+                  invalidateLibrarySongLists(ref);
+                  ref.invalidate(favoriteSongsProvider);
+                },
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }
@@ -1372,9 +1374,112 @@ class _SubSongListPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final songsAsync = ref.watch(librarySongsProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+
+    Widget buildBody() {
+      if (downloadedOnly) {
+        final downloadedAsync = ref.watch(downloadedSongsProvider);
+        return downloadedAsync.when(
+          loading: () => const SongListSkeleton(itemCount: 6),
+          error: (e, _) => ErrorStateView(
+            title: 'Unable to Load Songs',
+            message: e.toString(),
+            onRetry: () => invalidateLibrarySongLists(ref),
+          ),
+          data: (list) {
+            if (list.isEmpty) {
+              return EmptyStateView.library(onAction: null);
+            }
+            return ListView.builder(
+              padding: const EdgeInsets.only(bottom: 32),
+              itemCount: list.length,
+              itemBuilder: (_, index) {
+                final song = list[index];
+                return SongListTile(
+                  song: song,
+                  showFavoriteButton: true,
+                  onTap: () {
+                    ref
+                        .read(audioPlayerServiceProvider)
+                        .playQueue(list, startIndex: index);
+                    context.push(AppRoutes.player);
+                  },
+                  onFavoriteToggle: () async {
+                    await ref
+                        .read(favoritesRepositoryProvider)
+                        .toggleFavorite(song.id);
+                    invalidateLibrarySongLists(ref);
+                    ref.invalidate(favoriteSongsProvider);
+                  },
+                );
+              },
+            );
+          },
+        );
+      }
+
+      final paginatedState = ref.watch(paginatedLibrarySongsProvider);
+      if (paginatedState.isLoadingInitial && paginatedState.songs.isEmpty) {
+        return const SongListSkeleton(itemCount: 6);
+      }
+
+      final list = paginatedState.songs
+          .where((s) =>
+              !s.id.startsWith('local_ytm_') &&
+              !s.filePath.startsWith('ytm://'))
+          .toList();
+
+      if (list.isEmpty && paginatedState.hasMore && !paginatedState.isLoadingMore) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          ref.read(paginatedLibrarySongsProvider.notifier).loadMore();
+        });
+        return const SongListSkeleton(itemCount: 6);
+      }
+
+      if (list.isEmpty) {
+        return EmptyStateView.library(onAction: onScan);
+      }
+
+      return NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.metrics.extentAfter < 300) {
+            ref.read(paginatedLibrarySongsProvider.notifier).loadMore();
+          }
+          return false;
+        },
+        child: ListView.builder(
+          padding: const EdgeInsets.only(bottom: 32),
+          itemCount: list.length + (paginatedState.isLoadingMore ? 1 : 0),
+          itemBuilder: (_, index) {
+            if (index >= list.length) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final song = list[index];
+            return SongListTile(
+              song: song,
+              showFavoriteButton: true,
+              onTap: () {
+                ref
+                    .read(audioPlayerServiceProvider)
+                    .playQueue(list, startIndex: index);
+                context.push(AppRoutes.player);
+              },
+              onFavoriteToggle: () async {
+                await ref
+                    .read(favoritesRepositoryProvider)
+                    .toggleFavorite(song.id);
+                invalidateLibrarySongLists(ref);
+                ref.invalidate(favoriteSongsProvider);
+              },
+            );
+          },
+        ),
+      );
+    }
 
     return Scaffold(
       body: SafeArea(
@@ -1424,62 +1529,7 @@ class _SubSongListPage extends ConsumerWidget {
                 ],
               ),
             ),
-            Expanded(
-              child: songsAsync.when(
-                loading: () => const SongListSkeleton(itemCount: 6),
-                error: (e, _) => ErrorStateView(
-                  title: 'Unable to Load Songs',
-                  message: e.toString(),
-                  onRetry: () => ref.invalidate(librarySongsProvider),
-                ),
-                data: (songs) {
-                  final list = downloadedOnly
-                      ? songs
-                          .where((s) =>
-                              s.id.startsWith('local_ytm_') ||
-                              s.filePath.contains('/downloads/') ||
-                              s.filePath.contains(r'\downloads\'))
-                          .toList()
-                      : songs
-                          .where((s) =>
-                              !s.id.startsWith('local_ytm_') &&
-                              !s.filePath.startsWith('ytm://'))
-                          .toList();
-
-                  if (list.isEmpty) {
-                    return EmptyStateView.library(
-                      onAction: downloadedOnly ? null : onScan,
-                    );
-                  }
-
-                  return ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 32),
-                    itemCount: list.length,
-                    itemBuilder: (_, index) {
-                      final song = list[index];
-                      return SongListTile(
-                        song: song,
-                        showFavoriteButton: true,
-                        onTap: () {
-                          ref
-                              .read(audioPlayerServiceProvider)
-                              .playQueue(list, startIndex: index);
-                          context.push(AppRoutes.player);
-                        },
-                        onFavoriteToggle: () async {
-                          await ref
-                              .read(favoritesRepositoryProvider)
-                              .toggleFavorite(song.id);
-                          ref.invalidate(librarySongsProvider);
-                          ref.invalidate(paginatedLibrarySongsProvider);
-                          ref.invalidate(favoriteSongsProvider);
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
+            Expanded(child: buildBody()),
           ],
         ),
       ),

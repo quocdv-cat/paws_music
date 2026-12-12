@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -662,10 +663,36 @@ class SongCreditsService {
     );
   }
 
+  @visibleForTesting
+  static Future<Uint8List?> Function(String uri)? contentHeaderReaderForTest;
+
+  static const MethodChannel _mediaScannerChannel =
+      MethodChannel('com.example.paws_music/media_scanner');
+
   static Future<_RawTagCredits> _parseLocalAudioFileRaw(String filePath) async {
     final trimmed = filePath.trim();
-    if (trimmed.isEmpty || SongRepository.isRemoteOrContentUri(trimmed)) {
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('ytm://') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://')) {
       return _RawTagCredits.empty;
+    }
+
+    if (trimmed.startsWith('content://')) {
+      try {
+        final slice = contentHeaderReaderForTest != null
+            ? await contentHeaderReaderForTest!(trimmed)
+            : await _mediaScannerChannel.invokeMethod<Uint8List>(
+                'readContentHeader',
+                <String, dynamic>{'uri': trimmed, 'maxBytes': 524288},
+              );
+        if (slice == null || slice.length < 12) return _RawTagCredits.empty;
+        return slice.length >= 4096
+            ? await Isolate.run(() => _parseBytes(slice))
+            : _parseBytes(slice);
+      } catch (_) {
+        return _RawTagCredits.empty;
+      }
     }
 
     final file = File(trimmed);
@@ -844,7 +871,56 @@ class SongCreditsService {
         bytes[3] == 0x53) {
       return _parseOgg(bytes);
     }
+    if (bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      final acc = _TagCreditsAccumulator();
+      _walkMp4Container(bytes, 0, bytes.length, acc, 0);
+      return acc.build();
+    }
     return _RawTagCredits.empty;
+  }
+
+  static void _walkMp4Container(
+    Uint8List bytes,
+    int start,
+    int end,
+    _TagCreditsAccumulator acc,
+    int depth,
+  ) {
+    if (depth > 8) return;
+    var offset = start;
+    var boxesVisited = 0;
+    while (offset + 8 <= end && boxesVisited < 128) {
+      boxesVisited++;
+      var size = _readUint32BE(bytes, offset);
+      final type = String.fromCharCodes(bytes.sublist(offset + 4, offset + 8));
+      var headerSize = 8;
+      if (size == 1) {
+        if (offset + 16 > end) break;
+        size = _readUint64BE(bytes, offset + 8);
+        headerSize = 16;
+      } else if (size == 0) {
+        size = end - offset;
+      }
+      if (size < headerSize || offset + size > end) break;
+
+      final payloadStart = offset + headerSize;
+      final payloadEnd = offset + size;
+
+      if (type == 'ilst') {
+        _parseMp4Ilst(bytes, payloadStart, payloadEnd, acc);
+        return;
+      } else if (type == 'moov' || type == 'udta') {
+        _walkMp4Container(bytes, payloadStart, payloadEnd, acc, depth + 1);
+      } else if (type == 'meta') {
+        final childStart =
+            payloadStart + 4 <= payloadEnd ? payloadStart + 4 : payloadStart;
+        _walkMp4Container(bytes, childStart, payloadEnd, acc, depth + 1);
+      }
+      offset = payloadEnd;
+    }
   }
 
   static _RawTagCredits _parseId3v2(Uint8List bytes) {
