@@ -9,6 +9,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ## [Unreleased]
 
 - Reconciled Stage 0 baseline and Workstream 1 documentation (`docs/production-readiness/BASELINE_REPORT.md`, `WORKSTREAM_1_DOCUMENTATION_REPORT.md`, and governance ledgers) against `main` `2333db5` (`v1.8.5+17`).
+- Enforced CI coverage threshold (`>= 60.0%` raw `coverage/lcov.info` via `scripts/ci/check_coverage.py`, `8` Python `unittest` cases in `scripts/ci/test_check_coverage.py`, `if: ${{ !cancelled() }}` + `if-no-files-found: warn` in `.github/workflows/android-ci.yml`, `60% -> 70% -> 80%` ladder in `docs/production-readiness/WORKSTREAM_2_COVERAGE_REPORT.md`; `PROD-13` remains `FIXED_PENDING_TEST` pending CI `integration_test`).
 - Pending physical-device Phase B playback & hardware soak validation on `v1.8.5+17` (`PHB-01`–`PHB-11`), Wave 1/2B/3/4 hardware checks (`YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16`, `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13`, `PROD-11`, `PROD-12`), `PROD-07` dependency migrations, `PROD-08` refactoring, and secondary Wave 2B DB/backup items (`P2-7`–`P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`).
 
 ---

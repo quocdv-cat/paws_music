@@ -46,6 +46,7 @@ This directory is the central engineering control plane for Paws Music's securit
 | [`../decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md`](../decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md) | Architecture Decision Record covering `sqlite3_flutter_libs: +eol`, `on_audio_query_pluse`, `youtube_explode_dart`, and AGP/`compileSdk` alignment (`PROD-07`). |
 | [`../IN_APP_UPDATE_GUIDE.md`](../IN_APP_UPDATE_GUIDE.md) | Operational guide for Ed25519 OTA signing (`Stage 2`), `OtaKeyRing` rotation/revocation, roll-forward rollback, and troubleshooting. |
 | [`../production-readiness/BASELINE_REPORT.md`](../production-readiness/BASELINE_REPORT.md) | `v1.8.5+17` (`2333db5`) Stage 0 baseline report, coverage inventory, and hardware/CI snapshot. |
+| [`../production-readiness/WORKSTREAM_2_COVERAGE_REPORT.md`](../production-readiness/WORKSTREAM_2_COVERAGE_REPORT.md) | Workstream 2 CI coverage enforcement (`check_coverage.py`, `>= 60%` initial threshold, `60% -> 70% -> 80%` ladder). |
 | [`archive/README.md`](archive/README.md) | Forensic archive ledger covering `d1ef8c5`, `f35dc89`, external archive artifacts (`paws_music_reports_archive`), and Git recovery commands. |
 
 ---
@@ -78,7 +79,7 @@ Only five statuses are permitted in [`remediation/FINDINGS_REGISTER.md`](remedia
 - **Wave 2A** *(Crossfade, Gapless Window, DSP Headroom, Formats)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`51e26f0`, `fd4c15c`; awaits Phase B hardware/listening checks)
 - **Wave 2B** *(Playlist Reorder, DB Scaling, Queue v2, Android 10 Storage)*: **`PARTIALLY_COMPLETED`** (`4267baf`; core fixes merged, secondary P2/P3 backlog `OPEN`)
 - **Wave 3** *(YTM Offline Downloads, Dynamic `expire=` Cache, Session Lifecycle)*: **`REQUIRES_PHYSICAL_DEVICE_VALIDATION`** (`e19298a`; `Android CI #48944445991` PASS; `9/12` `VERIFIED`, `3/12` await device OAuth/offline checks)
-- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Docs)*: **`PARTIALLY_COMPLETED`** (`eb5ac8b`, `2ff5999`, `2333db5`, `v1.8.5` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) & [`#48951744880`](https://github.com/quocdv-cat/paws_music/actions/runs/48951744880) PASS -> `PROD-04`, `06`, `09`, `10`, `16`, `P3-1`/`P3-2`/`P3-4` [A], `P3-2` [C] `VERIFIED`; `PROD-07` `IN_PROGRESS`; `PROD-08` `OPEN`; Phase B `PHB-01`–`PHB-11` on physical hardware `UNVERIFIED`)
+- **Wave 4** *(Phase B Device Suite, A11y/WCAG, Code/Kotlin/CI Hygiene, Coverage, Docs)*: **`PARTIALLY_COMPLETED`** (`eb5ac8b`, `2ff5999`, `2333db5`, `v1.8.5` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743) & [`#48951744880`](https://github.com/quocdv-cat/paws_music/actions/runs/48951744880) PASS -> `PROD-04`, `06`, `09`, `10`, `16`, `P3-1`/`P3-2`/`P3-4` [A], `P3-2` [C] `VERIFIED`; `PROD-07` `IN_PROGRESS`; `PROD-08` `OPEN`; WS2 `check_coverage.py` enforces `>= 60%` raw CI coverage; Phase B `PHB-01`–`PHB-11` on physical hardware `UNVERIFIED`)
 
 ### Release Gate Status Summary
 - **Gate 1 (Internal Testing):** **`FAIL`** *(passes CI `#48947486747`/`#48950691715`/`#48951744880`, `Android Release #48950695743`, Ed25519 OTA manifest `v1.8.5`, `Pixel_6a` emulator `integration_test` & R8 `v1.8.5` cold launch; blocked by `BAB00016546` physical hardware upgrade from `1.8.4+16` to `1.8.5+17` + interactive local playback + MediaStore scan smoke)*
