@@ -15,14 +15,24 @@ class JustAudioTestMock {
 
   final Duration defaultLoadDuration;
   final bool respectInitialIndex;
+  int? defaultAndroidAudioSessionId = 1;
+  bool holdPlayUntilPaused = false;
   final List<({String playerId, String method, dynamic args})> recordedCalls =
       [];
   final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
   final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
   final Map<String, int> _currentIndices = {};
+  final Map<String, Completer<void>> _pendingPlayCompleters = {};
   String? lastInitializedPlayerId;
 
   Completer<void>? pendingLoadCompleter;
+
+  void _completePendingPlay(String playerId) {
+    final completer = _pendingPlayCompleters.remove(playerId);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
 
   void install() {
     final messenger =
@@ -81,14 +91,22 @@ class JustAudioTestMock {
 
           case 'play':
             emitDataEvent(playerId, playing: true);
+            if (holdPlayUntilPaused) {
+              _completePendingPlay(playerId);
+              final completer = Completer<void>();
+              _pendingPlayCompleters[playerId] = completer;
+              await completer.future;
+            }
             return {};
 
           case 'pause':
             emitDataEvent(playerId, playing: false);
+            _completePendingPlay(playerId);
             return {};
 
           case 'stop':
             emitDataEvent(playerId, playing: false);
+            _completePendingPlay(playerId);
             emitPlaybackEvent(
               playerId,
               processingStateIndex: 0, // idle
@@ -143,7 +161,10 @@ class JustAudioTestMock {
           case 'audioEffectSetEnabled':
           case 'androidLoudnessEnhancerSetTargetGain':
           case 'androidEqualizerBandSetGain':
+            return {};
+
           case 'dispose':
+            _completePendingPlay(playerId);
             return {};
 
           default:
@@ -176,7 +197,12 @@ class JustAudioTestMock {
     int bufferedPositionMicros = 0,
     int? durationMicros,
     int? currentIndex,
+    int? androidAudioSessionId,
+    bool useDefaultAudioSessionId = true,
   }) {
+    if (processingStateIndex == 4) {
+      _completePendingPlay(playerId);
+    }
     _eventSinks[playerId]?.success({
       'processingState': processingStateIndex,
       'updateTime': DateTime.now().millisecondsSinceEpoch,
@@ -185,7 +211,9 @@ class JustAudioTestMock {
       'duration': durationMicros,
       'icyMetadata': null,
       'currentIndex': currentIndex,
-      'androidAudioSessionId': 1,
+      'androidAudioSessionId': useDefaultAudioSessionId
+          ? (androidAudioSessionId ?? defaultAndroidAudioSessionId)
+          : androidAudioSessionId,
     });
   }
 

@@ -375,12 +375,35 @@ class SettingsRepository {
 
   Future<int> removeMissingSongs({
     Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
     bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
   }) async {
     final repo = songRepository ?? SongRepository(database);
     return repo.removeMissingSongs(
       checkStoragePermission: checkStoragePermission,
+      fileStatusProber: fileStatusProber,
       force: force,
+      preserveReferencedSongs: preserveReferencedSongs,
+      scanCompleted: scanCompleted,
+    );
+  }
+
+  Future<MissingSongCleanupReport> removeMissingSongsDetailed({
+    Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
+    bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
+  }) async {
+    final repo = songRepository ?? SongRepository(database);
+    return repo.removeMissingSongsDetailed(
+      checkStoragePermission: checkStoragePermission,
+      fileStatusProber: fileStatusProber,
+      force: force,
+      preserveReferencedSongs: preserveReferencedSongs,
+      scanCompleted: scanCompleted,
     );
   }
 
