@@ -679,7 +679,9 @@ void main() {
     test('updates live notification metadata via AudioPlayerService.updateSongMetadata', () async {
       final original = _makeLocalSong(0, title: 'Old Title', artist: 'Old Artist');
       await AudioPlayerService.instance.setQueue([original], startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await handler.mediaItem.stream
+          .firstWhere((item) => item?.title == 'Old Title')
+          .timeout(const Duration(seconds: 1));
       expect(handler.mediaItem.valueOrNull?.title, equals('Old Title'));
 
       final updated = original.copyWith(
@@ -689,7 +691,15 @@ void main() {
         artworkPath: localCoverFile.path,
       );
       AudioPlayerService.instance.updateSongMetadata(updated);
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await handler.mediaItem.stream
+          .firstWhere(
+            (item) =>
+                item?.title == 'Edited Title' &&
+                item?.artist == 'Edited Artist' &&
+                item?.album == 'Edited Album' &&
+                item?.artUri == Uri.file(localCoverFile.path),
+          )
+          .timeout(const Duration(seconds: 1));
 
       expect(handler.mediaItem.valueOrNull?.title, equals('Edited Title'));
       expect(handler.mediaItem.valueOrNull?.artist, equals('Edited Artist'));

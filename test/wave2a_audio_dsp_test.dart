@@ -148,8 +148,16 @@ void main() {
         expect(player.crossfadeEnvelopeForTest, equals(0.0));
 
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 140));
         expect(player.hasPendingFadeInForTest, isFalse);
+
+        // Fade steps are driven by real periodic timers. Wait for the ramp's
+        // observable completion instead of assuming all steps fit in 140ms;
+        // the full test suite can delay timer delivery under parallel load.
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (player.crossfadeEnvelopeForTest < 1.0 &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(Duration.zero);
+        }
         expect(player.crossfadeEnvelopeForTest, closeTo(1.0, 0.01));
       },
     );

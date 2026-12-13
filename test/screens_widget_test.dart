@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:paws_music/core/services/database/app_database.dart';
+import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/database_provider.dart';
 import 'package:paws_music/providers/discovery_provider.dart';
@@ -37,7 +38,7 @@ void main() {
   late PlaylistRepository playlistRepo;
   late SettingsRepository settingsRepo;
 
-  Song createSampleSong(String id, {String? title, String? artist, String? album}) {
+  Song createSampleSong(String id, {String? title, String? artist, String? album, String? filePath}) {
     return Song(
       id: id,
       title: title ?? 'Song $id',
@@ -49,7 +50,7 @@ void main() {
       trackNumber: 1,
       discNumber: 1,
       duration: 180000,
-      filePath: '/music/song_$id.mp3',
+      filePath: filePath ?? '/music/song_$id.mp3',
       fileName: 'song_$id.mp3',
       format: 'MP3',
       bitrate: 320,
@@ -141,6 +142,142 @@ void main() {
       // Tap Albums filter
       await tester.tap(find.text('Albums'));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('revoked media access labels cached rows and hides stale device list', (tester) async {
+      final song = createSampleSong('cached_local_1', title: 'Cached Local Track');
+      await songRepo.upsertSongs([song]);
+
+      await tester.pumpWidget(createTestWidget(
+        const LibraryScreen(),
+        extraOverrides: [
+          permissionsStatusProvider.overrideWith((ref) async => {
+                'audio': false,
+                'storage': false,
+                'notification': true,
+              }),
+        ],
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 saved · access off'), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Local files'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('MediaStore access is off'), findsOneWidget);
+      expect(find.textContaining('1 song saved.'), findsOneWidget);
+      expect(find.text('Cached Local Track'), findsNothing);
+      expect(await songRepo.getSongById(song.id), isNotNull);
+    });
+
+    testWidgets('granted media access shows the local device song list', (tester) async {
+      final song = createSampleSong('granted_local_1', title: 'Accessible Local Track');
+      await songRepo.upsertSongs([song]);
+
+      await tester.pumpWidget(createTestWidget(
+        const LibraryScreen(),
+        extraOverrides: [
+          permissionsStatusProvider.overrideWith((ref) async => {
+                'audio': true,
+                'storage': true,
+                'notification': true,
+              }),
+        ],
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 song'), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Local files'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Accessible Local Track'), findsOneWidget);
+    });
+
+    testWidgets('permission status is localized in Vietnamese', (tester) async {
+      final song = createSampleSong('vi_cached_local_1', title: 'Bài đã lưu');
+      await songRepo.upsertSongs([song]);
+
+      await tester.pumpWidget(createTestWidget(
+        const LibraryScreen(),
+        extraOverrides: [
+          appStringsProvider.overrideWithValue(AppStrings.of(AppLanguage.vi)),
+          permissionsStatusProvider.overrideWith((ref) async => {
+                'audio': false,
+                'storage': false,
+                'notification': true,
+              }),
+        ],
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 bài đã lưu · quyền truy cập đã tắt'), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tệp trên máy'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Đã tắt quyền truy cập MediaStore'), findsOneWidget);
+      expect(find.text('Cấp quyền và quét lại'), findsOneWidget);
+      expect(find.text('Bài đã lưu'), findsNothing);
+      expect(await songRepo.getSongById(song.id), isNotNull);
+    });
+
+    testWidgets('permission status refreshes when app resumes', (tester) async {
+      await songRepo.upsertSongs([createSampleSong('resume_local_1')]);
+      var permissionGranted = false;
+
+      await tester.pumpWidget(createTestWidget(
+        const LibraryScreen(),
+        extraOverrides: [
+          permissionsStatusProvider.overrideWith((ref) async => {
+                'audio': permissionGranted,
+                'storage': permissionGranted,
+                'notification': true,
+              }),
+        ],
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('1 saved · access off'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      permissionGranted = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 song'), findsOneWidget);
+    });
+
+    testWidgets('downloaded tracks remain visible when media access is revoked', (tester) async {
+      final song = createSampleSong(
+        'downloaded_local_1',
+        title: 'App Downloaded Track',
+        filePath: '/data/user/0/com.example.paws_music/files/downloads/track.mp3',
+      );
+      await songRepo.upsertSongs([song]);
+
+      await tester.pumpWidget(createTestWidget(
+        const LibraryScreen(),
+        extraOverrides: [
+          permissionsStatusProvider.overrideWith((ref) async => {
+                'audio': false,
+                'storage': false,
+                'notification': true,
+              }),
+        ],
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Downloaded songs'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('App Downloaded Track'), findsOneWidget);
     });
   });
 
