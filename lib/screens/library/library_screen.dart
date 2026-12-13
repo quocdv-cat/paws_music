@@ -40,7 +40,8 @@ class LibraryScreen extends ConsumerStatefulWidget {
   ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
 }
 
-class _LibraryScreenState extends ConsumerState<LibraryScreen> {
+class _LibraryScreenState extends ConsumerState<LibraryScreen>
+    with WidgetsBindingObserver {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
   final TextEditingController _searchController = TextEditingController();
@@ -56,11 +57,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scrollController.addListener(_onScroll);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.invalidate(permissionsStatusProvider);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
@@ -104,6 +114,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
       await service.scanDevice();
+      ref.invalidate(permissionsStatusProvider);
       _lastSearchKey = null;
       invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
@@ -111,6 +122,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ref.invalidate(genresListProvider);
       ref.invalidate(storageStatsProvider);
     } on MusicLibraryException catch (error) {
+      ref.invalidate(permissionsStatusProvider);
       var permanentlyDenied = false;
       if (Platform.isAndroid ||
           defaultTargetPlatform == TargetPlatform.android) {
@@ -416,6 +428,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final isDark = theme.brightness == Brightness.dark;
 
     final localSongCountAsync = ref.watch(localSongCountProvider);
+    final mediaPermissionAsync = ref.watch(permissionsStatusProvider);
     final downloadedSongCountAsync = ref.watch(downloadedSongCountProvider);
     final playlistsAsync = ref.watch(playlistsProvider);
     final albumsAsync = ref.watch(albumsListProvider);
@@ -435,6 +448,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             const <Song>[]);
 
     final localSongCount = localSongCountAsync.asData?.value ?? 0;
+    final hasMediaPermission = mediaPermissionAsync.asData?.value['audio'];
     final downloadedCount = downloadedSongCountAsync.asData?.value ?? 0;
     final localPlaylists =
         playlistsAsync.asData?.value ?? const <PlaylistData>[];
@@ -662,6 +676,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               _buildCollectionsSliver(
                 strings: strings,
                 localSongsCount: localSongCount,
+                hasMediaPermission: hasMediaPermission,
+                hasPermissionStatusError: mediaPermissionAsync.hasError,
                 downloadedCount: downloadedCount,
                 ytmPlaylists: ytmPlaylists,
                 localPlaylists: localPlaylists,
@@ -819,6 +835,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   Widget _buildCollectionsSliver({
     required AppStrings strings,
     required int localSongsCount,
+    required bool? hasMediaPermission,
+    required bool hasPermissionStatusError,
     required int downloadedCount,
     required List<YtmPlaylistInfo> ytmPlaylists,
     required List<PlaylistData> localPlaylists,
@@ -834,7 +852,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         cards.add(
           _LibrarySquareCardData(
             title: strings.localFiles,
-            subtitle: '$localSongsCount ${strings.filterSongs.toLowerCase()}',
+            subtitle: hasMediaPermission == true
+                ? (localSongsCount == 1
+                    ? strings.localFilesAccessibleCountSingular
+                    : strings.localFilesAccessibleCount).replaceFirst(
+                    '{count}',
+                    '$localSongsCount',
+                  )
+                : hasMediaPermission == false
+                    ? strings.localFilesAccessOffCount.replaceFirst(
+                        '{count}',
+                        '$localSongsCount',
+                      )
+                    : hasPermissionStatusError
+                        ? strings.localFilesAccessUnknownCount.replaceFirst(
+                            '{count}',
+                            '$localSongsCount',
+                          )
+                        : strings.localFilesAccessCheckingCount.replaceFirst(
+                            '{count}',
+                            '$localSongsCount',
+                          ),
             cardColor: const Color(0xFF1F306E),
             icon: Icons.folder_outlined,
             iconColor: const Color(0xFF2CE06D),
@@ -1376,6 +1414,7 @@ class _SubSongListPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final strings = ref.watch(appStringsProvider);
 
     Widget buildBody() {
       if (downloadedOnly) {
@@ -1416,6 +1455,57 @@ class _SubSongListPage extends ConsumerWidget {
               },
             );
           },
+        );
+      }
+
+      final mediaPermissionAsync = ref.watch(permissionsStatusProvider);
+      if (mediaPermissionAsync.asData?.value['audio'] != true) {
+        final savedCountAsync = ref.watch(localSongCountProvider);
+        final savedCount = savedCountAsync.asData?.value;
+        final isChecking = mediaPermissionAsync.isLoading;
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isChecking ? Icons.sync_rounded : Icons.folder_off_rounded,
+                  size: 48,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  isChecking
+                      ? strings.localFilesCheckingAccessTitle
+                      : mediaPermissionAsync.hasError
+                          ? strings.localFilesAccessUnavailableTitle
+                          : strings.localFilesAccessOffTitle,
+                  style: theme.textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  savedCount == null
+                      ? strings.localFilesAccessUnknownMessage
+                      : (savedCount == 1
+                              ? strings.localFilesAccessSavedMessageSingular
+                              : strings.localFilesAccessSavedMessage)
+                          .replaceFirst('{count}', '$savedCount'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: isChecking ? null : onScan,
+                  icon: const Icon(Icons.sync_rounded),
+                  label: Text(strings.localFilesGrantAndRescan),
+                ),
+              ],
+            ),
+          ),
         );
       }
 

@@ -45,6 +45,18 @@ class AppStrings {
   final String searchInLibrary;
   final String artistsYouFollow;
   final String localFiles;
+  final String localFilesAccessibleCountSingular;
+  final String localFilesAccessibleCount;
+  final String localFilesAccessOffCount;
+  final String localFilesAccessCheckingCount;
+  final String localFilesAccessUnknownCount;
+  final String localFilesAccessOffTitle;
+  final String localFilesCheckingAccessTitle;
+  final String localFilesAccessUnavailableTitle;
+  final String localFilesAccessSavedMessageSingular;
+  final String localFilesAccessSavedMessage;
+  final String localFilesAccessUnknownMessage;
+  final String localFilesGrantAndRescan;
   final String downloadedSongs;
   final String navPlaylists;
   final String navFavorites;
@@ -326,6 +338,21 @@ class AppStrings {
         searchInLibrary = 'Search in library',
         artistsYouFollow = 'Artists you follow',
         localFiles = 'Local files',
+        localFilesAccessibleCountSingular = '{count} song',
+        localFilesAccessibleCount = '{count} songs',
+        localFilesAccessOffCount = '{count} saved · access off',
+        localFilesAccessCheckingCount = '{count} saved · checking access',
+        localFilesAccessUnknownCount = '{count} saved · access unknown',
+        localFilesAccessOffTitle = 'MediaStore access is off',
+        localFilesCheckingAccessTitle = 'Checking music access',
+        localFilesAccessUnavailableTitle = 'Unable to check music access',
+        localFilesAccessSavedMessageSingular =
+            '{count} song saved. Your library data is kept, but current device file availability cannot be verified until music access is restored.',
+        localFilesAccessSavedMessage =
+            '{count} songs saved. Your library data is kept, but current device file availability cannot be verified until music access is restored.',
+        localFilesAccessUnknownMessage =
+            'Your saved library data is kept. Grant music access and rescan to check which device files are currently available.',
+        localFilesGrantAndRescan = 'Grant access and rescan',
         downloadedSongs = 'Downloaded songs';
 
   const AppStrings.vi()
@@ -488,5 +515,20 @@ class AppStrings {
         searchInLibrary = 'Tìm trong thư viện',
         artistsYouFollow = 'Nghệ sĩ bạn theo dõi',
         localFiles = 'Tệp trên máy',
+        localFilesAccessibleCountSingular = '{count} bài hát',
+        localFilesAccessibleCount = '{count} bài hát',
+        localFilesAccessOffCount = '{count} bài đã lưu · quyền truy cập đã tắt',
+        localFilesAccessCheckingCount = '{count} bài đã lưu · đang kiểm tra quyền',
+        localFilesAccessUnknownCount = '{count} bài đã lưu · chưa xác định quyền',
+        localFilesAccessOffTitle = 'Đã tắt quyền truy cập MediaStore',
+        localFilesCheckingAccessTitle = 'Đang kiểm tra quyền truy cập nhạc',
+        localFilesAccessUnavailableTitle = 'Không thể kiểm tra quyền truy cập nhạc',
+        localFilesAccessSavedMessageSingular =
+            '{count} bài hát đã lưu. Dữ liệu thư viện vẫn được giữ, nhưng chưa thể xác nhận các tệp nhạc trên thiết bị còn truy cập được cho đến khi cấp lại quyền.',
+        localFilesAccessSavedMessage =
+            '{count} bài hát đã lưu. Dữ liệu thư viện vẫn được giữ, nhưng chưa thể xác nhận các tệp nhạc trên thiết bị còn truy cập được cho đến khi cấp lại quyền.',
+        localFilesAccessUnknownMessage =
+            'Dữ liệu thư viện đã lưu vẫn được giữ. Hãy cấp quyền truy cập nhạc và quét lại để kiểm tra các tệp hiện có trên thiết bị.',
+        localFilesGrantAndRescan = 'Cấp quyền và quét lại',
         downloadedSongs = 'Bài hát đã tải xuống';
 }
