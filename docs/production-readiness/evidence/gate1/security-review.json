@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-12",
+  "testedBaseCommit": "2333db588afea931f3d6588bde873e3b0d0ea5ca",
+  "appId": "com.example.paws_music",
+  "identityAdr": "docs/decisions/ADR-001-APPLICATION-IDENTITY.md",
+  "applicationIdMigration": "No migration; maintainer-approved ADR-001 retains GitHub APK+OTA package identity",
+  "trackedSigningCredentialFiles": [],
+  "localKeyProperties": "Ignored by Git; file contents not read",
+  "ciRun": {
+    "id": 48951744880,
+    "commit": "2333db588afea931f3d6588bde873e3b0d0ea5ca",
+    "conclusion": "success",
+    "noSigningSecretsStep": "success",
+    "failClosedStep": "success"
+  },
+  "sourceReview": {
+    "gradleReleaseSigning": "Release task guard throws rather than using debug signing",
+    "fileProvider": "Authority derived from applicationId",
+    "ota": "Ed25519 manifest, expiry, SHA-256, package name and native signer validation retained",
+    "sessionStorage": "SecureSessionStore uses AndroidKeyStore AES-GCM and backup rules exclude session preferences",
+    "plaintextCookieFallback": "None found by read-only source review"
+  },
+  "localSignedReleaseBuild": "Not run; existing local production signing properties were not inspected or used"
+}

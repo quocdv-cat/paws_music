@@ -95,3 +95,18 @@ Before closing Wave 1 and Wave 2B on hardware, execute and append telemetry for:
 | :--- | :--- | :---: | :---: | :--- |
 | **Device QA / Maintainer** | *Pending* | **UNVERIFIED (`BLOCKED`)** | `2026-12-12` | WS4 (`validation/phase-b-revalidation`): `BAB00016546` disconnected via ADB (`adb devices -l` empty); `PHB-01`–`PHB-11` remain `BLOCKED` / `UNVERIFIED` per [`PHASE_B_REVALIDATION_REPORT.md`](../../production-readiness/PHASE_B_REVALIDATION_REPORT.md) |
 | **Release Gate 3 Impact** | — | **BLOCKED (`FAIL`)** | `2026-12-12` | Gate 3 cannot pass until this Phase B validation is executed and signed off |
+
+---
+
+## Additive partial hardware evidence — 2026-12-12 (`v1.8.5+17`)
+
+This is a partial, unsigned device addendum. It does not complete Phase B (`PHB-01`–`PHB-11`) or convert the original template into a formal sign-off.
+
+- **Device:** vsmart Active 3 (`BAB00016546`), Android 10 / API 29; installed package `com.example.paws_music`, `1.8.5+17`.
+- **Startup:** `adb shell am force-stop com.example.paws_music` then `adb shell am start -W -n com.example.paws_music/.MainActivity` returned `Status: ok`, `LaunchState: COLD` (cold-launch samples 457–460 ms in this validation); no app `FATAL EXCEPTION` in the inspected recent logcat.
+- **Permission/scan:** ADB revoke set `READ_EXTERNAL_STORAGE` to `granted=false`; cold launch did not crash. Library nevertheless showed 33 cached rows as accessible `Local files · 33 songs`. Regrant via `pm grant` and a library scan restored the 33-song list. This is a confirmed released-build UI defect. A permission-aware UI fix with EN/VI widget coverage was subsequently split onto PR #9 (`fix/gate1-permission-ui-and-test-stability`, `b50ba3b`) and has not yet been installed or revalidated on hardware.
+- **Local audio:** Owner confirmed audible output. MediaSession reported playing, pause, resume, seek, next, previous and rapid next operations; Android reported an app-owned `AudioTrack`; no app fatal exception was observed.
+- **Queue recovery:** After pausing, `adb am force-stop`, then manual cold launch, MediaSession returned idle with no active item; queue/current track were not restored in this run. This was a force-stop test only; Android system reclaim and device reboot were not tested.
+- **Still not executed:** notification shade controls/background service recovery, supported-format matrix beyond the played local item, Bluetooth/AVRCP, YTM auth/handoff/offline, battery/thermal soak, 5,000-track device benchmark, jank/memory budgets, and TalkBack traversal.
+
+Machine-readable redacted evidence: [`adb-physical-validation.json`](../../production-readiness/evidence/gate1/adb-physical-validation.json). No user track names or audio files were added to the repository.
