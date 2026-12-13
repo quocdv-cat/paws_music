@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../audio/equalizer_service.dart';
 import '../database/app_database.dart';
 
 class BackupRestoreResult {
@@ -16,11 +17,13 @@ class BackupRestoreResult {
     required this.playlistsRestored,
     required this.favoritesRestored,
     this.lyricsRestored = 0,
+    this.metadataRestored = 0,
   });
 
   final int playlistsRestored;
   final int favoritesRestored;
   final int lyricsRestored;
+  final int metadataRestored;
 }
 
 class BackupService {
@@ -33,11 +36,27 @@ class BackupService {
   final AppDatabase _database;
   final Future<Directory> Function() _documentsDirProvider;
 
+  static const int minSupportedBackupVersion = 1;
   static const int currentBackupVersion = 2;
   static const int _maxBackupHistoryEntries = 500;
   static const int _maxRetainedBackupFiles = 5;
   static const int maxBackupLyricsBytes = 100 * 1024;
   static const int maxBackupLyricsEntries = 500;
+  static const int _maxEqualizerBands = 32;
+  static const int _maxPresetNameLength = 64;
+  static const int _maxTagLength = 256;
+
+  static const Set<String> _allowedThemeModes = {'system', 'light', 'dark'};
+  static const Set<String> _allowedLanguages = {'en', 'vi'};
+  static const Set<String> _allowedRepeatModes = {'off', 'all', 'one'};
+
+  static const Map<String, ({double min, double max})> _doubleSettingBounds = {
+    'settings_glass_blur': (min: 0.0, max: 30.0),
+    'settings_glass_opacity': (min: 0.05, max: 0.50),
+    'settings_glow_intensity': (min: 0.0, max: 1.0),
+    'settings_lyrics_animation_speed': (min: 0.7, max: 1.4),
+    'settings_background_blur_intensity': (min: 0.0, max: 1.5),
+  };
 
   static const List<String> _boolSettingKeys = [
     'settings_pure_black',
@@ -68,6 +87,82 @@ class BackupService {
   static const List<String> _intSettingKeys = [
     'lyrics_delay_ms',
   ];
+
+  static String? _sanitizeTagString(dynamic raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    return trimmed.length <= _maxTagLength
+        ? trimmed
+        : trimmed.substring(0, _maxTagLength);
+  }
+
+  static int? _sanitizeBoundedInt(dynamic raw, int min, int max) {
+    if (raw is! num || !raw.isFinite) return null;
+    return raw.toInt().clamp(min, max);
+  }
+
+  static EqualizerState _sanitizeEqualizerMap(Map<dynamic, dynamic> rawMap) {
+    final normalized = <String, dynamic>{};
+    if (rawMap['enabled'] is bool) {
+      normalized['enabled'] = rawMap['enabled'] as bool;
+    }
+    final rawPreset = rawMap['currentPreset'];
+    if (rawPreset is String) {
+      final trimmed = rawPreset.trim();
+      if (trimmed.isNotEmpty) {
+        normalized['currentPreset'] = trimmed.length <= _maxPresetNameLength
+            ? trimmed
+            : trimmed.substring(0, _maxPresetNameLength);
+      }
+    }
+    final rawBands = rawMap['bands'];
+    if (rawBands is List && rawBands.isNotEmpty) {
+      normalized['bands'] = rawBands
+          .take(_maxEqualizerBands)
+          .map(
+            (e) => e is num
+                ? EqualizerState.clampBandGain(
+                    e.toDouble(),
+                    minDb: EqualizerState.minHardwareGainDb,
+                    maxDb: EqualizerState.maxHardwareGainDb,
+                  )
+                : 0.0,
+          )
+          .toList(growable: false);
+    }
+    for (final unitKey in const ['bassBoost', 'virtualizer', 'reverb']) {
+      final v = rawMap[unitKey];
+      if (v is num && v.isFinite) {
+        normalized[unitKey] = v.toDouble().clamp(0.0, 1.0);
+      }
+    }
+    return EqualizerState.fromJson(normalized);
+  }
+
+  static bool _isSafeLyricsSongId(String songId) {
+    return songId.isNotEmpty &&
+        !songId.contains('/') &&
+        !songId.contains(r'\') &&
+        !songId.contains('..');
+  }
+
+  static Future<void> _writeFileAtomically(File target, String content) async {
+    final tempFile = File(
+      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      await tempFile.writeAsString(content, encoding: utf8, flush: true);
+      await tempFile.rename(target.path);
+    } catch (_) {
+      try {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
 
   Future<Directory?> _resolveLyricsDir({bool create = false}) async {
     try {
@@ -115,6 +210,21 @@ class BackupService {
         .toList();
 
     final songPathById = {for (final s in songs) s.id: s.filePath};
+
+    final songMetadata = songs
+        .where((s) => s.filePath.trim().isNotEmpty)
+        .map((s) => {
+              'filePath': s.filePath,
+              'title': s.title,
+              'artist': s.artist,
+              'album': s.album,
+              'albumArtist': s.albumArtist,
+              'genre': s.genre,
+              'year': s.year,
+              'trackNumber': s.trackNumber,
+              'discNumber': s.discNumber,
+            })
+        .toList();
 
     final songStats = songs
         .where(
@@ -219,6 +329,7 @@ class BackupService {
       'favorites': favoritePaths,
       'playlists': playlistMaps,
       'songStats': songStats,
+      if (songMetadata.isNotEmpty) 'songMetadata': songMetadata,
       'playbackPositions': positionMaps,
       'history': historyMaps,
       'equalizer': ?decodedEq,
@@ -292,6 +403,16 @@ class BackupService {
       throw const FormatException('Backup JSON root must be an object.');
     }
     final data = decoded;
+    final rawVersion = data['version'];
+    if (rawVersion is! int ||
+        rawVersion < minSupportedBackupVersion ||
+        rawVersion > currentBackupVersion) {
+      throw FormatException(
+        'Unsupported backup version: $rawVersion. '
+        'Supported versions: $minSupportedBackupVersion..$currentBackupVersion.',
+      );
+    }
+
     final allSongs = await _database.select(_database.musicSongs).get();
     final songByPath = {
       for (final s in allSongs) s.filePath.toLowerCase(): s,
@@ -299,6 +420,7 @@ class BackupService {
 
     var favoritesRestored = 0;
     var playlistsRestored = 0;
+    var metadataRestored = 0;
     final restoredFavoriteIds = <String>{};
 
     await _database.transaction(() async {
@@ -476,37 +598,106 @@ class BackupService {
               );
         }
       }
+
+      // 6. Restore user-edited song metadata tags (v2+)
+      final rawMetadata = data['songMetadata'] as List<dynamic>? ?? const [];
+      for (final item in rawMetadata) {
+        if (item is! Map) continue;
+        final fp = item['filePath'];
+        if (fp is! String || fp.trim().isEmpty) continue;
+        final song = songByPath[fp.toLowerCase()];
+        if (song == null) continue;
+
+        final title = _sanitizeTagString(item['title']);
+        final artist = _sanitizeTagString(item['artist']);
+        final album = _sanitizeTagString(item['album']);
+        final albumArtist = _sanitizeTagString(item['albumArtist']);
+        final genre = _sanitizeTagString(item['genre']);
+        final year = _sanitizeBoundedInt(item['year'], 0, 9999);
+        final trackNumber = _sanitizeBoundedInt(item['trackNumber'], 0, 9999);
+        final discNumber = _sanitizeBoundedInt(item['discNumber'], 0, 999);
+
+        final hasAnyChange = (title != null && title != song.title) ||
+            (artist != null && artist != song.artist) ||
+            (album != null && album != song.album) ||
+            (albumArtist != null && albumArtist != song.albumArtist) ||
+            (genre != null && genre != song.genre) ||
+            (year != null && year != song.year) ||
+            (trackNumber != null && trackNumber != song.trackNumber) ||
+            (discNumber != null && discNumber != song.discNumber);
+        if (!hasAnyChange) continue;
+
+        await (_database.update(_database.musicSongs)
+              ..where((t) => t.id.equals(song.id)))
+            .write(
+          MusicSongsCompanion(
+            title: title != null ? Value(title) : const Value.absent(),
+            artist: artist != null ? Value(artist) : const Value.absent(),
+            album: album != null ? Value(album) : const Value.absent(),
+            albumArtist:
+                albumArtist != null ? Value(albumArtist) : const Value.absent(),
+            genre: genre != null ? Value(genre) : const Value.absent(),
+            year: year != null ? Value(year) : const Value.absent(),
+            trackNumber:
+                trackNumber != null ? Value(trackNumber) : const Value.absent(),
+            discNumber:
+                discNumber != null ? Value(discNumber) : const Value.absent(),
+          ),
+        );
+        metadataRestored++;
+      }
     });
 
-    if (data['equalizer'] is Map<String, dynamic>) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        'paws_equalizer_settings',
-        jsonEncode(data['equalizer']),
-      );
+    final rawEq = data['equalizer'];
+    if (rawEq is Map) {
+      try {
+        final sanitizedEq = _sanitizeEqualizerMap(rawEq);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'paws_equalizer_settings',
+          jsonEncode(sanitizedEq.toJson()),
+        );
+      } catch (_) {}
     }
 
-    if (data['settings'] is Map<String, dynamic>) {
-      final settings = data['settings'] as Map<String, dynamic>;
-      final prefs = await SharedPreferences.getInstance();
-      for (final key in _boolSettingKeys) {
-        final v = settings[key];
-        if (v is bool) await prefs.setBool(key, v);
-      }
-      for (final key in _doubleSettingKeys) {
-        final v = settings[key];
-        if (v is num && v.toDouble().isFinite) {
-          await prefs.setDouble(key, v.toDouble());
+    if (data['settings'] is Map) {
+      final settings = data['settings'] as Map;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        for (final key in _boolSettingKeys) {
+          final v = settings[key];
+          if (v is bool) await prefs.setBool(key, v);
         }
-      }
-      for (final key in _stringSettingKeys) {
-        final v = settings[key];
-        if (v is String) await prefs.setString(key, v);
-      }
-      for (final key in _intSettingKeys) {
-        final v = settings[key];
-        if (v is int) await prefs.setInt(key, v);
-      }
+        for (final key in _doubleSettingKeys) {
+          final v = settings[key];
+          final bounds = _doubleSettingBounds[key];
+          if (v is num && v.toDouble().isFinite && bounds != null) {
+            await prefs.setDouble(
+              key,
+              v.toDouble().clamp(bounds.min, bounds.max).toDouble(),
+            );
+          }
+        }
+        for (final key in _stringSettingKeys) {
+          final v = settings[key];
+          if (v is! String) continue;
+          final allowed = switch (key) {
+            'settings_theme_mode' => _allowedThemeModes,
+            'settings_language' => _allowedLanguages,
+            'settings_default_repeat' => _allowedRepeatModes,
+            _ => null,
+          };
+          if (allowed != null && allowed.contains(v)) {
+            await prefs.setString(key, v);
+          }
+        }
+        for (final key in _intSettingKeys) {
+          final v = settings[key];
+          if (v is int && key == 'lyrics_delay_ms') {
+            await prefs.setInt(key, v.clamp(-3000, 3000));
+          }
+        }
+      } catch (_) {}
     }
 
     var lyricsRestored = 0;
@@ -524,11 +715,11 @@ class BackupService {
           if (utf8.encode(value).length > maxBackupLyricsBytes) continue;
 
           final song = songByPath[filePath.toLowerCase()];
-          if (song == null) continue;
+          if (song == null || !_isSafeLyricsSongId(song.id)) continue;
 
           try {
             final lrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
-            await lrcFile.writeAsString(value, encoding: utf8, flush: true);
+            await _writeFileAtomically(lrcFile, value);
             lyricsRestored++;
           } catch (_) {}
         }
@@ -539,6 +730,7 @@ class BackupService {
       playlistsRestored: playlistsRestored,
       favoritesRestored: favoritesRestored,
       lyricsRestored: lyricsRestored,
+      metadataRestored: metadataRestored,
     );
   }
 }

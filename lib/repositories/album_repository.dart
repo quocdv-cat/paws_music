@@ -108,25 +108,48 @@ class AlbumRepository {
     if (trimmed.isEmpty || limit <= 0) return [];
 
     final pattern = SongRepository.escapeLikePattern(trimmed);
-    final rows = await (database.select(database.musicSongs)
-          ..where((tbl) =>
-              tbl.album.like(pattern, escapeChar: r'\') |
-              tbl.artist.like(pattern, escapeChar: r'\') |
-              tbl.albumArtist.like(pattern, escapeChar: r'\')))
-        .get();
+    final rows = await database.customSelect(
+      '''
+      SELECT
+        CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END AS album_key,
+        COUNT(*) AS song_count,
+        COALESCE(SUM(duration), 0) AS total_duration,
+        COALESCE(MIN(CASE WHEN year > 0 THEN year END), 0) AS album_year,
+        MAX(CASE WHEN TRIM(album_artist) <> '' AND TRIM(album_artist) <> 'Unknown Artist'
+                 THEN TRIM(album_artist) END) AS album_artist_name,
+        MAX(CASE WHEN TRIM(artist) <> '' THEN TRIM(artist) END) AS artist_name,
+        MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
+                 THEN artwork_path END) AS artwork
+      FROM music_songs
+      WHERE album LIKE ? ESCAPE '\\'
+         OR artist LIKE ? ESCAPE '\\'
+         OR album_artist LIKE ? ESCAPE '\\'
+      GROUP BY album_key
+      ORDER BY LOWER(album_key) ASC
+      LIMIT ?
+      ''',
+      variables: [
+        Variable.withString(pattern),
+        Variable.withString(pattern),
+        Variable.withString(pattern),
+        Variable.withInt(limit),
+      ],
+      readsFrom: {database.musicSongs},
+    ).get();
 
-    final albumMap = <String, List<MusicSong>>{};
-    for (final song in rows) {
-      final key = _normalizeAlbumKey(song.album);
-      albumMap.putIfAbsent(key, () => []).add(song);
-    }
-
-    final albums = [
-      for (final entry in albumMap.entries)
-        _buildAlbumInfo(entry.key, entry.value),
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    return albums.take(limit).toList();
+    return [
+      for (final row in rows)
+        AlbumInfo(
+          name: row.read<String>('album_key'),
+          artist: row.readNullable<String>('album_artist_name') ??
+              row.readNullable<String>('artist_name') ??
+              'Unknown Artist',
+          year: row.read<int>('album_year'),
+          songCount: row.read<int>('song_count'),
+          totalDurationMs: row.read<int>('total_duration'),
+          artworkPath: row.readNullable<String>('artwork'),
+        ),
+    ];
   }
 
   Future<AlbumDetails?> getAlbumDetails(String albumName) async {
