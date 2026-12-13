@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 17,
-  "versionName": "1.8.5",
+  "versionCode": 18,
+  "versionName": "1.8.6",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.5/app-release.apk",
-  "sha256": "7B2DCD5FBB5A348A31DE194FF3FF3A698D069934CA4D31478F3941B1841F16E6",
-  "fileSize": 79281532,
-  "releaseDate": "2026-12-12",
-  "expiresAt": "2027-03-12T00:00:00Z",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.6/app-release.apk",
+  "sha256": "CB4E82C7CDF7B01810288A2B5E67CAFD349FD8C0A77414BE0A41D138AD06E5E6",
+  "fileSize": 79461832,
+  "releaseDate": "2026-12-13",
+  "expiresAt": "2027-03-13T00:00:00Z",
   "changelog": [
-    "Wave 3 YouTube Music: tối ưu cache URL theo expire=, hỗ trợ tải offline (tạm dừng/tiếp tục HTTP Range, kiểm tra dung lượng & ảnh bìa cục bộ), phân trang danh sách lớn và dọn phiên đăng xuất an toàn",
-    "Wave 4 Accessibility & Chất lượng: nâng độ tương phản chữ đạt WCAG 2.1 AA, chuẩn vùng chạm 48dp, hỗ trợ phóng chữ 2.0x và làm sạch cảnh báo Kotlin/Flutter",
-    "Bảo mật phát hành: kích hoạt chữ ký APK v3 song song v2, chuẩn hóa SHA256SUMS.txt và tiếp tục thực thi OTA Stage 2 (Ed25519 + expiresAt <= 90 ngày)"
+    "Khắc phục triệt để lỗi giao diện MediaStore khi thu hồi quyền truy cập nhạc và bảo vệ dữ liệu thư viện/playlist/lịch sử khi quét tệp",
+    "Khôi phục chính xác hàng đợi, vị trí phát và trạng thái phát/tạm dừng sau khi đóng ứng dụng hoàn toàn; giữ Foreground Service & Wakelock ổn định khi chuyển bài ở nền/Deep Doze",
+    "Loại bỏ độ trễ timeout 2 giây của AndroidEqualizer lúc khởi động và siết an toàn sao lưu/truy vấn SQLite (P2-7, P2-9, P2-10)"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "5p3SP/wXiLcUtaY3hsP1K41dSGmi6PnvAJAv/CQG7f3efZ60DNVSR8tuu8lgzrgO8HqJ6vZtTNs1ZAovrXLKBQ=="
+  "manifestSignature": "mB6Y/8MkLOyWEybXwGp1N+u7MYf5sfpahg8eR7m+iVgnZDGgGbjsrK4pmHNKHjyq+2X/LsjdELmcH5x+DJ1hCg=="
 }
