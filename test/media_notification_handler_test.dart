@@ -84,6 +84,8 @@ class _MediaJustAudioMock {
   final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
   final List<String> playerIds = [];
   int currentPlayerIndex = 0;
+  Completer<void>? pendingLoadCompleter;
+  bool emitLoadingOnLoad = false;
 
   void install() {
     final messenger =
@@ -117,6 +119,17 @@ class _MediaJustAudioMock {
           case 'load':
             final args = call.arguments as Map<dynamic, dynamic>?;
             currentPlayerIndex = (args?['initialIndex'] as int?) ?? 0;
+            if (emitLoadingOnLoad) {
+              emitPlaybackEvent(
+                playerId,
+                processingStateIndex: 1, // ProcessingState.loading
+                currentIndex: currentPlayerIndex,
+              );
+            }
+            final loadGate = pendingLoadCompleter;
+            if (loadGate != null) {
+              await loadGate.future;
+            }
             emitPlaybackEvent(
               playerId,
               processingStateIndex: 3,
@@ -764,5 +777,255 @@ void main() {
         closeTo(25000, 500),
       );
     });
+
+    test(
+      'keeps playing: true across completed -> loading -> playing on auto-advance (hasNext, RepeatMode.all, RepeatMode.one)',
+      () async {
+        final origResolver = YouTubeBackend.instance.streamResolverOverride;
+        final resolveGate = Completer<void>();
+        final loadGate = Completer<void>();
+        addTearDown(() {
+          YouTubeBackend.instance.streamResolverOverride = origResolver;
+          mockJustAudio.emitLoadingOnLoad = false;
+          mockJustAudio.pendingLoadCompleter = null;
+          if (!resolveGate.isCompleted) resolveGate.complete();
+          if (!loadGate.isCompleted) loadGate.complete();
+        });
+
+        YouTubeBackend.instance.streamResolverOverride = (
+          videoId, {
+          StreamQuality quality = StreamQuality.high,
+        }) async {
+          await resolveGate.future;
+          return ResolvedAudioStream(
+            url: 'https://example.com/audio/$videoId.m4a',
+            format: 'M4A',
+            bitrateKbps: 160,
+            requiresProxy: false,
+          );
+        };
+
+        final songs = [
+          _makeLocalSong(0),
+          _makeYtmSong(1, videoId: 'bg_next_1'),
+        ];
+        await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
+        await handler.play();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+
+        final emissions = <PlaybackState>[];
+        final sub = handler.playbackState.listen(emissions.add);
+        addTearDown(sub.cancel);
+        emissions.clear();
+
+        mockJustAudio.emitLoadingOnLoad = true;
+        mockJustAudio.pendingLoadCompleter = loadGate;
+
+        // Track 0 completes -> auto-advances to online ytm:// Track 1.
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: 0,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // While ytm:// stream is resolving, foreground state must stay playing + buffering.
+        expect(AudioPlayerService.instance.isTransitioningTrack, isTrue);
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+        expect(
+          handler.playbackState.valueOrNull?.processingState,
+          equals(AudioProcessingState.buffering),
+        );
+
+        // Unblock stream resolution -> enters player loading state.
+        resolveGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+        expect(
+          handler.playbackState.valueOrNull?.processingState,
+          anyOf(AudioProcessingState.loading, AudioProcessingState.buffering),
+        );
+
+        // Unblock load -> enters ready + playing.
+        loadGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+
+        expect(AudioPlayerService.instance.currentState.currentIndex, equals(1));
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+        expect(
+          handler.playbackState.valueOrNull?.processingState,
+          equals(AudioProcessingState.ready),
+        );
+        expect(
+          emissions.any((s) => !s.playing),
+          isFalse,
+          reason: 'Must never drop playing to false during auto-advance',
+        );
+        expect(
+          emissions.any(
+            (s) => s.processingState == AudioProcessingState.completed,
+          ),
+          isFalse,
+          reason: 'Must not broadcast completed when auto-advancing',
+        );
+
+        // RepeatMode.one completion also keeps playing: true without drop.
+        mockJustAudio.emitLoadingOnLoad = false;
+        mockJustAudio.pendingLoadCompleter = null;
+        await AudioPlayerService.instance.setRepeatMode(RepeatMode.one);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        emissions.clear();
+
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: mockJustAudio.currentPlayerIndex,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+        expect(emissions.any((s) => !s.playing), isFalse);
+
+        // RepeatMode.all at last track wraps to index 0 while keeping playing: true.
+        await AudioPlayerService.instance.setRepeatMode(RepeatMode.all);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        emissions.clear();
+
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: mockJustAudio.currentPlayerIndex,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(AudioPlayerService.instance.currentState.currentIndex, equals(0));
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+        expect(emissions.any((s) => !s.playing), isFalse);
+      },
+    );
+
+    test(
+      'emits playing: false and AudioProcessingState.completed at end of queue with RepeatMode.off',
+      () async {
+        final songs = [_makeLocalSong(0)];
+        await AudioPlayerService.instance.setRepeatMode(RepeatMode.off);
+        await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
+        await handler.play();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: 0,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isFalse);
+        expect(
+          handler.playbackState.valueOrNull?.processingState,
+          equals(AudioProcessingState.completed),
+        );
+      },
+    );
+
+    test(
+      'explicit pause() emits playing: false and clears transition guard mid-transition',
+      () async {
+        final origResolver = YouTubeBackend.instance.streamResolverOverride;
+        final resolveGate = Completer<void>();
+        addTearDown(() {
+          YouTubeBackend.instance.streamResolverOverride = origResolver;
+          if (!resolveGate.isCompleted) resolveGate.complete();
+        });
+
+        YouTubeBackend.instance.streamResolverOverride = (
+          videoId, {
+          StreamQuality quality = StreamQuality.high,
+        }) async {
+          await resolveGate.future;
+          return ResolvedAudioStream(
+            url: 'https://example.com/audio/$videoId.m4a',
+            format: 'M4A',
+            bitrateKbps: 160,
+            requiresProxy: false,
+          );
+        };
+
+        final songs = [
+          _makeLocalSong(0),
+          _makeYtmSong(1, videoId: 'bg_pause_1'),
+        ];
+        await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
+        await handler.play();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: 0,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(AudioPlayerService.instance.isTransitioningTrack, isTrue);
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+
+        // User explicitly pauses while next track is still resolving.
+        await handler.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isFalse);
+
+        // Even after the pending resolution completes, playback must stay paused.
+        resolveGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
+        expect(handler.playbackState.valueOrNull?.playing, isFalse);
+      },
+    );
+
+    test(
+      'failed next-track load clears transition guard and emits playing: false',
+      () async {
+        final origResolver = YouTubeBackend.instance.streamResolverOverride;
+        addTearDown(() {
+          YouTubeBackend.instance.streamResolverOverride = origResolver;
+        });
+
+        YouTubeBackend.instance.streamResolverOverride = (
+          videoId, {
+          StreamQuality quality = StreamQuality.high,
+        }) async {
+          throw StateError('Simulated stream resolution failure');
+        };
+
+        final songs = [
+          _makeLocalSong(0),
+          _makeYtmSong(1, videoId: 'bg_fail_1'),
+        ];
+        await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
+        await handler.play();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(handler.playbackState.valueOrNull?.playing, isTrue);
+
+        mockJustAudio.emitPlaybackEvent(
+          mockJustAudio.playerIds.last,
+          processingStateIndex: 4, // ProcessingState.completed
+          currentIndex: 0,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
+        expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
+        expect(AudioPlayerService.instance.currentState.lastError, isNotNull);
+        expect(handler.playbackState.valueOrNull?.playing, isFalse);
+      },
+    );
   });
 }
