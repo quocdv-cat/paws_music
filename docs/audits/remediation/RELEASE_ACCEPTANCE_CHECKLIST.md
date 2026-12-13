@@ -3,7 +3,8 @@
 **Repository:** `quocdv-cat/paws_music` (`main`)  
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
 **Current Implementation State:** `1.8.5+17` | Commit `2333db588afea931f3d6588bde873e3b0d0ea5ca` *(tag `v1.8.5` at `2ff5999` + signed OTA manifest in `2333db5`, `2026-12-12`)*  
-**Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md))
+**Distribution Model:** GitHub-hosted Release APKs with Ed25519-signed in-app OTA updates ([`ADR-001`](../../decisions/ADR-001-APPLICATION-IDENTITY.md))  
+**Final Audit Rollup:** [`FINAL_PRODUCTION_READINESS_AUDIT.md`](../../production-readiness/FINAL_PRODUCTION_READINESS_AUDIT.md) *(Gates 1, 2, and 3 = **`FAIL`** / `NOT READY`)*
 
 > [!CAUTION]
 > **Hard Gate Rule:** A release gate **MUST NOT PASS** while any of its mandatory criteria lack verified evidence or while required `P0` blockers remain `OPEN`, `IN_PROGRESS`, or `FIXED_PENDING_TEST`. A passing GitHub Actions CI run alone does **not** certify Beta or Production readiness. All finding IDs map to [`FINDINGS_REGISTER.md`](FINDINGS_REGISTER.md).

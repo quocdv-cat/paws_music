@@ -4,7 +4,7 @@
 **Historical Audit Baseline:** `1.8.3+15` | Commit `69288e3df2bf9120e24c92607bf46e37301e0404` (`2026-12-06`)  
 **Current Implementation State:** `2333db588afea931f3d6588bde873e3b0d0ea5ca` (`1.8.5+17`, tag `v1.8.5` at `2ff5999` + signed OTA manifest in `2333db5`, `2026-12-12`)  
 **Current Verification State:** Host/CI unit, widget, native JUnit, and emulator smoke pass (`Android CI` [`#48951744880`](https://github.com/quocdv-cat/paws_music/actions/runs/48951744880), [`#48950691715`](https://github.com/quocdv-cat/paws_music/actions/runs/48950691715), PR #3 WS2 [`#48955184041`](https://github.com/quocdv-cat/paws_music/actions/runs/48955184041), PR #4 WS3 [`#48968328323`](https://github.com/quocdv-cat/paws_music/actions/runs/48968328323), & PR #5 WS4 [`#48969104894`](https://github.com/quocdv-cat/paws_music/actions/runs/48969104894); `Android Release` [`#48950695743`](https://github.com/quocdv-cat/paws_music/actions/runs/48950695743)); WS5 independently verified `v1.8.5` APK/AAB/OTA artifacts ([`RELEASE_CANDIDATE_REPORT.md`](../../production-readiness/RELEASE_CANDIDATE_REPORT.md)); physical device `BAB00016546` (historically `v1.8.4+16`) remained disconnected via ADB in WS3 & WS4, leaving Wave 3 & Phase B hardware validation `BLOCKED` / `UNVERIFIED`.  
-**Release Readiness State:** Gates 1, 2, and 3 = **`FAIL`** (pending physical-device validation and remaining `IN_PROGRESS`/`OPEN` backlog).
+**Release Readiness State:** Gates 1, 2, and 3 = **`FAIL`** (`NOT READY` — see [`FINAL_PRODUCTION_READINESS_AUDIT.md`](../../production-readiness/FINAL_PRODUCTION_READINESS_AUDIT.md); pending physical-device validation and remaining `IN_PROGRESS`/`OPEN` backlog).
 
 ---
 
