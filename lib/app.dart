@@ -83,7 +83,13 @@ class _AppState extends ConsumerState<App> {
         defaultShuffle: settings.defaultShuffle,
         defaultRepeat: settings.defaultRepeat,
         enableNotification: settings.enableNotification,
+        markUserInteraction: false,
       );
+      if (!mounted) return;
+
+      if (settings.rememberQueue && !playerService.hasUserInteraction) {
+        await playerService.restorePersistedQueueIfNeeded();
+      }
       if (!mounted) return;
 
       if (settings.rememberQueue &&

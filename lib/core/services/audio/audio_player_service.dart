@@ -1212,10 +1212,10 @@ class AudioPlayerService {
       _emitState(s.copyWith(isPlaying: false, isTransitioningTrack: false));
     }
     if (_saveQueueDebounceTimer != null) {
-      unawaited(_saveQueueState(immediate: true));
+      await _saveQueueState(immediate: true);
     } else {
-      unawaited(
-        _persistSavedPositionMs(_stateController.value.position.inMilliseconds),
+      await _persistSavedPositionMs(
+        _stateController.value.position.inMilliseconds,
       );
     }
   }
@@ -1259,7 +1259,7 @@ class AudioPlayerService {
     try {
       await _player.seek(position);
     } catch (_) {}
-    unawaited(_persistSavedPositionMs(position.inMilliseconds));
+    await _persistSavedPositionMs(position.inMilliseconds);
   }
 
   Future<void> setVolume(double volume) async {
@@ -1427,6 +1427,7 @@ class AudioPlayerService {
     bool? defaultShuffle,
     String? defaultRepeat,
     bool? enableNotification,
+    bool markUserInteraction = true,
   }) async {
     if (resumePlayback != null) {
       _resumePlayback = resumePlayback;
@@ -1457,14 +1458,29 @@ class AudioPlayerService {
           await prefs.remove(_keySavedIndex);
           await prefs.remove(_keySavedPositionMs);
         } catch (_) {}
-      } else {
+      } else if (_queue.isNotEmpty) {
+        // Only flush when an active queue exists; never wipe persisted prefs
+        // during cold startup before queueSongHydrator restores the queue.
         await _saveQueueState(immediate: true);
       }
     }
     if (defaultShuffle != null) {
       final s = _stateController.value;
-      if ((s.shuffleMode == ShuffleMode.on) != defaultShuffle) {
-        await toggleShuffle();
+      final wantMode = defaultShuffle ? ShuffleMode.on : ShuffleMode.off;
+      if (markUserInteraction) {
+        if (s.shuffleMode != wantMode) {
+          await toggleShuffle();
+        }
+      } else if (!_hasShuffleOverride && s.shuffleMode != wantMode) {
+        _emitState(s.copyWith(shuffleMode: wantMode));
+        if (_queue.isNotEmpty) {
+          _rebuildShuffledOrder(
+            anchorIndex: wantMode == ShuffleMode.on
+                ? s.currentIndex.clamp(0, _queue.length - 1)
+                : null,
+          );
+          await _syncGaplessWindowAfterQueueMutation();
+        }
       }
     }
     if (defaultRepeat != null) {
@@ -1473,8 +1489,50 @@ class AudioPlayerService {
         'one' => RepeatMode.one,
         _ => RepeatMode.off,
       };
-      await setRepeatMode(mode);
+      if (markUserInteraction) {
+        await setRepeatMode(mode);
+      } else if (!_hasRepeatOverride &&
+          _stateController.value.repeatMode != mode) {
+        if (mode == RepeatMode.one) {
+          _cancelCrossfade(resetEnvelope: true);
+        }
+        _emitState(_stateController.value.copyWith(repeatMode: mode));
+        try {
+          await _player.setLoopMode(_resolveLoopMode(mode));
+        } catch (_) {}
+      }
     }
+  }
+
+  /// Restores a previously saved queue after [queueSongHydrator] is wired
+  /// (cold launches initialize [AudioPlayerService] during `main()` via
+  /// `PawsMediaSessionService.init()` before `App._runStartupTasks()` runs).
+  Future<bool> restorePersistedQueueIfNeeded() async {
+    await ensureInitialized();
+    if (_isDisposed ||
+        !_rememberQueue ||
+        _hasUserInteraction ||
+        _queue.isNotEmpty ||
+        _didRestoreQueueOnStartup) {
+      return _didRestoreQueueOnStartup;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_isDisposed || _hasUserInteraction || _queue.isNotEmpty) {
+        return _didRestoreQueueOnStartup;
+      }
+      await _restoreQueueState(prefs);
+    } catch (_) {}
+    return _didRestoreQueueOnStartup;
+  }
+
+  @visibleForTesting
+  void resetStartupFlagsForTest() {
+    _hasUserInteraction = false;
+    _hasShuffleOverride = false;
+    _hasRepeatOverride = false;
+    _didRestoreQueueOnStartup = false;
+    _didStartupResume = false;
   }
 
   /// Resumes playback on cold startup if `rememberQueue` and `resumePlayback`
@@ -1512,12 +1570,6 @@ class AudioPlayerService {
       return;
     }
 
-    if (s.position == Duration.zero &&
-        fallbackPositionMs != null &&
-        fallbackPositionMs > 0) {
-      await seek(Duration(milliseconds: fallbackPositionMs));
-    }
-
     if (_hasUserInteraction || _isDisposed || _queue.isEmpty) return;
 
     try {
@@ -1525,6 +1577,15 @@ class AudioPlayerService {
         await _loadIndex(s.currentIndex.clamp(0, _queue.length - 1),
             silentError: true);
       }
+      if (_hasUserInteraction || _isDisposed || _queue.isEmpty) return;
+
+      if (_stateController.value.position == Duration.zero &&
+          fallbackPositionMs != null &&
+          fallbackPositionMs > 0 &&
+          _player.processingState != ProcessingState.idle) {
+        await seek(Duration(milliseconds: fallbackPositionMs));
+      }
+
       if (!_hasUserInteraction &&
           !_isDisposed &&
           _stateController.value.lastError == null &&
@@ -3309,6 +3370,8 @@ class AudioPlayerService {
       final raw = prefs.getString(_keySavedQueue);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
+      final rawSavedIdx = prefs.getInt(_keySavedIndex) ?? 0;
+      var resolvedSavedIdx = rawSavedIdx;
       final List<Song> list;
       if (decoded is List<dynamic>) {
         list = decoded
@@ -3335,6 +3398,11 @@ class AudioPlayerService {
             .where((id) => !inlineMap.containsKey(id))
             .toSet()
             .toList(growable: false);
+        if (missingIds.isNotEmpty && queueSongHydrator == null) {
+          // Defer compact v2 hydration until App._runStartupTasks wires
+          // queueSongHydrator so cold launches never silently drop the queue.
+          return;
+        }
         var hydratedMap = const <String, Song>{};
         if (missingIds.isNotEmpty && queueSongHydrator != null) {
           try {
@@ -3342,20 +3410,25 @@ class AudioPlayerService {
           } catch (_) {}
         }
         list = <Song>[];
-        for (final id in songIds) {
+        var mappedIdx = 0;
+        for (var i = 0; i < songIds.length; i++) {
+          final id = songIds[i];
           final song = inlineMap[id] ?? hydratedMap[id];
           if (song != null) {
+            if (i <= rawSavedIdx) {
+              mappedIdx = list.length;
+            }
             list.add(song);
           }
         }
+        resolvedSavedIdx = mappedIdx;
       } else {
         return;
       }
       if (list.isEmpty || _hasUserInteraction || _isDisposed || _queue.isNotEmpty) {
         return;
       }
-      final savedIdx =
-          (prefs.getInt(_keySavedIndex) ?? 0).clamp(0, list.length - 1);
+      final savedIdx = resolvedSavedIdx.clamp(0, list.length - 1);
       final savedPosMs = prefs.getInt(_keySavedPositionMs) ?? 0;
 
       _queue
@@ -3391,6 +3464,14 @@ class AudioPlayerService {
 
       if (_resumePlayback && savedPosMs > 0) {
         await seek(Duration(milliseconds: savedPosMs));
+        if (_hasUserInteraction || _isDisposed) return;
+        if (_stateController.value.position.inMilliseconds != savedPosMs) {
+          _emitState(
+            _stateController.value.copyWith(
+              position: Duration(milliseconds: savedPosMs),
+            ),
+          );
+        }
       }
       _updateState();
     } catch (_) {}

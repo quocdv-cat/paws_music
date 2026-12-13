@@ -113,7 +113,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     try {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
-      await service.scanDevice();
+      await service.scanDevice(
+        pruneMissing: true,
+        isCancelled: () => !mounted,
+      );
       ref.invalidate(permissionsStatusProvider);
       _lastSearchKey = null;
       invalidateLibrarySongLists(ref);

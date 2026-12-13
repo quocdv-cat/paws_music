@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
@@ -13,6 +14,47 @@ enum DuplicateMatchReason {
   exactPath,
   contentUriAndPath,
   metadataFingerprint,
+}
+
+/// Classification of a local filesystem path during missing-song verification.
+///
+/// Only [definitelyMissing] entries are eligible for database pruning;
+/// [inaccessible] (`EACCES`/`EPERM`/unmounted storage) and [error] (`EIO`,
+/// transient OS failures) are preserved to prevent destructive false positives.
+enum FilePresenceStatus {
+  present,
+  definitelyMissing,
+  inaccessible,
+  error,
+}
+
+typedef FileStatusProber = Future<Map<String, FilePresenceStatus>> Function(
+  List<String> paths,
+);
+
+class MissingSongCleanupReport {
+  const MissingSongCleanupReport({
+    this.prunedCount = 0,
+    this.skippedReferencedCount = 0,
+    this.skippedInaccessibleCount = 0,
+    this.skippedErrorCount = 0,
+    this.abortedReason,
+  });
+
+  const MissingSongCleanupReport.aborted(String reason)
+      : prunedCount = 0,
+        skippedReferencedCount = 0,
+        skippedInaccessibleCount = 0,
+        skippedErrorCount = 0,
+        abortedReason = reason;
+
+  final int prunedCount;
+  final int skippedReferencedCount;
+  final int skippedInaccessibleCount;
+  final int skippedErrorCount;
+  final String? abortedReason;
+
+  bool get wasAborted => abortedReason != null;
 }
 
 class DuplicateGroup {
@@ -575,21 +617,197 @@ class SongRepository {
     }
   }
 
-  static Future<List<bool>> _checkMissingFilesInIsolate(List<String> paths) {
+  static String? _androidStorageVolumeRoot(String filePath) {
+    final normalized = filePath.replaceAll(r'\', '/');
+    final emulatedMatch =
+        RegExp(r'^(/storage/emulated/\d+)(?:/|$)').firstMatch(normalized);
+    if (emulatedMatch != null) {
+      return emulatedMatch.group(1);
+    }
+    final volumeMatch =
+        RegExp(r'^(/storage/[^/]+)(?:/|$)').firstMatch(normalized);
+    if (volumeMatch != null) {
+      return volumeMatch.group(1);
+    }
+    if (normalized == '/sdcard' || normalized.startsWith('/sdcard/')) {
+      return '/sdcard';
+    }
+    return null;
+  }
+
+  static bool _isPermissionErrorCode(int? code, {required bool isWindows}) {
+    if (code == null) return false;
+    if (isWindows) {
+      // ERROR_ACCESS_DENIED (5), ERROR_WRITE_PROTECT (19),
+      // ERROR_NOT_READY (21), ERROR_SHARING_VIOLATION (32)
+      return code == 5 || code == 19 || code == 21 || code == 32;
+    }
+    // POSIX EPERM (1), EACCES (13)
+    return code == 1 || code == 13;
+  }
+
+  static bool _isMissingFileErrorCode(int? code, {required bool isWindows}) {
+    if (code == null) return false;
+    if (isWindows) {
+      // ERROR_FILE_NOT_FOUND (2), ERROR_PATH_NOT_FOUND (3)
+      return code == 2 || code == 3;
+    }
+    // POSIX ENOENT (2), ENOTDIR (20)
+    return code == 2 || code == 20;
+  }
+
+  @visibleForTesting
+  static FilePresenceStatus classifyFileSystemExceptionForTest(
+    String path,
+    FileSystemException exception, {
+    required bool isWindows,
+    required bool isAndroid,
+  }) =>
+      _classifyFileSystemException(
+        path,
+        exception,
+        isWindows: isWindows,
+        isAndroid: isAndroid,
+      );
+
+  static FilePresenceStatus _classifyFileSystemException(
+    String path,
+    FileSystemException exception, {
+    required bool isWindows,
+    required bool isAndroid,
+  }) {
+    final code = exception.osError?.errorCode;
+    if (_isPermissionErrorCode(code, isWindows: isWindows)) {
+      return FilePresenceStatus.inaccessible;
+    }
+    if (!_isMissingFileErrorCode(code, isWindows: isWindows)) {
+      return FilePresenceStatus.error;
+    }
+
+    // On Android, verify that the storage mount root (/storage/emulated/0 or
+    // /storage/<UUID>) is mounted and accessible so an unmounted SD card or
+    // revoked volume never looks like deleted tracks.
+    if (isAndroid) {
+      final storageRoot = _androidStorageVolumeRoot(path);
+      if (storageRoot != null) {
+        try {
+          final rootStat = Directory(storageRoot).statSync();
+          if (rootStat.type != FileSystemEntityType.directory) {
+            return FilePresenceStatus.inaccessible;
+          }
+        } on FileSystemException {
+          return FilePresenceStatus.inaccessible;
+        } catch (_) {
+          return FilePresenceStatus.error;
+        }
+      }
+    }
+
+    return FilePresenceStatus.definitelyMissing;
+  }
+
+  /// Probes local file paths in a background isolate by opening read-only file
+  /// descriptors (closing them in `finally`), classifying OS error codes so
+  /// `EACCES`/`EPERM`/`EIO` and unmounted volumes are never misclassified as
+  /// genuinely deleted files (`ENOENT`).
+  static Future<Map<String, FilePresenceStatus>> _probeFilePresenceInIsolate(
+    List<String> paths,
+  ) {
+    if (paths.isEmpty) {
+      return Future.value(const <String, FilePresenceStatus>{});
+    }
+    final uniquePaths = paths.toSet().toList(growable: false);
+    final isWindows = Platform.isWindows;
+    final isAndroid = Platform.isAndroid;
     return Isolate.run(() {
-      return [for (final path in paths) !File(path).existsSync()];
+      final result = <String, FilePresenceStatus>{};
+      for (final path in uniquePaths) {
+        RandomAccessFile? raf;
+        try {
+          raf = File(path).openSync(mode: FileMode.read);
+          result[path] = FilePresenceStatus.present;
+        } on FileSystemException catch (e) {
+          result[path] = _classifyFileSystemException(
+            path,
+            e,
+            isWindows: isWindows,
+            isAndroid: isAndroid,
+          );
+        } catch (_) {
+          result[path] = FilePresenceStatus.error;
+        } finally {
+          try {
+            raf?.closeSync();
+          } catch (_) {}
+        }
+      }
+      return result;
     });
   }
 
-  Future<int> removeMissingSongs({
+  static bool _isRemoteUri(String path) {
+    final lower = path.trim().toLowerCase();
+    return lower.startsWith('ytm://') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://');
+  }
+
+  Future<Set<String>> _findReferencedSongIds(List<String> candidateIds) async {
+    if (candidateIds.isEmpty) return const <String>{};
+    final referenced = <String>{};
+    for (var i = 0; i < candidateIds.length; i += _chunkSize) {
+      final end = (i + _chunkSize).clamp(0, candidateIds.length);
+      final chunk = candidateIds.sublist(i, end);
+
+      final playlistRows = await (database.selectOnly(database.playlistEntries)
+            ..addColumns([database.playlistEntries.songId])
+            ..where(database.playlistEntries.songId.isIn(chunk)))
+          .get();
+      for (final row in playlistRows) {
+        final id = row.read(database.playlistEntries.songId);
+        if (id != null) referenced.add(id);
+      }
+
+      final historyRows =
+          await (database.selectOnly(database.recentlyPlayedHistory)
+                ..addColumns([database.recentlyPlayedHistory.songId])
+                ..where(database.recentlyPlayedHistory.songId.isIn(chunk)))
+              .get();
+      for (final row in historyRows) {
+        final id = row.read(database.recentlyPlayedHistory.songId);
+        if (id != null) referenced.add(id);
+      }
+    }
+    return referenced;
+  }
+
+  /// Safely prunes local songs whose backing files are confirmed deleted.
+  ///
+  /// Enforces:
+  /// - [scanCompleted] gate: when explicitly `false`, refuses to prune.
+  /// - Confirmed storage permission via [checkStoragePermission].
+  /// - Distinguishing `ENOENT` ([FilePresenceStatus.definitelyMissing]) from
+  ///   `EACCES`/`EPERM`/unmounted-storage ([FilePresenceStatus.inaccessible])
+  ///   and I/O errors ([FilePresenceStatus.error]).
+  /// - Preserving songs referenced by `playlist_entries` or
+  ///   `recently_played_history` by default ([preserveReferencedSongs] = true)
+  ///   so SQLite `ON DELETE CASCADE` never destroys user playlists or history.
+  Future<MissingSongCleanupReport> removeMissingSongsDetailed({
     Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
     bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
   }) async {
+    if (scanCompleted == false) {
+      return const MissingSongCleanupReport.aborted('scan_incomplete');
+    }
+
     final hasPermission = await (checkStoragePermission != null
         ? checkStoragePermission()
         : _defaultCheckStoragePermission());
     if (!hasPermission) {
-      return 0;
+      return const MissingSongCleanupReport.aborted('permission_denied');
     }
 
     final query = database.selectOnly(database.musicSongs)
@@ -608,40 +826,230 @@ class SongRepository {
       }
     }
 
-    if (localEntries.isEmpty) return 0;
+    if (localEntries.isEmpty) {
+      return const MissingSongCleanupReport();
+    }
 
     final paths = [for (final e in localEntries) e.filePath];
-    final missingFlags = await _checkMissingFilesInIsolate(paths);
+    final statuses = await (fileStatusProber != null
+        ? fileStatusProber(paths)
+        : _probeFilePresenceInIsolate(paths));
 
-    final missingIds = <String>[];
-    for (var i = 0; i < localEntries.length; i++) {
-      if (missingFlags[i]) {
-        missingIds.add(localEntries[i].id);
+    return _applyVerifiedPrune(
+      localEntryCount: localEntries.length,
+      localEntries: localEntries,
+      statuses: statuses,
+      missingContentUriIds: const <String>[],
+      force: force,
+      preserveReferencedSongs: preserveReferencedSongs,
+    );
+  }
+
+  /// Post-scan safe cleanup strictly gated on a positively completed scan
+  /// ([scanCompleted] == `true`) and confirmed storage permission.
+  ///
+  /// Excludes all songs observed during the completed scan ([scannedIds] /
+  /// [scannedPaths]), strictly excludes `ytm://` and `http(s)://` URIs, only
+  /// evaluates `content://` entries when [isAuthoritativeMediaStoreScan] is
+  /// `true`, verifies remaining local paths via OS error-code probing, and
+  /// preserves playlist/history references by default.
+  Future<MissingSongCleanupReport> pruneMissingSongsAfterScan({
+    required bool scanCompleted,
+    required Set<String> scannedIds,
+    required Set<String> scannedPaths,
+    bool isAuthoritativeMediaStoreScan = false,
+    Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
+    bool force = false,
+    bool preserveReferencedSongs = true,
+  }) async {
+    if (!scanCompleted) {
+      return const MissingSongCleanupReport.aborted('scan_incomplete');
+    }
+
+    final hasPermission = await (checkStoragePermission != null
+        ? checkStoragePermission()
+        : _defaultCheckStoragePermission());
+    if (!hasPermission) {
+      return const MissingSongCleanupReport.aborted('permission_denied');
+    }
+
+    final normalizedScannedPaths = {
+      for (final path in scannedPaths) path.trim().toLowerCase(),
+    };
+
+    final query = database.selectOnly(database.musicSongs)
+      ..addColumns([database.musicSongs.id, database.musicSongs.filePath]);
+    final rows = await query.get();
+
+    var totalManagedLocalEntries = 0;
+    final candidateLocalEntries = <({String id, String filePath})>[];
+    final missingContentUriIds = <String>[];
+
+    for (final row in rows) {
+      final id = row.read(database.musicSongs.id);
+      final filePath = row.read(database.musicSongs.filePath);
+      if (id == null || filePath == null || filePath.trim().isEmpty) {
+        continue;
+      }
+      if (_isRemoteUri(filePath)) {
+        continue;
+      }
+
+      final normalizedPath = filePath.trim().toLowerCase();
+      final seenInScan =
+          scannedIds.contains(id) || normalizedScannedPaths.contains(normalizedPath);
+
+      if (_isContentUri(filePath)) {
+        if (isAuthoritativeMediaStoreScan) {
+          totalManagedLocalEntries++;
+          if (!seenInScan) {
+            missingContentUriIds.add(id);
+          }
+        }
+        continue;
+      }
+
+      totalManagedLocalEntries++;
+      if (!seenInScan) {
+        candidateLocalEntries.add((id: id, filePath: filePath));
       }
     }
 
-    if (missingIds.isEmpty) return 0;
+    if (candidateLocalEntries.isEmpty && missingContentUriIds.isEmpty) {
+      return const MissingSongCleanupReport();
+    }
+
+    final paths = [for (final e in candidateLocalEntries) e.filePath];
+    final statuses = paths.isEmpty
+        ? const <String, FilePresenceStatus>{}
+        : await (fileStatusProber != null
+            ? fileStatusProber(paths)
+            : _probeFilePresenceInIsolate(paths));
+
+    return _applyVerifiedPrune(
+      localEntryCount: totalManagedLocalEntries,
+      localEntries: candidateLocalEntries,
+      statuses: statuses,
+      missingContentUriIds: missingContentUriIds,
+      force: force,
+      preserveReferencedSongs: preserveReferencedSongs,
+    );
+  }
+
+  Future<MissingSongCleanupReport> _applyVerifiedPrune({
+    required int localEntryCount,
+    required List<({String id, String filePath})> localEntries,
+    required Map<String, FilePresenceStatus> statuses,
+    required List<String> missingContentUriIds,
+    required bool force,
+    required bool preserveReferencedSongs,
+  }) async {
+    final confirmedMissingIds = <String>[...missingContentUriIds];
+    var skippedInaccessible = 0;
+    var skippedError = 0;
+
+    for (final entry in localEntries) {
+      final status = statuses[entry.filePath] ?? FilePresenceStatus.error;
+      switch (status) {
+        case FilePresenceStatus.definitelyMissing:
+          confirmedMissingIds.add(entry.id);
+        case FilePresenceStatus.inaccessible:
+          skippedInaccessible++;
+        case FilePresenceStatus.error:
+          skippedError++;
+        case FilePresenceStatus.present:
+          break;
+      }
+    }
+
+    // Abort completely if half or more probed paths hit EACCES/EPERM/unmounted
+    // storage — indicates revoked permission or unavailable mount rather than
+    // normal file deletions.
+    if (!force &&
+        skippedInaccessible > 0 &&
+        localEntries.isNotEmpty &&
+        skippedInaccessible * 2 >= localEntries.length) {
+      return MissingSongCleanupReport(
+        skippedInaccessibleCount: skippedInaccessible,
+        skippedErrorCount: skippedError,
+        abortedReason: 'storage_inaccessible',
+      );
+    }
+
+    if (confirmedMissingIds.isEmpty) {
+      return MissingSongCleanupReport(
+        skippedInaccessibleCount: skippedInaccessible,
+        skippedErrorCount: skippedError,
+      );
+    }
 
     // Safety guard: avoid wiping >80% of a non-empty local library (> 5 songs)
     // when storage mount may be unavailable unless explicitly forced.
     if (!force &&
-        localEntries.length > 5 &&
-        missingIds.length * 5 > localEntries.length * 4) {
-      return 0;
+        localEntryCount > 5 &&
+        confirmedMissingIds.length * 5 > localEntryCount * 4) {
+      return MissingSongCleanupReport(
+        skippedInaccessibleCount: skippedInaccessible,
+        skippedErrorCount: skippedError,
+        abortedReason: 'safety_guard',
+      );
     }
 
+    final deletedIds = <String>[];
+    var skippedReferenced = 0;
+
     await database.transaction(() async {
-      for (var i = 0; i < missingIds.length; i += _chunkSize) {
-        final end = (i + _chunkSize).clamp(0, missingIds.length);
-        final chunk = missingIds.sublist(i, end);
+      final referencedIds = preserveReferencedSongs
+          ? await _findReferencedSongIds(confirmedMissingIds)
+          : const <String>{};
+
+      for (final id in confirmedMissingIds) {
+        if (referencedIds.contains(id)) {
+          skippedReferenced++;
+        } else {
+          deletedIds.add(id);
+        }
+      }
+
+      if (deletedIds.isEmpty) return;
+
+      for (var i = 0; i < deletedIds.length; i += _chunkSize) {
+        final end = (i + _chunkSize).clamp(0, deletedIds.length);
+        final chunk = deletedIds.sublist(i, end);
         await (database.delete(database.musicSongs)
               ..where((tbl) => tbl.id.isIn(chunk)))
             .go();
       }
     });
 
-    await _deleteLyricsBestEffort(missingIds);
-    return missingIds.length;
+    if (deletedIds.isNotEmpty) {
+      await _deleteLyricsBestEffort(deletedIds);
+    }
+
+    return MissingSongCleanupReport(
+      prunedCount: deletedIds.length,
+      skippedReferencedCount: skippedReferenced,
+      skippedInaccessibleCount: skippedInaccessible,
+      skippedErrorCount: skippedError,
+    );
+  }
+
+  Future<int> removeMissingSongs({
+    Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
+    bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
+  }) async {
+    final report = await removeMissingSongsDetailed(
+      checkStoragePermission: checkStoragePermission,
+      fileStatusProber: fileStatusProber,
+      force: force,
+      preserveReferencedSongs: preserveReferencedSongs,
+      scanCompleted: scanCompleted,
+    );
+    return report.prunedCount;
   }
 
   static const Set<String> _unknownTitles = {

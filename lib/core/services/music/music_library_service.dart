@@ -19,6 +19,20 @@ class MusicLibraryException implements Exception {
   String toString() => message;
 }
 
+class LibraryScanReport {
+  const LibraryScanReport({
+    required this.songs,
+    required this.scanCompleted,
+    this.usedNativeMediaStore = false,
+    this.cleanupReport,
+  });
+
+  final List<Song> songs;
+  final bool scanCompleted;
+  final bool usedNativeMediaStore;
+  final MissingSongCleanupReport? cleanupReport;
+}
+
 class MusicLibraryService {
   MusicLibraryService(
     this._songRepository, {
@@ -60,11 +74,11 @@ class MusicLibraryService {
     return Isolate.run(() {
       final result = <String, ({bool exists, int size})>{};
       for (final path in uniquePaths) {
+        RandomAccessFile? raf;
         try {
           final file = File(path);
           if (file.existsSync()) {
-            final raf = file.openSync(mode: FileMode.read);
-            raf.closeSync();
+            raf = file.openSync(mode: FileMode.read);
             var size = 0;
             try {
               size = file.lengthSync();
@@ -75,6 +89,10 @@ class MusicLibraryService {
           }
         } catch (_) {
           result[path] = (exists: false, size: 0);
+        } finally {
+          try {
+            raf?.closeSync();
+          } catch (_) {}
         }
       }
       return result;
@@ -111,11 +129,57 @@ class MusicLibraryService {
     return '';
   }
 
-  Future<List<Song>> scanDevice() async {
+  Future<bool> _hasStoragePermissionWithoutPrompt() async {
+    if (_checkPermission != null) {
+      return _checkPermission();
+    }
+    if (!(_isAndroidOverride ?? Platform.isAndroid)) return true;
+    try {
+      return await Permission.audio.isGranted ||
+          await Permission.storage.isGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<Song>> scanDevice({
+    bool pruneMissing = false,
+    bool Function()? isCancelled,
+    bool preserveReferencedSongs = true,
+    FileStatusProber? fileStatusProber,
+  }) async {
+    final report = await scanDeviceWithReport(
+      pruneMissing: pruneMissing,
+      isCancelled: isCancelled,
+      preserveReferencedSongs: preserveReferencedSongs,
+      fileStatusProber: fileStatusProber,
+    );
+    return report.songs;
+  }
+
+  Future<LibraryScanReport> scanDeviceWithReport({
+    bool pruneMissing = false,
+    bool Function()? isCancelled,
+    bool preserveReferencedSongs = true,
+    FileStatusProber? fileStatusProber,
+  }) async {
+    if (isCancelled?.call() == true) {
+      return const LibraryScanReport(
+        songs: <Song>[],
+        scanCompleted: false,
+      );
+    }
+
     final isAllowed = await requestMediaPermission();
     if (!isAllowed) {
       throw const MusicLibraryException(
         'Permission denied. Grant access to music files to scan your device.',
+      );
+    }
+    if (isCancelled?.call() == true) {
+      return const LibraryScanReport(
+        songs: <Song>[],
+        scanCompleted: false,
       );
     }
 
@@ -126,11 +190,40 @@ class MusicLibraryService {
             ? _nativeScanner()
             : _mediaScannerChannel
                 .invokeListMethod<dynamic>('scanDeviceAudio'));
+        if (isCancelled?.call() == true) {
+          return const LibraryScanReport(
+            songs: <Song>[],
+            scanCompleted: false,
+          );
+        }
         if (rawTracks != null && rawTracks.isNotEmpty) {
           final songs = await _mapNativeMediaStoreTracks(rawTracks);
+          if (isCancelled?.call() == true) {
+            return const LibraryScanReport(
+              songs: <Song>[],
+              scanCompleted: false,
+            );
+          }
           if (songs.isNotEmpty) {
             await _songRepository.upsertSongs(songs);
-            return songs;
+            MissingSongCleanupReport? cleanupReport;
+            if (pruneMissing && isCancelled?.call() != true) {
+              cleanupReport = await _songRepository.pruneMissingSongsAfterScan(
+                scanCompleted: true,
+                scannedIds: {for (final s in songs) s.id},
+                scannedPaths: {for (final s in songs) s.filePath},
+                isAuthoritativeMediaStoreScan: true,
+                checkStoragePermission: _hasStoragePermissionWithoutPrompt,
+                fileStatusProber: fileStatusProber,
+                preserveReferencedSongs: preserveReferencedSongs,
+              );
+            }
+            return LibraryScanReport(
+              songs: songs,
+              scanCompleted: true,
+              usedNativeMediaStore: true,
+              cleanupReport: cleanupReport,
+            );
           }
         }
         // Empty native MediaStore results fall through to on_audio_query_pluse fallback.
@@ -139,7 +232,8 @@ class MusicLibraryService {
       } on PlatformException catch (e) {
         if (e.code == 'PERMISSION_DENIED') {
           throw MusicLibraryException(
-            e.message ?? 'Permission denied. Grant access to music files to scan your device.',
+            e.message ??
+                'Permission denied. Grant access to music files to scan your device.',
           );
         }
         // Non-permission PlatformExceptions (e.g., SCAN_ERROR) fall back to on_audio_query_pluse.
@@ -154,6 +248,12 @@ class MusicLibraryService {
             uriType: UriType.EXTERNAL,
             ignoreCase: true,
           ));
+    if (isCancelled?.call() == true) {
+      return const LibraryScanReport(
+        songs: <Song>[],
+        scanCompleted: false,
+      );
+    }
 
     final candidatePaths = <String>[];
     for (final track in tracks) {
@@ -166,6 +266,12 @@ class MusicLibraryService {
     }
 
     final fileStats = await _batchStatFiles(candidatePaths);
+    if (isCancelled?.call() == true) {
+      return const LibraryScanReport(
+        songs: <Song>[],
+        scanCompleted: false,
+      );
+    }
 
     final songs = <Song>[];
     for (final track in tracks) {
@@ -190,10 +296,14 @@ class MusicLibraryService {
         final rawArtist = _trimOrEmpty(track.artist);
         final rawAlbum = _trimOrEmpty(track.album);
         final rawGenre = _trimOrEmpty(track.genre);
-        final title = rawTitle.isEmpty ? p.basenameWithoutExtension(fileName) : rawTitle;
-        final artist = rawArtist.isEmpty || rawArtist == '<unknown>' ? 'Unknown Artist' : rawArtist;
-        final album = rawAlbum.isEmpty || rawAlbum == '<unknown>' ? 'Unknown Album' : rawAlbum;
-        final genre = rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
+        final title =
+            rawTitle.isEmpty ? p.basenameWithoutExtension(fileName) : rawTitle;
+        final artist =
+            rawArtist.isEmpty || rawArtist == '<unknown>' ? 'Unknown Artist' : rawArtist;
+        final album =
+            rawAlbum.isEmpty || rawAlbum == '<unknown>' ? 'Unknown Album' : rawAlbum;
+        final genre =
+            rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
 
         songs.add(
           Song(
@@ -226,11 +336,36 @@ class MusicLibraryService {
       }
     }
 
+    if (isCancelled?.call() == true) {
+      return const LibraryScanReport(
+        songs: <Song>[],
+        scanCompleted: false,
+      );
+    }
+
     if (songs.isNotEmpty) {
       await _songRepository.upsertSongs(songs);
     }
 
-    return songs;
+    MissingSongCleanupReport? cleanupReport;
+    if (pruneMissing && isCancelled?.call() != true) {
+      cleanupReport = await _songRepository.pruneMissingSongsAfterScan(
+        scanCompleted: true,
+        scannedIds: {for (final s in songs) s.id},
+        scannedPaths: {for (final s in songs) s.filePath},
+        isAuthoritativeMediaStoreScan: false,
+        checkStoragePermission: _hasStoragePermissionWithoutPrompt,
+        fileStatusProber: fileStatusProber,
+        preserveReferencedSongs: preserveReferencedSongs,
+      );
+    }
+
+    return LibraryScanReport(
+      songs: songs,
+      scanCompleted: true,
+      usedNativeMediaStore: false,
+      cleanupReport: cleanupReport,
+    );
   }
 
   Future<List<Song>> _mapNativeMediaStoreTracks(List<dynamic> rawTracks) async {
@@ -453,11 +588,32 @@ class MusicLibraryService {
 
   Future<int> removeMissingSongs({
     Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
     bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
   }) =>
       _songRepository.removeMissingSongs(
         checkStoragePermission: checkStoragePermission,
+        fileStatusProber: fileStatusProber,
         force: force,
+        preserveReferencedSongs: preserveReferencedSongs,
+        scanCompleted: scanCompleted,
+      );
+
+  Future<MissingSongCleanupReport> removeMissingSongsDetailed({
+    Future<bool> Function()? checkStoragePermission,
+    FileStatusProber? fileStatusProber,
+    bool force = false,
+    bool preserveReferencedSongs = true,
+    bool? scanCompleted,
+  }) =>
+      _songRepository.removeMissingSongsDetailed(
+        checkStoragePermission: checkStoragePermission,
+        fileStatusProber: fileStatusProber,
+        force: force,
+        preserveReferencedSongs: preserveReferencedSongs,
+        scanCompleted: scanCompleted,
       );
 
   Future<int> deduplicateSongs() => _songRepository.deduplicateSongs();

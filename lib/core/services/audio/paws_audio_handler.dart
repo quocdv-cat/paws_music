@@ -459,9 +459,18 @@ class PawsAudioHandler extends BaseAudioHandler
         final bufferedDeltaMs =
             (state.bufferedPosition - prev.bufferedPosition).inMilliseconds.abs();
 
+        // While paused, propagate discrete position changes (e.g. cold-start
+        // queue/position restore or manual seek) immediately; only throttle
+        // continuous 5Hz position ticks during active playback.
+        final isDiscretePausedPositionUpdate =
+            !playing && !prev.playing && posDeltaMs > 0;
+
         // Suppress continuous 5Hz Binder position updates unless user sought /
         // playback jumped (>=1200ms skew) or 5s periodic drift anchor elapsed.
-        if (posDeltaMs < 1200 && bufferedDeltaMs < 2000 && elapsedMs < 5000) {
+        if (!isDiscretePausedPositionUpdate &&
+            posDeltaMs < 1200 &&
+            bufferedDeltaMs < 2000 &&
+            elapsedMs < 5000) {
           return;
         }
       }

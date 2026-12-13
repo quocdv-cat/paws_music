@@ -1371,7 +1371,10 @@ class SettingsScreen extends ConsumerWidget {
     try {
       final repository = ref.read(songRepositoryProvider);
       final service = MusicLibraryService(repository);
-      await service.scanDevice();
+      await service.scanDevice(
+        pruneMissing: true,
+        isCancelled: () => !context.mounted,
+      );
       invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
@@ -1474,7 +1477,7 @@ class SettingsScreen extends ConsumerWidget {
 
     if (confirmed == true) {
       final repo = ref.read(settingsRepositoryProvider);
-      final count = await repo.removeMissingSongs();
+      final report = await repo.removeMissingSongsDetailed();
       invalidateLibrarySongLists(ref);
       ref.invalidate(albumsListProvider);
       ref.invalidate(artistsListProvider);
@@ -1483,8 +1486,24 @@ class SettingsScreen extends ConsumerWidget {
       ref.invalidate(scannedFoldersProvider);
 
       if (context.mounted) {
+        final count = report.prunedCount;
+        final String message;
+        if (report.abortedReason == 'permission_denied') {
+          message =
+              'Storage permission is required before removing missing tracks';
+        } else if (report.abortedReason == 'storage_inaccessible') {
+          message =
+              'Cleanup paused: storage appears inaccessible (no tracks removed)';
+        } else if (report.skippedReferencedCount > 0) {
+          message =
+              'Pruned $count missing track${count == 1 ? '' : 's'} '
+              '(${report.skippedReferencedCount} in playlists/history preserved)';
+        } else {
+          message =
+              'Pruned $count missing track${count == 1 ? '' : 's'} from library';
+        }
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Pruned $count missing track${count == 1 ? '' : 's'} from library')),
+          SnackBar(content: Text(message)),
         );
       }
     }
