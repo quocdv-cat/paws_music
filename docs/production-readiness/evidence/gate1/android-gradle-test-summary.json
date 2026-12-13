@@ -1,0 +1,33 @@
+{
+  "date": "2026-12-12",
+  "command": "cd android && .\\gradlew.bat :app:testDebugUnitTest --rerun-tasks",
+  "exitCode": 0,
+  "build": "BUILD SUCCESSFUL; 207 actionable tasks, 207 executed",
+  "tests": 6.0,
+  "failures": 0.0,
+  "errors": 0.0,
+  "skipped": 0.0,
+  "testReports": [
+    {
+      "file": "TEST-com.example.paws_music.AudioEffectsManagerTest.xml",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "TEST-com.example.paws_music.MediaArtworkHelperTest.xml",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "TEST-com.example.paws_music.YouTubeLoginActivityHelperTest.xml",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ]
+}
