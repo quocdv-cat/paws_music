@@ -706,6 +706,84 @@ void main() {
         expect(player.currentEffectsStatus.equalizerSupported, isTrue);
       },
     );
+
+    test(
+      'pending Android just_audio play() persists wasPlaying=true immediately and pause() resolving play() never overwrites wasPlaying back to true',
+      () async {
+        final songs = [
+          _makeSong('pend_0', title: 'Pending Play Track'),
+          _makeSong('pend_1', title: 'Pending Play Next'),
+        ];
+        await songRepo.upsertSongs(songs);
+        player.queueSongHydrator = (ids) async {
+          final loaded = await songRepo.getSongsByIds(ids);
+          return {for (final s in loaded) s.id: s};
+        };
+
+        justAudioMock.holdPlayUntilPaused = true;
+        addTearDown(() {
+          justAudioMock.holdPlayUntilPaused = false;
+        });
+
+        await player.setQueue(songs, startIndex: 0);
+        final prefs = await SharedPreferences.getInstance();
+
+        // 1. Direct play(): future stays open like Android AudioPlayer.java,
+        //    yet player_saved_was_playing is ALREADY true while playing.
+        var playCompleted = false;
+        final playFuture = player.play().then((_) => playCompleted = true);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(playCompleted, isFalse);
+        expect(player.currentState.isPlaying, isTrue);
+        expect(prefs.getBool('player_saved_was_playing'), isTrue);
+
+        // Pausing completes the pending play() future and MUST keep
+        // player_saved_was_playing == false after playFuture unwinds.
+        await player.pause();
+        await playFuture.timeout(const Duration(seconds: 1));
+        expect(playCompleted, isTrue);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(prefs.getBool('player_saved_was_playing'), isFalse);
+
+        // 2. resumeOnStartup() with pending play(): same invariant holds.
+        final savedQueue = prefs.getString('player_saved_queue')!;
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': 0,
+          'player_saved_position_ms': 5000,
+          'player_saved_was_playing': true,
+        });
+        player.resetStartupFlagsForTest();
+        await player.applyPlaybackSettings(
+          resumePlayback: true,
+          autoPlay: true,
+          rememberQueue: true,
+          defaultShuffle: false,
+          defaultRepeat: 'off',
+          enableNotification: true,
+          markUserInteraction: false,
+        );
+        expect(await player.restorePersistedQueueIfNeeded(), isTrue);
+
+        var resumeCompleted = false;
+        final resumeFuture =
+            player.resumeOnStartup().then((_) => resumeCompleted = true);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        final resumePrefs = await SharedPreferences.getInstance();
+        expect(resumeCompleted, isFalse);
+        expect(player.currentState.isPlaying, isTrue);
+        expect(resumePrefs.getBool('player_saved_was_playing'), isTrue);
+
+        await player.pause();
+        await resumeFuture.timeout(const Duration(seconds: 1));
+        expect(resumeCompleted, isTrue);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(resumePrefs.getBool('player_saved_was_playing'), isFalse);
+      },
+    );
   });
 
   group('G1-CLEANUP: Safe scan-gated pruning & playlist/history protection', () {

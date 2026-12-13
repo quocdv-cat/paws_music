@@ -1190,6 +1190,7 @@ class AudioPlayerService {
   Future<void> play() async {
     _hasUserInteraction = true;
     _wasPlayingBeforeInterruption = false;
+    final interruptGen = _playbackInterruptGeneration;
     if (_isLoadingSource) {
       _playRequestedWhileLoading = true;
       return;
@@ -1202,24 +1203,47 @@ class AudioPlayerService {
       _pendingRestorePositionMs = null;
       final retryIndex = s.currentIndex.clamp(0, _queue.length - 1);
       await _loadIndex(retryIndex);
-      if (_isDisposed ||
+      if (interruptGen != _playbackInterruptGeneration ||
+          _isDisposed ||
           _queue.isEmpty ||
           _stateController.value.lastError != null) {
         return;
       }
       if (pendingPosMs != null && pendingPosMs > 0) {
         await seek(Duration(milliseconds: pendingPosMs));
-        if (_isDisposed || _queue.isEmpty) return;
+        if (interruptGen != _playbackInterruptGeneration ||
+            _isDisposed ||
+            _queue.isEmpty) {
+          return;
+        }
       }
     } else if (s.currentSong != null &&
         _player.processingState == ProcessingState.completed &&
         _queue.isNotEmpty) {
       await seek(Duration.zero);
-      if (_isDisposed || _queue.isEmpty) return;
+      if (interruptGen != _playbackInterruptGeneration ||
+          _isDisposed ||
+          _queue.isEmpty) {
+        return;
+      }
     }
     try {
-      await _player.play();
+      if (interruptGen != _playbackInterruptGeneration ||
+          _isDisposed ||
+          _queue.isEmpty) {
+        return;
+      }
+      // Persist BEFORE calling _player.play(): on Android, just_audio keeps
+      // AudioPlayer.play() pending until pause()/stop()/completion, so writing
+      // afterwards would miss active playback and overwrite pause()'s `false`.
       await _persistSavedWasPlaying(true);
+      if (interruptGen != _playbackInterruptGeneration ||
+          _isDisposed ||
+          _queue.isEmpty) {
+        await _persistSavedWasPlaying(false);
+        return;
+      }
+      await _player.play();
       if (!_isDisposed &&
           !_isLoadingSource &&
           !_isUpdatingSource &&
@@ -1648,6 +1672,7 @@ class AudioPlayerService {
       return;
     }
     _didStartupResume = true;
+    final interruptGen = _playbackInterruptGeneration;
 
     final s = _stateController.value;
     final current = s.currentSong;
@@ -1696,14 +1721,27 @@ class AudioPlayerService {
       }
 
       if (shouldAutoPlay &&
+          interruptGen == _playbackInterruptGeneration &&
           !_hasUserInteraction &&
           !_isDisposed &&
+          _queue.isNotEmpty &&
           _stateController.value.lastError == null &&
           _player.processingState != ProcessingState.idle) {
-        await _player.play();
+        // Persist BEFORE _player.play() because Android just_audio holds the
+        // play() future open until pause()/stop()/completion.
         await _persistSavedWasPlaying(true);
+        if (interruptGen != _playbackInterruptGeneration ||
+            _hasUserInteraction ||
+            _isDisposed ||
+            _queue.isEmpty) {
+          await _persistSavedWasPlaying(false);
+          return;
+        }
+        await _player.play();
       }
-    } catch (_) {}
+    } catch (_) {
+      unawaited(_persistSavedWasPlaying(false));
+    }
   }
 
   Future<void> next() async {
@@ -2601,9 +2639,17 @@ class AudioPlayerService {
 
       if (_playRequestedWhileLoading) {
         _playRequestedWhileLoading = false;
+        final playInterruptGen = _playbackInterruptGeneration;
         try {
+          await _persistSavedWasPlaying(true);
+          if (gen != _loadGeneration ||
+              playInterruptGen != _playbackInterruptGeneration ||
+              _isDisposed ||
+              _queue.isEmpty) {
+            await _persistSavedWasPlaying(false);
+            return;
+          }
           await _player.play();
-          unawaited(_persistSavedWasPlaying(true));
         } catch (e) {
           unawaited(_persistSavedWasPlaying(false));
           unawaited(
