@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,8 +6,11 @@ import 'package:audio_service/audio_service.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart'
+    show AndroidEqualizer, AndroidEqualizerBand, AndroidEqualizerParameters;
 import 'package:path/path.dart' as p;
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
+import 'package:paws_music/core/services/audio/equalizer_service.dart';
 import 'package:paws_music/core/services/audio/notification_artwork_resolver.dart';
 import 'package:paws_music/core/services/audio/paws_audio_handler.dart';
 import 'package:paws_music/core/services/database/app_database.dart';
@@ -49,6 +53,68 @@ Song _makeSong(
     playCount: 0,
     isFavorite: false,
   );
+}
+
+class _FakeAndroidEqualizerBand implements AndroidEqualizerBand {
+  _FakeAndroidEqualizerBand({
+    required this.index,
+    required this.centerFrequency,
+  });
+
+  @override
+  final int index;
+
+  @override
+  final double centerFrequency;
+
+  double appliedGain = 0.0;
+  int setGainCalls = 0;
+
+  @override
+  Future<void> setGain(double gain) async {
+    setGainCalls++;
+    appliedGain = gain;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeAndroidEqualizer extends AndroidEqualizer {
+  bool attached = false;
+  int setEnabledCalls = 0;
+  int parametersGetterCalls = 0;
+  bool? lastEnabled;
+  final List<_FakeAndroidEqualizerBand> fakeBands = List.generate(
+    5,
+    (i) => _FakeAndroidEqualizerBand(
+      index: i,
+      centerFrequency: const [60.0, 230.0, 910.0, 3600.0, 14000.0][i],
+    ),
+  );
+
+  @override
+  Future<void> setEnabled(bool enabled) async {
+    setEnabledCalls++;
+    lastEnabled = enabled;
+  }
+
+  @override
+  Future<AndroidEqualizerParameters> get parameters {
+    parametersGetterCalls++;
+    if (!attached) {
+      // Mirror real Android just_audio behavior prior to audio session
+      // attachment: AndroidEqualizer.parameters never completes until ready.
+      return Completer<AndroidEqualizerParameters>().future;
+    }
+    return Future<AndroidEqualizerParameters>.value(
+      AndroidEqualizerParameters(
+        minDecibels: -10.0,
+        maxDecibels: 10.0,
+        bands: fakeBands,
+      ),
+    );
+  }
 }
 
 void main() {
@@ -131,7 +197,8 @@ void main() {
         ];
         await songRepo.upsertSongs(songs);
 
-        // Simulate saved state before `am force-stop`: compact v2 JSON (songIds only).
+        // Simulate saved state before `am force-stop` while actively playing:
+        // compact v2 JSON (songIds only) + player_saved_was_playing = true.
         final savedPayload = jsonEncode(<String, dynamic>{
           'version': 2,
           'songIds': ['cold_0', 'cold_1', 'cold_2'],
@@ -140,6 +207,7 @@ void main() {
           'player_saved_queue': savedPayload,
           'player_saved_index': 1,
           'player_saved_position_ms': 25500,
+          'player_saved_was_playing': true,
         });
         final prefs = await SharedPreferences.getInstance();
 
@@ -331,6 +399,389 @@ void main() {
             )
             .timeout(const Duration(seconds: 1));
         expect(state.playing, isFalse);
+      },
+    );
+
+    test(
+      'pre-stop PAUSED (wasPlaying=false and absent default) with resumePlayback=true restores queue, track, and exact position in PAUSED state without auto-playing',
+      () async {
+        final songs = [
+          _makeSong('p_0', title: 'Paused First'),
+          _makeSong('p_1', title: 'Paused Active'),
+          _makeSong('p_2', title: 'Paused Next'),
+        ];
+        await songRepo.upsertSongs(songs);
+        player.queueSongHydrator = (ids) async {
+          final loaded = await songRepo.getSongsByIds(ids);
+          return {for (final s in loaded) s.id: s};
+        };
+
+        // 1. Live lifecycle: play() -> seek() -> pause() persists wasPlaying=false.
+        await player.setQueue(songs, startIndex: 1);
+        await player.play();
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('player_saved_was_playing'), isTrue);
+
+        await player.seek(const Duration(milliseconds: 6825));
+        await player.pause();
+        expect(prefs.getBool('player_saved_was_playing'), isFalse);
+        expect(prefs.getInt('player_saved_position_ms'), closeTo(6825, 100));
+
+        final savedQueue = prefs.getString('player_saved_queue')!;
+        final savedIdx = prefs.getInt('player_saved_index')!;
+        final savedPosMs = prefs.getInt('player_saved_position_ms')!;
+        final savedWasPlaying = prefs.getBool('player_saved_was_playing')!;
+
+        // Simulate `am force-stop` + cold launch with resumePlayback=true.
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': savedIdx,
+          'player_saved_position_ms': savedPosMs,
+          'player_saved_was_playing': savedWasPlaying,
+        });
+        player.resetStartupFlagsForTest();
+        await player.applyPlaybackSettings(
+          resumePlayback: true,
+          autoPlay: true,
+          rememberQueue: true,
+          defaultShuffle: false,
+          defaultRepeat: 'off',
+          enableNotification: true,
+          markUserInteraction: false,
+        );
+
+        final restored = await player.restorePersistedQueueIfNeeded();
+        expect(restored, isTrue);
+        expect(player.restoredWasPlayingOnStartup, isFalse);
+        expect(player.currentState.queue.map((s) => s.id).toList(), [
+          'p_0',
+          'p_1',
+          'p_2',
+        ]);
+        expect(player.currentState.currentIndex, equals(1));
+        expect(player.currentState.currentSong?.id, equals('p_1'));
+        expect(
+          player.currentState.position.inMilliseconds,
+          closeTo(6825, 100),
+        );
+        expect(player.currentState.isPlaying, isFalse);
+
+        justAudioMock.clearCalls();
+        await player.resumeOnStartup();
+        expect(justAudioMock.callsFor('play'), isEmpty);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(
+          player.currentState.position.inMilliseconds,
+          closeTo(6825, 100),
+        );
+
+        final pausedMediaState = await handler.playbackState.stream
+            .firstWhere(
+              (st) =>
+                  st.processingState == AudioProcessingState.ready &&
+                  (st.updatePosition.inMilliseconds - 6825).abs() < 150,
+            )
+            .timeout(const Duration(seconds: 1));
+        expect(pausedMediaState.playing, isFalse);
+
+        // 2. Absent player_saved_was_playing key must default to false (no auto-play).
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': savedIdx,
+          'player_saved_position_ms': 14200,
+        });
+        player.resetStartupFlagsForTest();
+        expect(await player.restorePersistedQueueIfNeeded(), isTrue);
+        expect(player.restoredWasPlayingOnStartup, isFalse);
+
+        justAudioMock.clearCalls();
+        await player.resumeOnStartup();
+        expect(justAudioMock.callsFor('play'), isEmpty);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(
+          player.currentState.position.inMilliseconds,
+          closeTo(14200, 100),
+        );
+
+        // 3. stop() also persists player_saved_was_playing = false.
+        await player.play();
+        final prefsAfterPlay = await SharedPreferences.getInstance();
+        expect(prefsAfterPlay.getBool('player_saved_was_playing'), isTrue);
+        await player.stop();
+        expect(prefsAfterPlay.getBool('player_saved_was_playing'), isFalse);
+      },
+    );
+
+    test(
+      'pre-stop PLAYING (wasPlaying=true) resumes only when resumePlayback=true and stays PAUSED when resumePlayback=false',
+      () async {
+        final songs = [
+          _makeSong('rp_0', title: 'Resume Track A'),
+          _makeSong('rp_1', title: 'Resume Track B'),
+        ];
+        await songRepo.upsertSongs(songs);
+        player.queueSongHydrator = (ids) async {
+          final loaded = await songRepo.getSongsByIds(ids);
+          return {for (final s in loaded) s.id: s};
+        };
+
+        // Case A: wasPlaying=true + resumePlayback=true -> auto-resumes playback.
+        await player.setQueue(songs, startIndex: 0);
+        await player.seek(const Duration(milliseconds: 9500));
+        await player.play();
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('player_saved_was_playing'), isTrue);
+        final savedQueue = prefs.getString('player_saved_queue')!;
+
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': 0,
+          'player_saved_position_ms': 9500,
+          'player_saved_was_playing': true,
+        });
+        player.resetStartupFlagsForTest();
+        await player.applyPlaybackSettings(
+          resumePlayback: true,
+          autoPlay: true,
+          rememberQueue: true,
+          defaultShuffle: false,
+          defaultRepeat: 'off',
+          enableNotification: true,
+          markUserInteraction: false,
+        );
+
+        expect(await player.restorePersistedQueueIfNeeded(), isTrue);
+        expect(player.restoredWasPlayingOnStartup, isTrue);
+        justAudioMock.clearCalls();
+        await player.resumeOnStartup();
+        expect(justAudioMock.callsFor('play'), isNotEmpty);
+
+        final playingState = await handler.playbackState.stream
+            .firstWhere((st) => st.playing)
+            .timeout(const Duration(seconds: 1));
+        expect(playingState.playing, isTrue);
+        expect(player.currentState.isPlaying, isTrue);
+
+        // Case B: wasPlaying=true + resumePlayback=false -> stays PAUSED.
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': 0,
+          'player_saved_position_ms': 9500,
+          'player_saved_was_playing': true,
+        });
+        player.resetStartupFlagsForTest();
+        await player.applyPlaybackSettings(
+          resumePlayback: false,
+          autoPlay: true,
+          rememberQueue: true,
+          defaultShuffle: false,
+          defaultRepeat: 'off',
+          enableNotification: true,
+          markUserInteraction: false,
+        );
+
+        expect(await player.restorePersistedQueueIfNeeded(), isTrue);
+        expect(player.restoredWasPlayingOnStartup, isTrue);
+        justAudioMock.clearCalls();
+        await player.resumeOnStartup();
+        expect(justAudioMock.callsFor('play'), isEmpty);
+        expect(player.currentState.isPlaying, isFalse);
+      },
+    );
+
+    test(
+      'startup hydration completes quickly without hanging on unattached AndroidEqualizer and applies deferred EQ once audio session is ready',
+      () async {
+        final songs = [
+          _makeSong('eq_0', title: 'EQ Startup Track'),
+          _makeSong('eq_1', title: 'EQ Next Track'),
+        ];
+        await songRepo.upsertSongs(songs);
+        player.queueSongHydrator = (ids) async {
+          final loaded = await songRepo.getSongsByIds(ids);
+          return {for (final s in loaded) s.id: s};
+        };
+
+        final fakeEq = _FakeAndroidEqualizer();
+        final playerId = justAudioMock.lastInitializedPlayerId!;
+        addTearDown(() {
+          justAudioMock.defaultAndroidAudioSessionId = 1;
+          player.configureAndroidEqualizerForTest(
+            equalizer: null,
+            clearAttachedSession: true,
+            resetPending: true,
+          );
+        });
+
+        // Simulate unattached Android audio session prior to source activation.
+        justAudioMock.defaultAndroidAudioSessionId = null;
+        justAudioMock.emitPlaybackEvent(
+          playerId,
+          processingStateIndex: 0,
+          androidAudioSessionId: null,
+          useDefaultAudioSessionId: false,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        player.configureAndroidEqualizerForTest(
+          equalizer: fakeEq,
+          clearAttachedSession: true,
+          resetPending: true,
+        );
+        expect(player.isAndroidEqualizerReadyForTest, isFalse);
+
+        const rockEq = EqualizerState(
+          enabled: true,
+          currentPreset: 'Rock',
+          bands: [4.0, 2.0, -1.0, 3.0, 5.0],
+        );
+
+        // Applying EQ before audio session attachment must NOT hang on
+        // AndroidEqualizer.parameters (2s timeout) and must defer cleanly.
+        final eqWatch = Stopwatch()..start();
+        await player.applyEqualizerState(rockEq);
+        eqWatch.stop();
+
+        expect(eqWatch.elapsedMilliseconds, lessThan(500));
+        expect(fakeEq.setEnabledCalls, equals(0));
+        expect(fakeEq.parametersGetterCalls, equals(0));
+        expect(player.hasDeferredEqualizerApplyForTest, isTrue);
+        expect(player.currentEffectsStatus.equalizerSupported, isTrue);
+
+        // Cold-start queue hydration must also complete rapidly without hanging.
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': jsonEncode(<String, dynamic>{
+            'version': 2,
+            'songIds': ['eq_0', 'eq_1'],
+          }),
+          'player_saved_index': 0,
+          'player_saved_position_ms': 4200,
+          'player_saved_was_playing': false,
+        });
+        player.resetStartupFlagsForTest();
+
+        final hydrateWatch = Stopwatch()..start();
+        final restored = await player.restorePersistedQueueIfNeeded();
+        hydrateWatch.stop();
+
+        expect(restored, isTrue);
+        expect(hydrateWatch.elapsedMilliseconds, lessThan(500));
+        expect(player.currentState.currentSong?.id, equals('eq_0'));
+        expect(player.currentState.isPlaying, isFalse);
+        expect(fakeEq.parametersGetterCalls, equals(0));
+
+        // Once Android audio session attaches, deferred EQ applies automatically.
+        fakeEq.attached = true;
+        justAudioMock.defaultAndroidAudioSessionId = 42;
+        final activePlayerId = justAudioMock.lastInitializedPlayerId!;
+        justAudioMock.emitPlaybackEvent(
+          activePlayerId,
+          processingStateIndex: 3,
+          updatePositionMicros: const Duration(milliseconds: 4200).inMicroseconds,
+          currentIndex: 0,
+          androidAudioSessionId: 42,
+          useDefaultAudioSessionId: false,
+        );
+
+        final deadline = DateTime.now().add(const Duration(seconds: 1));
+        while (player.hasDeferredEqualizerApplyForTest &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        expect(player.isAndroidEqualizerReadyForTest, isTrue);
+        expect(player.hasDeferredEqualizerApplyForTest, isFalse);
+        expect(fakeEq.setEnabledCalls, greaterThanOrEqualTo(1));
+        expect(fakeEq.lastEnabled, isTrue);
+        expect(fakeEq.parametersGetterCalls, greaterThanOrEqualTo(1));
+        expect(
+          fakeEq.fakeBands.map((b) => b.appliedGain).toList(),
+          equals([4.0, 2.0, -1.0, 3.0, 5.0]),
+        );
+        expect(player.currentEqualizerDeviceParams.hasProbedHardware, isTrue);
+        expect(player.currentEffectsStatus.equalizerSupported, isTrue);
+      },
+    );
+
+    test(
+      'pending Android just_audio play() persists wasPlaying=true immediately and pause() resolving play() never overwrites wasPlaying back to true',
+      () async {
+        final songs = [
+          _makeSong('pend_0', title: 'Pending Play Track'),
+          _makeSong('pend_1', title: 'Pending Play Next'),
+        ];
+        await songRepo.upsertSongs(songs);
+        player.queueSongHydrator = (ids) async {
+          final loaded = await songRepo.getSongsByIds(ids);
+          return {for (final s in loaded) s.id: s};
+        };
+
+        justAudioMock.holdPlayUntilPaused = true;
+        addTearDown(() {
+          justAudioMock.holdPlayUntilPaused = false;
+        });
+
+        await player.setQueue(songs, startIndex: 0);
+        final prefs = await SharedPreferences.getInstance();
+
+        // 1. Direct play(): future stays open like Android AudioPlayer.java,
+        //    yet player_saved_was_playing is ALREADY true while playing.
+        var playCompleted = false;
+        final playFuture = player.play().then((_) => playCompleted = true);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        expect(playCompleted, isFalse);
+        expect(player.currentState.isPlaying, isTrue);
+        expect(prefs.getBool('player_saved_was_playing'), isTrue);
+
+        // Pausing completes the pending play() future and MUST keep
+        // player_saved_was_playing == false after playFuture unwinds.
+        await player.pause();
+        await playFuture.timeout(const Duration(seconds: 1));
+        expect(playCompleted, isTrue);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(prefs.getBool('player_saved_was_playing'), isFalse);
+
+        // 2. resumeOnStartup() with pending play(): same invariant holds.
+        final savedQueue = prefs.getString('player_saved_queue')!;
+        await player.clearQueue();
+        SharedPreferences.setMockInitialValues({
+          'player_saved_queue': savedQueue,
+          'player_saved_index': 0,
+          'player_saved_position_ms': 5000,
+          'player_saved_was_playing': true,
+        });
+        player.resetStartupFlagsForTest();
+        await player.applyPlaybackSettings(
+          resumePlayback: true,
+          autoPlay: true,
+          rememberQueue: true,
+          defaultShuffle: false,
+          defaultRepeat: 'off',
+          enableNotification: true,
+          markUserInteraction: false,
+        );
+        expect(await player.restorePersistedQueueIfNeeded(), isTrue);
+
+        var resumeCompleted = false;
+        final resumeFuture =
+            player.resumeOnStartup().then((_) => resumeCompleted = true);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        final resumePrefs = await SharedPreferences.getInstance();
+        expect(resumeCompleted, isFalse);
+        expect(player.currentState.isPlaying, isTrue);
+        expect(resumePrefs.getBool('player_saved_was_playing'), isTrue);
+
+        await player.pause();
+        await resumeFuture.timeout(const Duration(seconds: 1));
+        expect(resumeCompleted, isTrue);
+        expect(player.currentState.isPlaying, isFalse);
+        expect(resumePrefs.getBool('player_saved_was_playing'), isFalse);
       },
     );
   });
