@@ -1,10 +1,10 @@
 # Paws Music — Workstream 5 Release Candidate Preparation & Verification Report
 
 **Repository:** `quocdv-cat/paws_music`  
-**Workstream Branch:** `hardening/phase-c-p2-debt` *(stacked on `origin/fix/gate1-queue-recovery-and-safe-cleanup` `d15448f` + merged `origin/docs/reconcile-gate1-evidence` `c436e55`; `origin/main` `56e35ee`)*  
-**Verification Date:** `2026-12-13` *(initial WS5 cryptographic verification `2026-12-12`; updated for PRs #8–#12 `v1.8.6+18` RC package)*  
+**Workstream Branch:** `chore/prepare-release-v1.8.6` *(branched from `origin/main` `e05af1a`; supersedes stacked PRs #8–#12 now merged to `main`)*  
+**Verification Date:** `2026-12-13` *(initial WS5 cryptographic verification `2026-12-12`; updated for `v1.8.6+18` version bump & Gate 1 hardware closure on `e05af1a`)*  
 **Published Release Verified:** `v1.8.5` (`1.8.5+17`, tag `v1.8.5` at `2ff5999`, signed OTA manifest at `2333db5`)  
-**Next Release Candidate Prepared:** `v1.8.6+18` *(Preparation Package Ready; Production Signing & OTA Manifest Signing **`BLOCKED`** per Stop Condition B)*  
+**Next Release Candidate Prepared:** `v1.8.6+18` *(`pubspec.yaml` bumped to `1.8.6+18`; Gate 1 **PASS**; Production Signing & OTA Manifest Signing remain **`BLOCKED`** per Stop Condition B)*  
 **Distribution Channel:** GitHub Releases (`app-release.apk`) + Ed25519 OTA ([`ADR-001`](../decisions/ADR-001-APPLICATION-IDENTITY.md) Option A — `com.example.paws_music`; Google Play ineligible)
 
 ---
@@ -17,8 +17,9 @@ Workstream 5 separates **cryptographic verification of the currently published `
 | :--- | :---: | :--- |
 | **`v1.8.5+17` Published Release Cryptographic Verification** | **`RELEASE_VERIFIED`** *(Artifacts & OTA)* | Downloaded official GitHub Release [`v1.8.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.5) assets (`app-release.apk`, `app-release.aab`, `SHA256SUMS.txt`) into an external temp folder (`%TEMP%\paws_v185_verify\`). Independently verified SHA-256 parity, APK `v2+v3` signing (`apksigner`), AAB signing (`jarsigner`/`keytool`), APK/AAB pinned production cert parity (`1d8fce67...2274`), Ed25519 `update/manifest.json` (`paws-ota-2026-01`, `expiresAt: 2027-03-12T00:00:00Z`), `41/41` OTA security/update unit tests, `6/6` Kotlin JUnit tests, and local fail-closed release signing. |
 | **`v1.8.4+16 -> v1.8.5+17` Physical In-Place Upgrade** | **`BLOCKED` / `UNVERIFIED`** | Physical Android 10 device `BAB00016546` (`vsmart Active 3`, historically running `v1.8.4+16`) disconnected via ADB before WS3/WS4 execution (`adb devices -l` empty; see [`WAVE3_PHYSICAL_VALIDATION_REPORT.md`](WAVE3_PHYSICAL_VALIDATION_REPORT.md) & [`PHASE_B_REVALIDATION_REPORT.md`](PHASE_B_REVALIDATION_REPORT.md)). Only `Pixel_6a` emulator (API 37) R8 APK install/boot (`versionCode=17`, `FATAL_COUNT=0`) is verified. |
-| **`v1.8.6+18` Candidate Signing & OTA Publication** | **`BLOCKED` (Stop Condition B)** | Authorized production `.jks` keystore credentials (GitHub Actions `production-release` environment `30254875862`) and offline Ed25519 private seed (`paws-ota-2026-01.ed25519.key`) are intentionally unavailable in the agent environment. Per Stop Condition B, no credentials were generated, `pubspec.yaml` remains `1.8.5+17`, and `update/manifest.json` remains untouched and cryptographically valid for `v1.8.5+17`. |
-| **Release Gates 1, 2, and 3** | **`FAIL`** | Unchanged. Gate 1 code fixes (`G1-PERM` in PR #9, `G1-QUEUE` & `G1-CLEANUP` in PR #11) and Phase C P2 fixes (`P2-7`, `P2-9`, `P2-10` in PR #12) pass host CI, while physical-device validation (`G1-PERM`/`G1-QUEUE`/`G1-CLEANUP` retest, `PHB-01`–`PHB-11`, `YTM-01`–`YTM-10`, `UPG-185`) and remaining backlog (`PROD-07`, `PROD-08`, `P2-8`, `P2-11`, `P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`) remain incomplete. |
+| **`v1.8.6+18` Candidate Signing & OTA Publication** | **`BLOCKED` (Stop Condition B)** | Authorized production `.jks` keystore credentials (GitHub Actions `production-release` environment `30254875862`) and offline Ed25519 private seed (`paws-ota-2026-01.ed25519.key`) are intentionally unavailable in the agent environment. Per Stop Condition B, `pubspec.yaml` is bumped to `1.8.6+18` for PR #13 release prep while `update/manifest.json` remains untouched and cryptographically valid for `v1.8.5+17` until maintainer `v1.8.6` tag/signing. |
+| **Release Gate 1 (Internal Testing)** | **`PASS`** | Gate 1 code fixes (`G1-PERM` in PR #9, `G1-QUEUE` & `G1-CLEANUP` + `d8967a6` cold-launch guard in PR #11) and Phase C P2 fixes (`P2-7`, `P2-9`, `P2-10` in PR #12) are merged into `origin/main` (`e05af1a`, `Android CI` [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) PASS, `401/401`, `67.78%`) and validated on physical Active 3 (`BAB00016546`) and Pixel 6a (`GR0812523261JE`). See [`GATE1_FINAL_CLOSURE_REPORT.md`](GATE1_FINAL_CLOSURE_REPORT.md) §11. |
+| **Release Gates 2 & 3 (Beta & Production)** | **`FAIL` / `BLOCKED`** | Physical-device Phase B playback/soak (`PHB-01`–`PHB-11`), Wave 3 live YTM/offline/upgrade (`YTM-01`–`YTM-10`, `UPG-185`, `REG-UPD-02`), remaining backlog (`PROD-07`, `PROD-08`, `P2-8`, `P2-11`, `P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`), and maintainer `v1.8.6+18` production/OTA signing remain incomplete. |
 
 ### Companion Verification Reports
 - **APK Cryptographic Verification:** [`APK_SIGNING_VERIFICATION.md`](APK_SIGNING_VERIFICATION.md)
@@ -70,7 +71,7 @@ Running `flutter pub outdated` on `2333db5` reported:
 
 ## 4. Next Release Candidate (`v1.8.6+18`) Preparation Package
 
-Per **Stop Condition B**, `v1.8.6+18` is prepared as an actionable maintainer handoff package without mutating `pubspec.yaml` (`1.8.5+17`) or breaking live `update/manifest.json` (`versionCode: 17`):
+Per **Stop Condition B**, `v1.8.6+18` is prepared on `chore/prepare-release-v1.8.6` (`pubspec.yaml` bumped to `1.8.6+18`, `CHANGELOG.md` updated to `[1.8.6+18]`) while keeping live `update/manifest.json` (`versionCode: 17`) untouched and cryptographically valid until maintainer signing:
 
 ### 4.1 Target Release Metadata
 - **Target `pubspec.yaml` version:** `1.8.6+18` *(strictly monotonic: `versionCode 18 > 17`)*
@@ -81,13 +82,13 @@ Per **Stop Condition B**, `v1.8.6+18` is prepared as an actionable maintainer ha
 - **Target OTA Key ID:** `paws-ota-2026-01` *(or dual-key bridge if rotating per [`docs/IN_APP_UPDATE_GUIDE.md`](../IN_APP_UPDATE_GUIDE.md) §6.1)*
 - **Target OTA Expiry Window:** `<= releaseDate + 90 days` UTC (`YYYY-MM-DDTHH:MM:SSZ`)
 
-### 4.2 Maintainer Execution Checklist (Required to Unblock `v1.8.6+18` & Gates 1–3)
-1. **Merge Hardening PRs (#9–#12) to `main`** (PRs #8 and #2–#7 are already merged into `main` `56e35ee`) and confirm green `Android CI` (`flutter analyze`, full Flutter test suite incl. `gate1_queue_cleanup_test.dart` & `phase_c_p2_debt_test.dart`, `>= 60%` `check_coverage.py` gate, `8/8` Python `unittest`, `6/6` Kotlin JUnit, debug APK, fail-closed release guard). Zero Drift schema migration is required (`schemaVersion` remains `3`).
-2. **Execute Blocked Physical-Device Validation (Stop Condition A):**
-   - **Gate 1 Hardware Retest (`BAB00016546`, Android 10):** Validate `G1-PERM` (revoked permission UI hides local files without deleting rows), `G1-QUEUE` (cold launch after `am force-stop` restores compact v2 queue + MediaSession), `G1-CLEANUP` (safe missing-file cleanup protects playlist/history rows), and PR #8 background/wakelock fixes.
-   - **Gate 2 / Gate 3 Hardware Validation:** Reconnect `BAB00016546` (plus a second Android 13–15 device for Gate 2), run [`WAVE3_PHYSICAL_VALIDATION_PLAN.md`](WAVE3_PHYSICAL_VALIDATION_PLAN.md) (`UPG-185`, `YTM-01`–`YTM-10`) and [`PHASE_B_REVALIDATION_PLAN.md`](PHASE_B_REVALIDATION_PLAN.md) (`PHB-01`–`PHB-11`) + TalkBack (`REG-A11-02`).
-3. **Bump Version & Changelog:** Update `pubspec.yaml` to `version: 1.8.6+18` and promote `[Unreleased]` entries in `CHANGELOG.md` to `## [1.8.6+18]`.
-4. **Trigger Authorized Production Signing (Stop Condition B):** Push annotated tag `v1.8.6` and manually approve the `production-release` deployment gate (`30254875862`) in `.github/workflows/android-release.yml`.
+### 4.2 Maintainer Execution Checklist (Status for `v1.8.6+18` & Gates 1–3)
+1. **Merge Hardening PRs (#8–#12) to `main` — DONE (`e05af1a`):** PRs #8 (`46cf6a0`), #9 (`233e601`), #10 (`4269fac`), #11 (`510dd61` incl. `d8967a6`), and #12 (`e05af1a`) are merged to `main` with `Android CI` [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) **PASS** (`401/401` tests, `67.78%` coverage, `6/6` Kotlin JUnit, `8/8` Python `unittest`, fail-closed signing guard). Zero Drift schema migration (`schemaVersion` remains `3`).
+2. **Execute Physical-Device Validation (Gate 1 DONE; Gate 2/3 Remaining):**
+   - **Gate 1 Hardware Closure — PASS (`BAB00016546` & `GR0812523261JE`):** Active 3 passed `G1-PERM`, `G1-CLEANUP`, and PR #8 Screen-OFF/Deep-Doze auto-advance; Pixel 6a re-verified `origin/main` `e05af1a` Case A/B/C cold-launch queue restore (`PAUSED` stays `PAUSED`, `PLAYING` auto-resumes, `0` `AndroidEqualizer` timeouts).
+   - **Gate 2 / Gate 3 Hardware Validation — BLOCKED:** Connect physical devices, run [`WAVE3_PHYSICAL_VALIDATION_PLAN.md`](WAVE3_PHYSICAL_VALIDATION_PLAN.md) (`UPG-185`, `YTM-01`–`YTM-10`) and [`PHASE_B_REVALIDATION_PLAN.md`](PHASE_B_REVALIDATION_PLAN.md) (`PHB-01`–`PHB-11`) + TalkBack (`REG-A11-02`).
+3. **Bump Version & Changelog — DONE (`chore/prepare-release-v1.8.6`):** Updated `pubspec.yaml` to `version: 1.8.6+18` and promoted entries in `CHANGELOG.md` to `## [1.8.6+18]`.
+4. **Trigger Authorized Production Signing (Maintainer Only — Stop Condition B):** After merging PR #13, push annotated tag `v1.8.6` and manually approve the `production-release` deployment gate (`30254875862`) in `.github/workflows/android-release.yml`.
 5. **Verify Signed Release Assets:** Download `app-release.apk`, `app-release.aab`, and `SHA256SUMS.txt` from GitHub Release `v1.8.6`; confirm `apksigner` (`v2=true, v3=true`, `1d8fce67...2274`), `jarsigner`/`keytool` parity, and exact APK `fileSize` + `sha256`.
 6. **Sign & Verify `update/manifest.json` Offline:**
    ```powershell
@@ -125,7 +126,8 @@ Per **Stop Condition B**, `v1.8.6+18` is prepared as an actionable maintainer ha
 | **WS5** | `release/candidate-preparation` | [#6](https://github.com/quocdv-cat/paws_music/pull/6) *(merged)* | `e16a80a` (`dd16e21`) | [`#48969988420`](https://github.com/quocdv-cat/paws_music/actions/runs/48969988420) (`success`) |
 | **WS6** | `audit/final-production-readiness` | [#7](https://github.com/quocdv-cat/paws_music/pull/7) *(merged)* | `56e35ee` | [`#48970694754`](https://github.com/quocdv-cat/paws_music/actions/runs/48970694754) (`success`) |
 | **Foreground/Wakelock** | `bugfix/background-transition-foreground-wakelock` | [#8](https://github.com/quocdv-cat/paws_music/pull/8) *(merged)* | `46cf6a0` | [`#48981181616`](https://github.com/quocdv-cat/paws_music/actions/runs/48981181616) (`success`) |
-| **Gate 1 Stage 1 (Code)** | `fix/gate1-permission-ui-and-test-stability` | [#9](https://github.com/quocdv-cat/paws_music/pull/9) | `b50ba3b` | [`#49079009693`](https://github.com/quocdv-cat/paws_music/actions/runs/49079009693) (`success`) |
-| **Gate 1 Stage 1 (Docs)** | `docs/reconcile-gate1-evidence` | [#10](https://github.com/quocdv-cat/paws_music/pull/10) | `c436e55` | [`#49079404888`](https://github.com/quocdv-cat/paws_music/actions/runs/49079404888) (`success`) |
-| **Gate 1 Stage 2 (Queue/Cleanup)** | `fix/gate1-queue-recovery-and-safe-cleanup` | [#11](https://github.com/quocdv-cat/paws_music/pull/11) | `d15448f` | [`#49081582085`](https://github.com/quocdv-cat/paws_music/actions/runs/49081582085) (`success`) |
-| **Phase C P2 Debt & RC Prep** | `hardening/phase-c-p2-debt` | *Pending PR #12* | *This branch* | *Pending push* |
+| **Gate 1 Stage 1 (Code)** | `fix/gate1-permission-ui-and-test-stability` | [#9](https://github.com/quocdv-cat/paws_music/pull/9) *(merged `233e601`)* | `b50ba3b` | [`#49079009693`](https://github.com/quocdv-cat/paws_music/actions/runs/49079009693) (`success`) |
+| **Gate 1 Stage 1 (Docs)** | `docs/reconcile-gate1-evidence` | [#10](https://github.com/quocdv-cat/paws_music/pull/10) *(merged `4269fac`)* | `c436e55` | [`#49079404888`](https://github.com/quocdv-cat/paws_music/actions/runs/49079404888) (`success`) |
+| **Gate 1 Stage 2 (Queue/Cleanup + Cold Guard)** | `fix/gate1-queue-recovery-and-safe-cleanup` | [#11](https://github.com/quocdv-cat/paws_music/pull/11) *(merged `510dd61`)* | `d15448f` + `d8967a6` | [`#49081582085`](https://github.com/quocdv-cat/paws_music/actions/runs/49081582085) + [`#49098299086`](https://github.com/quocdv-cat/paws_music/actions/runs/49098299086) + [`#49099672455`](https://github.com/quocdv-cat/paws_music/actions/runs/49099672455) (`success`) |
+| **Phase C P2 Debt & RC Prep** | `hardening/phase-c-p2-debt` | [#12](https://github.com/quocdv-cat/paws_music/pull/12) *(merged `e05af1a`)* | `2f8e19f` + `67ec0b0` | [`#49085225801`](https://github.com/quocdv-cat/paws_music/actions/runs/49085225801) + [`#49099762959`](https://github.com/quocdv-cat/paws_music/actions/runs/49099762959) + [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) (`success`) |
+| **Gate 1 Closure & `v1.8.6+18` Prep** | `chore/prepare-release-v1.8.6` | *PR #13* | *This branch* | *Pending push* |

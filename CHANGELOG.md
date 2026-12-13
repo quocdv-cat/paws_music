@@ -8,18 +8,36 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-- Reconciled Stage 0 baseline and Workstream 1 documentation (`docs/production-readiness/BASELINE_REPORT.md`, `WORKSTREAM_1_DOCUMENTATION_REPORT.md`, and governance ledgers) against `main` `2333db5` (`v1.8.5+17`).
-- Enforced CI coverage threshold (`>= 60.0%` raw `coverage/lcov.info` via `scripts/ci/check_coverage.py`, `8` Python `unittest` cases in `scripts/ci/test_check_coverage.py`, `if: ${{ !cancelled() }}` + `if-no-files-found: warn` in `.github/workflows/android-ci.yml`, `60% -> 70% -> 80%` ladder in `docs/production-readiness/WORKSTREAM_2_COVERAGE_REPORT.md`; `PROD-13` remains `FIXED_PENDING_TEST` pending CI `integration_test`).
-- Completed Workstream 3 (`docs/production-readiness/WAVE3_PHYSICAL_VALIDATION_PLAN.md`, `WAVE3_PHYSICAL_VALIDATION_REPORT.md`) and Workstream 4 (`PHASE_B_REVALIDATION_PLAN.md`, `PHASE_B_REVALIDATION_REPORT.md`) under Stop Condition A (`BAB00016546` disconnected via ADB; `YTM-01`–`YTM-10` & `PHB-01`–`PHB-11` honestly marked `BLOCKED` / `UNVERIFIED`).
-- Completed Workstream 5 release verification & `v1.8.6+18` candidate preparation (`docs/production-readiness/RELEASE_CANDIDATE_REPORT.md`, `APK_SIGNING_VERIFICATION.md`, `AAB_SIGNING_VERIFICATION.md`, `OTA_VALIDATION_REPORT.md`): independently verified published `v1.8.5+17` APK (`v2+v3`), AAB signer parity (`1d8fce67...2274`), `SHA256SUMS.txt`, live Ed25519 `update/manifest.json` (`paws-ota-2026-01`, `expiresAt: 2027-03-12T00:00:00Z`), `41/41` OTA tests, and fail-closed Gradle signing; marked `v1.8.6+18` production signing & OTA manifest signing `BLOCKED` per Stop Condition B without modifying `pubspec.yaml` or `update/manifest.json`.
-- Completed Workstream 6 final production readiness audit (`docs/production-readiness/FINAL_PRODUCTION_READINESS_AUDIT.md`) reconciling all 75 findings (`37 VERIFIED`, `2 ACCEPTED_RISK`, `23 FIXED_PENDING_TEST`, `1 IN_PROGRESS`, `12 OPEN`), Waves 0–4, security/OTA controls, coverage/performance posture, and Release Gates 1–3 (`FAIL` / `NOT READY`).
-- Reconciled Gate 1 closure revalidation evidence (`docs/production-readiness/GATE1_FINAL_CLOSURE_REPORT.md`, `GATE1_RECOVERY_FINAL_REPORT.md`, and `docs/production-readiness/evidence/gate1/*.json`, PR #10 `c436e55` CI `#49079404888` PASS) and implemented Gate 1 fixes: permission-aware non-destructive local files UI + test stability (PR #9 `b50ba3b`, CI `#49079009693` PASS) and cold-launch compact v2 queue recovery (`G1-QUEUE`) + scan-completion & permission-gated deleted-file cleanup protecting playlist/history metadata (`G1-CLEANUP`, PR #11 `d15448f`, CI `#49081582085` PASS, `390/390`); all Gate 1 code fixes await physical-device retest on Active 3.
-- Hardened Phase C P2 debt & updated `v1.8.6+18` RC preparation package (PR #12 `hardening/phase-c-p2-debt`, zero Drift schema migration & zero `pubspec.yaml`/`update/manifest.json` mutations):
+- Pending Gate 2/3 Phase B physical playback & hardware soak validation (`PHB-01`–`PHB-11`), Wave 1/2B/3/4 hardware checks (`YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16`, `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13`, `PROD-11`, `PROD-12`), `PROD-07` dependency migrations, `PROD-08` refactoring, remaining Wave 2B DB/cache items (`P2-8`, `P2-11`, `P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`), and maintainer-authorized `v1.8.6` production signing + Ed25519 `update/manifest.json` signing (Stop Condition B).
+
+---
+
+## [1.8.6+18] — 2026-12-13 *(Release Candidate Prepared; Gate 1 PASS; Tag/Release/OTA Signing Gated)*
+
+**Base `main` Commit:** `e05af1a` (merging PRs #8–#12; `Android CI` [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) **PASS**, `401/401` Flutter tests, `67.78%` coverage) | **Target Version:** `1.8.6+18` (`pubspec.yaml`; `update/manifest.json` preserved at signed `v1.8.5+17` until maintainer `v1.8.6` tag/signing)
+
+### Added
+- **Governance, Coverage Enforcement & Audit Reports (PRs #2–#7, #10):**
+  - Reconciled Stage 0 baseline and Workstream 1–6 reports (`docs/production-readiness/BASELINE_REPORT.md`, `WORKSTREAM_1_DOCUMENTATION_REPORT.md`, `WORKSTREAM_2_COVERAGE_REPORT.md`, `WAVE3_PHYSICAL_VALIDATION_PLAN.md`/`REPORT.md`, `PHASE_B_REVALIDATION_PLAN.md`/`REPORT.md`, `RELEASE_CANDIDATE_REPORT.md`, `APK_SIGNING_VERIFICATION.md`, `AAB_SIGNING_VERIFICATION.md`, `OTA_VALIDATION_REPORT.md`, `FINAL_PRODUCTION_READINESS_AUDIT.md`, `GATE1_FINAL_CLOSURE_REPORT.md`, `GATE1_RECOVERY_FINAL_REPORT.md`, and `docs/production-readiness/evidence/gate1/*.json`).
+  - Enforced CI line coverage threshold (`>= 60.0%` raw `coverage/lcov.info` via `scripts/ci/check_coverage.py`, `8` Python `unittest` cases in `scripts/ci/test_check_coverage.py`, `if: ${{ !cancelled() }}` + `if-no-files-found: warn` in `.github/workflows/android-ci.yml`).
+  - Published version-pinned `docs/production-readiness/PROD07_DEPENDENCY_MIGRATION_PLAN.md` (`sqlite3_flutter_libs: ^0.6.0+eol` empty-stub removal track & `on_audio_query_pluse: ^3.0.7` post-`REG-STG-02` retirement track) and documented `P2-8` deferral to `schemaVersion 3 -> 4` paired with `P2-14` (`PR #12`).
+- **Regression Coverage (PRs #9, #11, #12):**
+  - Added EN/VI permission-aware library UI widget tests (`test/screens_widget_test.dart`), `test/gate1_queue_cleanup_test.dart` (cold-launch v2 queue recovery, MediaSession sync, `wasPlaying` guard, and safe missing-file cleanup), and `test/phase_c_p2_debt_test.dart` (`P2-7`, `P2-9`, `P2-10`).
+
+### Fixed & Hardened
+- **Background Foreground Service & Wakelock Retention (PR #8 `46cf6a0`, CI `#48981181616`):**
+  - Kept foreground service and wakelock alive across track transitions (validated on physical Active 3 under Screen OFF + battery unplugged + Deep Doze with `isForeground=true` and seamless auto-advance).
+- **Gate 1 Permission UI, Queue Recovery & Safe Cleanup (PR #9 `233e601`, PR #11 `510dd61` incl. `d8967a6`):**
+  - Added permission-aware non-destructive local files UI (`saved · access off` / `MediaStore access is off` + `Grant access and rescan` without exposing cached device rows when permission is revoked) and stabilized metadata/fade timing tests (`PROD-03`).
+  - Fixed cold-launch compact v2 queue restoration (`G1-QUEUE`), scan-completion & permission-gated deleted-file cleanup protecting playlist/history metadata (`G1-CLEANUP`), `wasPlaying` persistence before `await _player.play()` with interrupt guards (eliminating unexpected cold-launch auto-play from `PAUSED`), and deferred `AndroidEqualizer` initialization until audio session readiness (eliminating the `2 s` startup `TimeoutException`).
+- **Phase C P2 Debt Hardening (PR #12 `e05af1a`):**
   - `P2-7`: Enforced `1 <= version <= currentBackupVersion` in `BackupService.restoreFromJsonString`, sanitized restored `equalizer` JSON via `EqualizerState.fromJson()`, validated/clamped restored `SharedPreferences` settings, switched `.lrc` restores to atomic temp-file rename, and added `songMetadata` tag export/restore.
   - `P2-9`: Rewrote `AlbumRepository.searchAlbums` and `ArtistRepository.searchArtists` using SQLite `WHERE ... ESCAPE '\' GROUP BY ... ORDER BY LOWER(...) ASC LIMIT ?`.
   - `P2-10`: Bounded `HistoryRepository.getHistoryEntriesByPeriod` (`defaultHistoryPageLimit = 500`, `limit`/`offset`, SQL inner join) and pushed `getListeningInsights` daily buckets, peak hour, and distinct active days into SQLite `strftime` + `GROUP BY` aggregations.
-  - `PROD-07`: Published version-pinned `docs/production-readiness/PROD07_DEPENDENCY_MIGRATION_PLAN.md` (`sqlite3_flutter_libs: ^0.6.0+eol` empty-stub removal track & `on_audio_query_pluse: ^3.0.7` post-`REG-STG-02` retirement track) and documented `P2-8` deferral to `schemaVersion 3 -> 4` paired with `P2-14`.
-- Pending physical-device Gate 1 retest (`G1-PERM`, `G1-QUEUE`, `G1-CLEANUP`), Phase B playback & hardware soak validation (`PHB-01`–`PHB-11`), Wave 1/2B/3/4 hardware checks (`YTM-01`, `YTM-03`, `YTM-07`, `YTM-11`, `YTM-14`, `YTM-16`, `P1-1`–`P1-6`, `P1-8`, `P1-9`, `P2-1`, `P2-2`, `P2-4`–`P2-6`, `P2-13`, `PROD-11`, `PROD-12`), `PROD-07` dependency migrations, `PROD-08` refactoring, and remaining Wave 2B DB/cache items (`P2-8`, `P2-11`, `P2-12`, `P2-14`, `P2-15`, `P3-1`, `P3-3`, `P3-4`).
+
+### Gate 1 Physical Verification & Release Posture
+- **Gate 1 — Internal Testing (`PASS`):** Verified on physical `vsmart Active 3` (`BAB00016546`, Android 10 / API 29: `G1-PERM` PASS, `G1-CLEANUP` 33/33 retention PASS, PR #8 Screen-OFF + Deep Doze auto-advance PASS) and physical `Pixel 6a` (`GR0812523261JE`, Android 17 / API 37 on `origin/main` `e05af1a`: Case A pre-stop `PAUSED` cold launch stayed `PAUSED(2)` across `T+2s..T+12s` and resumed cleanly; Case B pre-stop `PLAYING` cold launch auto-resumed cleanly; Case C cleanup PASS; `0` `AndroidEqualizer` timeouts/warnings and `0` `FATAL EXCEPTION`).
+- **Gate 2 & Gate 3 (`FAIL / BLOCKED`):** Live YTM/Phase B hardware validation and maintainer `v1.8.6` release/OTA signing remain pending under Stop Conditions A & B.
 
 ---
 
