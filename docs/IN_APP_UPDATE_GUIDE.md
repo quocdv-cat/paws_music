@@ -1,7 +1,7 @@
 # In-App OTA Update & Signing Key Governance Guide — Paws Music
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `1.8.4+16` (`OTA Stage 2 Active`)  
+**Current Version:** `1.8.5+17` (`OTA Stage 2 Active`, `main` `2333db5`)  
 **Distribution Channel:** GitHub Releases (`app-release.apk`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -45,24 +45,24 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Musi
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`79.1 MB`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`79,281,532` bytes / `~79.3 MB` in `v1.8.5`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (live `v1.8.4+16` example structure):
+Current schema in [`update/manifest.json`](../update/manifest.json) (live `v1.8.5+17` structure):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 16,
-  "versionName": "1.8.4",
+  "versionCode": 17,
+  "versionName": "1.8.5",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.4/app-release.apk",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.5/app-release.apk",
   "sha256": "<64_HEX_CHARACTERS>",
-  "fileSize": 79146966,
+  "fileSize": 79281532,
   "releaseDate": "2026-12-12",
   "expiresAt": "2027-03-12T00:00:00Z",
   "changelog": [
@@ -158,14 +158,13 @@ If a private `.ed25519.key` seed is suspected compromised:
 ## 7. APK Download, Verification, Rollback & Recovery
 
 ### 7.1 Client Download & Install Flow
-1. `AppUpdateService.downloadAndVerifyApk` validates `manifest.versionCode > current.versionCode`, URL allowlist, and `fileSize <= 250 MB`.
-2. Clears stale `*.staging.apk` files, then checks free space via `getAvailableStorageBytes` requiring `fileSize + 20 MB` buffer (`insufficientStorage` if unknown or short).
+1. `AppUpdateService.downloadAndVerifyApk` validates `manifest.versionCode > current.versionCode`, URL allowlist, and `fileSize <= 250 MB` (`maxApkSizeBytes`).
+2. Clears stale `*.staging.apk` / `*.part` files, then checks free space via `getAvailableStorageBytes` requiring `fileSize + 20 MB` buffer (`insufficientStorage` if unknown or short).
 3. Streams APK to `<temp>/updates/paws_music_v<versionCode>_<ts>.staging.apk`, computes SHA-256 in a background `Isolate.run`, and deletes the file immediately on mismatch (`checksumMismatch`).
-4. Calls `MainActivity.verifyApkPackage` -> `verifyApkInternal`:
-   - Verifies `archiveInfo.packageName == applicationContext.packageName` (`com.example.paws_music`).
-   - Verifies signing certificate SHA-256 digests match the currently installed app.
-   - Verifies `apkVersionCode == manifest.versionCode` and `> currentVersion.versionCode`.
-5. Launches `ACTION_VIEW` via `${packageName}.app_updater.fileprovider` (`res/xml/file_paths.xml`).
+4. Calls `MainActivity.verifyApkPackage` -> `verifyApkInternal` and validates in Dart + Kotlin:
+   - `MainActivity.verifyApkInternal` verifies `archiveInfo.packageName == applicationContext.packageName` (`com.example.paws_music`) and signing certificate SHA-256 digests match the currently installed app.
+   - `AppUpdateService._verifyApkChecksumAndPackage` verifies `apkVersionCode == manifest.versionCode` and `> currentVersion.versionCode`, then promotes the verified file to `<temp>/updates/paws_music_v<versionCode>.apk` and deletes obsolete APKs.
+5. Launches `ACTION_VIEW` via `${packageName}.app_updater.fileprovider` (`android/app/src/main/res/xml/update_file_paths.xml`).
 
 ### 7.2 Rollback Limitations & Roll-Forward Recovery
 - **Downgrades are blocked at three layers:** Android `PackageManager` forbids installing a lower `versionCode` over a higher one without uninstalling (which wipes app data), `MainActivity.verifyApkInternal` / `AppUpdateService` enforce strictly higher `versionCode`, and `app_update_max_seen_version_code` blocks replaying older manifests.
@@ -181,7 +180,7 @@ If a private `.ed25519.key` seed is suspected compromised:
 
 | Error / Code | Cause | Resolution |
 | :--- | :--- | :--- |
-| `missing_expires_at` | `requireExpiresAt: true` (`v1.8.4+16`) rejected manifest lacking `expiresAt` | Re-sign `update/manifest.json` with `tool/sign_ota_manifest.dart sign` |
+| `missing_expires_at` | `requireExpiresAt: true` (enforced since `v1.8.4+16`) rejected manifest lacking `expiresAt` | Re-sign `update/manifest.json` with `tool/sign_ota_manifest.dart sign` |
 | `expires_at_exceeds_policy` | `expiresAt` is `> 90` days after `releaseDate` | Set `--expires-at` within `90` days UTC of `releaseDate` |
 | `manifest_expired` | Current UTC time is past `expiresAt` (or device clock is wrong) | Re-sign `update/manifest.json` with a fresh 90-day window; check device UTC time |
 | `unknown_key_id` / `key_revoked` | `signingKeyId` missing from `OtaKeyRing.pinnedProductionKeys` or listed in `revokedProductionKeyIds` | Sign with active pinned key or update binary keyring |

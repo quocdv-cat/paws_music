@@ -20,7 +20,7 @@
 
 **Pawse** (`com.example.paws_music`) is a hybrid offline and YouTube Music player for Android built with **Flutter**, **Riverpod 3**, **Drift v3 (SQLite)**, **`just_audio`**, and **`audio_service`**. Designed around a dark-OLED **Square Liquid Glass** aesthetic with bundled **Google Sans** typography and full **English / Tiếng Việt** localization, it unifies local audio playback, authenticated YouTube Music streaming, live Radio, synced LrcLib karaoke lyrics, accurate 4-field track Credits, a 5-band hardware equalizer with auto-headroom protection, and Ed25519-signed in-app OTA updates.
 
-> **Distribution Model (`v1.8.5+17`):** Distributed via signed GitHub Releases (`APK` + `AAB`) using application ID `com.example.paws_music` with in-app Ed25519 OTA updates. Release builds enforce **R8 code/resource shrinking**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
+> **Distribution Model (`v1.8.5+17` / `main` `2333db5`):** Distributed via signed GitHub Releases (`APK` + `AAB`, tag `v1.8.5`) using application ID `com.example.paws_music` with in-app Ed25519 OTA updates. Release builds enforce **R8 code/resource shrinking**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days). Physical-device Phase B playback & hardware soak validation remains pending (`UNVERIFIED`).
 
 ---
 
@@ -150,7 +150,8 @@ paws_music/
 │   ├── repositories/                         # Drift & settings repositories
 │   ├── screens/                              # Home, Explore, Radio, Library, Search, Player, Settings, Playlists, Details
 │   └── widgets/                              # GlassContainer, MiniPlayer, ArtworkImage, UpdateDialog, etc.
-├── test/                                     # Unit, widget, security, audio/DSP, DB scaling & YTM tests
+├── test/                                     # 39 Dart test files (unit, widget, security, audio/DSP, DB scaling, A11y & YTM)
+├── integration_test/                         # Flutter integration smoke tests (app_smoke_test.dart)
 ├── tool/sign_ota_manifest.dart               # Offline Ed25519 OTA manifest signing & verification CLI
 ├── update/manifest.json                      # Live Ed25519-signed OTA manifest (expiresAt <= 90d)
 └── pubspec.yaml                              # Dependencies, version (1.8.5+17), assets & GoogleSans font config
@@ -184,3 +185,4 @@ dart run tool/sign_ota_manifest.dart verify --manifest update/manifest.json --pu
 - **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Package ID decision (`com.example.paws_music`) and GitHub APK vs Google Play Store policy boundaries
 - **[ADR-002: Dependency & Toolchain Strategy](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md)** — Roadmap for `sqlite3_flutter_libs`, `on_audio_query_pluse`, and Android AGP/`compileSdk` alignment
 - **[Audit & Remediation Governance System](docs/audits/README.md)** — Phase A–E audit reports (`phase-reports/`), [Findings Register](docs/audits/remediation/FINDINGS_REGISTER.md), [Remediation Roadmap](docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md), [Regression Test Matrix](docs/audits/remediation/REGRESSION_TEST_MATRIX.md), [Release Acceptance Checklist](docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md), and [Audit Archive Policy](docs/audits/archive/README.md)
+- **[Production-Readiness Reports](docs/production-readiness/BASELINE_REPORT.md)** — `v1.8.5+17` Baseline Report and Workstream remediation/verification reports
