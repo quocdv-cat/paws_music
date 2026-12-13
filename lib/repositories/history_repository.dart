@@ -67,6 +67,8 @@ class ListeningInsights {
 }
 
 class HistoryRepository {
+  static const int defaultHistoryPageLimit = 500;
+
   final AppDatabase _db;
 
   HistoryRepository(this._db);
@@ -93,24 +95,6 @@ class HistoryRepository {
       await (_db.update(_db.musicSongs)..where((s) => s.id.equals(songId)))
           .write(MusicSongsCompanion(lastPlayed: Value(timestamp)));
     });
-  }
-
-  /// Batch-fetch songs by IDs to avoid N+1 database queries.
-  Future<Map<String, Song>> _fetchSongsByIds(Iterable<String> songIds) async {
-    final uniqueIds = songIds.toSet().toList();
-    if (uniqueIds.isEmpty) return const {};
-    final map = <String, Song>{};
-    for (var i = 0; i < uniqueIds.length; i += 400) {
-      final end = (i + 400).clamp(0, uniqueIds.length);
-      final chunk = uniqueIds.sublist(i, end);
-      final rows = await (_db.select(_db.musicSongs)
-            ..where((s) => s.id.isIn(chunk)))
-          .get();
-      for (final row in rows) {
-        map[row.id] = Song.fromDriftRow(row);
-      }
-    }
-    return map;
   }
 
   /// Get recently played songs, deduplicated by song_id before applying LIMIT
@@ -142,8 +126,15 @@ class HistoryRepository {
     return getRecentlyPlayedSongs(limit: limit);
   }
 
-  /// Get history entries filtered by period
-  Future<List<HistoryEntry>> getHistoryEntriesByPeriod(HistoryPeriod period) async {
+  /// Get history entries filtered by period with bounded pagination so large
+  /// histories (`allTime` or heavy monthly listening) never decode unbounded rows.
+  Future<List<HistoryEntry>> getHistoryEntriesByPeriod(
+    HistoryPeriod period, {
+    int limit = defaultHistoryPageLimit,
+    int offset = 0,
+  }) async {
+    if (limit <= 0) return const [];
+    final safeOffset = offset < 0 ? 0 : offset;
     final now = DateTime.now();
     DateTime? startDate;
 
@@ -159,31 +150,39 @@ class HistoryRepository {
         startDate = null;
     }
 
-    final query = _db.select(_db.recentlyPlayedHistory)
-      ..orderBy([(t) => OrderingTerm(expression: t.playedAt, mode: OrderingMode.desc)]);
+    final query = _db.select(_db.recentlyPlayedHistory).join([
+      innerJoin(
+        _db.musicSongs,
+        _db.musicSongs.id.equalsExp(_db.recentlyPlayedHistory.songId),
+      ),
+    ])
+      ..orderBy([
+        OrderingTerm(
+          expression: _db.recentlyPlayedHistory.playedAt,
+          mode: OrderingMode.desc,
+        ),
+        OrderingTerm(
+          expression: _db.recentlyPlayedHistory.id,
+          mode: OrderingMode.desc,
+        ),
+      ])
+      ..limit(limit, offset: safeOffset);
 
     if (startDate != null) {
-      query.where((t) => t.playedAt.isBiggerOrEqualValue(startDate!));
+      query.where(
+        _db.recentlyPlayedHistory.playedAt.isBiggerOrEqualValue(startDate),
+      );
     }
 
     final rows = await query.get();
-    final songsById = await _fetchSongsByIds(rows.map((r) => r.songId));
-    final entries = <HistoryEntry>[];
-
-    for (final row in rows) {
-      final song = songsById[row.songId];
-      if (song != null) {
-        entries.add(
-          HistoryEntry(
-            id: row.id,
-            song: song,
-            playedAt: row.playedAt,
-          ),
-        );
-      }
-    }
-
-    return entries;
+    return [
+      for (final row in rows)
+        HistoryEntry(
+          id: row.readTable(_db.recentlyPlayedHistory).id,
+          song: Song.fromDriftRow(row.readTable(_db.musicSongs)),
+          playedAt: row.readTable(_db.recentlyPlayedHistory).playedAt,
+        ),
+    ];
   }
 
   /// Delete specific history entry by id
@@ -238,9 +237,20 @@ class HistoryRepository {
     return row.read(countCol) ?? 0;
   }
 
+  static DateTime? _parseLocalDayKey(String? raw) {
+    if (raw == null) return null;
+    final parts = raw.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
   /// Computes listening streaks, daily activity over the last [days] days,
-  /// and peak listening hour directly from `recently_played_history` joined
-  /// with `music_songs`.
+  /// and peak listening hour via SQLite `GROUP BY` aggregations so large
+  /// histories never decode unbounded raw rows into Dart memory.
   Future<ListeningInsights> getListeningInsights({
     int days = 14,
     DateTime? nowOverride,
@@ -248,44 +258,80 @@ class HistoryRepository {
     final safeDays = days.clamp(1, 90);
     final now = (nowOverride ?? DateTime.now()).toLocal();
     final today = DateTime(now.year, now.month, now.day);
-    final periodStart = DateTime(today.year, today.month, today.day - (safeDays - 1));
+    final periodStart =
+        DateTime(today.year, today.month, today.day - (safeDays - 1));
+    final periodEndExclusive = DateTime(today.year, today.month, today.day + 1);
+    final periodStartSec = periodStart.millisecondsSinceEpoch ~/ 1000;
+    final periodEndSec = periodEndExclusive.millisecondsSinceEpoch ~/ 1000;
 
-    final query = _db.selectOnly(_db.recentlyPlayedHistory)
-      ..addColumns([
-        _db.recentlyPlayedHistory.playedAt,
-        _db.musicSongs.duration,
-      ])
-      ..join([
-        innerJoin(
-          _db.musicSongs,
-          _db.musicSongs.id.equalsExp(_db.recentlyPlayedHistory.songId),
-        ),
-      ]);
+    // 1. Bounded daily buckets within [periodStart, today] (<= 90 rows).
+    final dailyRows = await _db.customSelect(
+      '''
+      SELECT
+        strftime('%Y-%m-%d', h.played_at, 'unixepoch', 'localtime') AS local_day,
+        COUNT(*) AS play_count,
+        COALESCE(SUM(CASE WHEN m.duration > 0 THEN m.duration ELSE 0 END), 0) AS total_ms
+      FROM recently_played_history h
+      INNER JOIN music_songs m ON m.id = h.song_id
+      WHERE h.played_at >= ? AND h.played_at < ?
+      GROUP BY local_day
+      ''',
+      variables: [
+        Variable.withInt(periodStartSec),
+        Variable.withInt(periodEndSec),
+      ],
+      readsFrom: {_db.recentlyPlayedHistory, _db.musicSongs},
+    ).get();
 
-    final rows = await query.get();
-
-    final activeDays = <DateTime>{};
-    final hourCounts = <int, int>{};
     final dailyPlays = <DateTime, int>{};
     final dailyMs = <DateTime, int>{};
+    for (final row in dailyRows) {
+      final day = _parseLocalDayKey(row.readNullable<String>('local_day'));
+      if (day == null) continue;
+      dailyPlays[day] = row.read<int>('play_count');
+      dailyMs[day] = row.read<int>('total_ms');
+    }
 
-    for (final row in rows) {
-      final playedAt = row.read(_db.recentlyPlayedHistory.playedAt)?.toLocal();
-      if (playedAt == null) continue;
-      final durationMs = row.read(_db.musicSongs.duration) ?? 0;
-      final day = DateTime(playedAt.year, playedAt.month, playedAt.day);
+    // 2. Peak listening hour via SQLite GROUP BY + LIMIT 1 (<= 1 row).
+    final peakHourRow = await _db.customSelect(
+      '''
+      SELECT
+        CAST(strftime('%H', h.played_at, 'unixepoch', 'localtime') AS INTEGER) AS local_hour,
+        COUNT(*) AS play_count
+      FROM recently_played_history h
+      INNER JOIN music_songs m ON m.id = h.song_id
+      GROUP BY local_hour
+      ORDER BY play_count DESC, local_hour ASC
+      LIMIT 1
+      ''',
+      readsFrom: {_db.recentlyPlayedHistory, _db.musicSongs},
+    ).getSingleOrNull();
 
-      activeDays.add(day);
-      hourCounts[playedAt.hour] = (hourCounts[playedAt.hour] ?? 0) + 1;
+    final int? peakHour = peakHourRow?.readNullable<int>('local_hour');
+    final int peakHourCount = peakHourRow?.read<int>('play_count') ?? 0;
 
-      if (!day.isBefore(periodStart) && !day.isAfter(today)) {
-        dailyPlays[day] = (dailyPlays[day] ?? 0) + 1;
-        dailyMs[day] = (dailyMs[day] ?? 0) + (durationMs > 0 ? durationMs : 0);
+    // 3. Distinct active local calendar days (1 row per active day, sorted).
+    final activeDayRows = await _db.customSelect(
+      '''
+      SELECT DISTINCT
+        strftime('%Y-%m-%d', h.played_at, 'unixepoch', 'localtime') AS local_day
+      FROM recently_played_history h
+      INNER JOIN music_songs m ON m.id = h.song_id
+      ORDER BY local_day ASC
+      ''',
+      readsFrom: {_db.recentlyPlayedHistory, _db.musicSongs},
+    ).get();
+
+    final activeDays = <DateTime>{};
+    final sortedDays = <DateTime>[];
+    for (final row in activeDayRows) {
+      final day = _parseLocalDayKey(row.readNullable<String>('local_day'));
+      if (day != null && activeDays.add(day)) {
+        sortedDays.add(day);
       }
     }
 
     // Compute longest streak across all recorded active days.
-    final sortedDays = activeDays.toList()..sort();
     var longestStreak = 0;
     var runningStreak = 0;
     DateTime? prevDay;
@@ -314,17 +360,6 @@ class HistoryRepository {
     while (cursor != null && activeDays.contains(cursor)) {
       currentStreak++;
       cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
-    }
-
-    // Peak listening hour.
-    int? peakHour;
-    var peakHourCount = 0;
-    for (var h = 0; h < 24; h++) {
-      final count = hourCounts[h] ?? 0;
-      if (count > peakHourCount) {
-        peakHourCount = count;
-        peakHour = h;
-      }
     }
 
     // Build chronological daily buckets for the requested window.

@@ -48,20 +48,6 @@ class ArtistRepository {
     return trimmed.isEmpty ? 'Unknown Album' : trimmed;
   }
 
-  static ArtistInfo _buildArtistInfo(String name, List<MusicSong> songs) {
-    final distinctAlbums = songs.map((s) => _normalizeAlbumKey(s.album)).toSet();
-    final firstWithArtwork = songs
-        .where((s) => s.artworkPath != null && s.artworkPath!.isNotEmpty)
-        .firstOrNull;
-
-    return ArtistInfo(
-      name: name,
-      songCount: songs.length,
-      albumCount: distinctAlbums.length,
-      artworkPath: firstWithArtwork?.artworkPath ?? songs.first.artworkPath,
-    );
-  }
-
   /// Aggregates artists directly in SQLite (GROUP BY) so large libraries are
   /// never loaded row-by-row into Dart memory.
   Future<List<ArtistInfo>> getArtists() async {
@@ -99,22 +85,37 @@ class ArtistRepository {
     if (trimmed.isEmpty || limit <= 0) return [];
 
     final pattern = SongRepository.escapeLikePattern(trimmed);
-    final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => tbl.artist.like(pattern, escapeChar: r'\')))
-        .get();
+    final rows = await database.customSelect(
+      '''
+      SELECT
+        CASE WHEN TRIM(artist) = '' THEN 'Unknown Artist' ELSE TRIM(artist) END AS artist_key,
+        COUNT(*) AS song_count,
+        COUNT(DISTINCT CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END)
+          AS album_count,
+        MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
+                 THEN artwork_path END) AS artwork
+      FROM music_songs
+      WHERE artist LIKE ? ESCAPE '\\'
+      GROUP BY artist_key
+      ORDER BY LOWER(artist_key) ASC
+      LIMIT ?
+      ''',
+      variables: [
+        Variable.withString(pattern),
+        Variable.withInt(limit),
+      ],
+      readsFrom: {database.musicSongs},
+    ).get();
 
-    final artistMap = <String, List<MusicSong>>{};
-    for (final song in rows) {
-      final key = _normalizeArtistKey(song.artist);
-      artistMap.putIfAbsent(key, () => []).add(song);
-    }
-
-    final artists = [
-      for (final entry in artistMap.entries)
-        _buildArtistInfo(entry.key, entry.value),
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    return artists.take(limit).toList();
+    return [
+      for (final row in rows)
+        ArtistInfo(
+          name: row.read<String>('artist_key'),
+          songCount: row.read<int>('song_count'),
+          albumCount: row.read<int>('album_count'),
+          artworkPath: row.readNullable<String>('artwork'),
+        ),
+    ];
   }
 
   Future<ArtistDetails?> getArtistDetails(String artistName) async {
