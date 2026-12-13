@@ -280,6 +280,8 @@ class AudioPlayerService {
   bool _isSleepFading = false;
   int _sleepFadeGeneration = 0;
   EqualizerState? _pendingEqualizerState;
+  int? _attachedAndroidAudioSessionId;
+  bool _hasDeferredEqualizerApply = false;
   bool _isLoadingSource = false;
   bool _isUpdatingSource = false;
   bool _isTransitioningTrack = false;
@@ -300,6 +302,7 @@ class AudioPlayerService {
   bool _hasPitchOverride = false;
   bool _didRestoreQueueOnStartup = false;
   bool _didStartupResume = false;
+  bool _restoredWasPlaying = false;
   int? _pendingRestorePositionMs;
 
   // Audio session interruption / ducking state
@@ -347,6 +350,7 @@ class AudioPlayerService {
   static const _keySavedQueue = 'player_saved_queue';
   static const _keySavedIndex = 'player_saved_index';
   static const _keySavedPositionMs = 'player_saved_position_ms';
+  static const _keySavedWasPlaying = 'player_saved_was_playing';
   static const _keyStreamQuality = 'player_stream_quality';
 
   // Keys shared with AdvancedPlaybackNotifier
@@ -366,6 +370,7 @@ class AudioPlayerService {
   bool get enableNotification => _enableNotification;
   bool get gaplessPlayback => _gaplessPlayback;
   bool get hasUserInteraction => _hasUserInteraction;
+  bool get restoredWasPlayingOnStartup => _restoredWasPlaying;
   ReplayGainMode get replayGainMode => _effectiveReplayGainMode;
   bool get smartQueueEnabled => _smartQueueEnabled;
   double get currentReplayGainDb => _currentReplayGainDb;
@@ -444,6 +449,31 @@ class AudioPlayerService {
   @visibleForTesting
   void setYtmLoudnessCacheForTest(String videoId, double loudnessDb) {
     _cacheYtmLoudness(videoId, loudnessDb);
+  }
+
+  @visibleForTesting
+  bool get hasDeferredEqualizerApplyForTest => _hasDeferredEqualizerApply;
+
+  @visibleForTesting
+  bool get isAndroidEqualizerReadyForTest => _isAndroidEqualizerReady;
+
+  @visibleForTesting
+  void configureAndroidEqualizerForTest({
+    AndroidEqualizer? equalizer,
+    int? attachedSessionId,
+    bool clearAttachedSession = false,
+    bool resetPending = false,
+  }) {
+    _androidEqualizer = equalizer;
+    if (clearAttachedSession) {
+      _attachedAndroidAudioSessionId = null;
+    } else if (attachedSessionId != null) {
+      _attachedAndroidAudioSessionId = attachedSessionId;
+    }
+    if (resetPending) {
+      _pendingEqualizerState = null;
+      _hasDeferredEqualizerApply = false;
+    }
   }
 
   @visibleForTesting
@@ -674,6 +704,7 @@ class AudioPlayerService {
               ),
             );
             _clearTrackTransition();
+            unawaited(_persistSavedWasPlaying(false));
             _emitState(
               _stateController.value.copyWith(
                 isPlaying: false,
@@ -774,13 +805,18 @@ class AudioPlayerService {
           _player.androidAudioSessionIdStream.listen(
             (sessionId) async {
               if (_isDisposed) return;
-              if (sessionId != null && sessionId > 0) {
+              final validSession =
+                  (sessionId != null && sessionId > 0) ? sessionId : null;
+              _attachedAndroidAudioSessionId = validSession;
+              if (validSession != null) {
                 await NativeAudioEffectsService.instance
-                    .attachSession(sessionId);
-                await _probeEqualizerDeviceParams();
+                    .attachSession(validSession);
+                if (_isDisposed) return;
                 final pendingEq = _pendingEqualizerState;
-                if (pendingEq != null && !_isDisposed) {
+                if (pendingEq != null) {
                   await applyEqualizerState(pendingEq);
+                } else {
+                  await _probeEqualizerDeviceParams();
                 }
               }
             },
@@ -917,16 +953,16 @@ class AudioPlayerService {
           ),
         );
 
-        // Apply saved equalizer state asynchronously without blocking startup
-        unawaited(_probeEqualizerDeviceParams());
-        final eqState = await EqualizerService.instance.loadState();
-        _pendingEqualizerState = eqState;
-        unawaited(applyEqualizerState(eqState));
-
-        // Restore remembered queue if enabled and user hasn't already interacted
+        // Restore remembered queue first so cold-start hydration is never
+        // delayed by EqualizerService or AndroidEqualizer setup.
         if (_rememberQueue && !_hasUserInteraction && _queue.isEmpty) {
           await _restoreQueueState(prefs);
         }
+
+        // Load saved equalizer state asynchronously without blocking startup;
+        // AndroidEqualizer platform calls are deferred until an audio session
+        // or source is active.
+        unawaited(_loadAndApplyInitialEqualizerState());
       } catch (_) {}
     } finally {
       if (!_initCompleter.isCompleted) {
@@ -980,6 +1016,7 @@ class AudioPlayerService {
     try {
       await _player.pause();
     } catch (_) {}
+    unawaited(_persistSavedWasPlaying(false));
   }
 
   void _handlePlaybackStreamError(String sanitizedError) {
@@ -1009,6 +1046,7 @@ class AudioPlayerService {
     }
 
     _clearTrackTransition();
+    unawaited(_persistSavedWasPlaying(false));
     _emitState(
       s.copyWith(
         isPlaying: false,
@@ -1045,6 +1083,7 @@ class AudioPlayerService {
         await play();
       }
     } catch (e) {
+      unawaited(_persistSavedWasPlaying(false));
       _emitState(
         _stateController.value.copyWith(
           isPlaying: false,
@@ -1101,6 +1140,7 @@ class AudioPlayerService {
     _updateState();
     await _loadIndex(clampedStart);
     await _saveQueueState(immediate: true);
+    await _persistSavedWasPlaying(_stateController.value.isPlaying);
   }
 
   Future<void> addToQueue(Song song) async {
@@ -1179,6 +1219,7 @@ class AudioPlayerService {
     }
     try {
       await _player.play();
+      await _persistSavedWasPlaying(true);
       if (!_isDisposed &&
           !_isLoadingSource &&
           !_isUpdatingSource &&
@@ -1190,6 +1231,7 @@ class AudioPlayerService {
       }
     } catch (e) {
       final sanitized = _sanitizeError(e);
+      unawaited(_persistSavedWasPlaying(false));
       unawaited(
         AppLogger.e('play() failed: $sanitized', tag: 'AudioPlayerService'),
       );
@@ -1218,6 +1260,7 @@ class AudioPlayerService {
         _stateController.value.position.inMilliseconds,
       );
     }
+    await _persistSavedWasPlaying(false);
   }
 
   Future<void> stop() async {
@@ -1249,6 +1292,7 @@ class AudioPlayerService {
         isTransitioningTrack: false,
       ),
     );
+    await _persistSavedWasPlaying(false);
     unawaited(_persistSavedPositionMs(0));
   }
 
@@ -1274,11 +1318,39 @@ class AudioPlayerService {
     _emitState(_stateController.value.copyWith(volume: _baseVolume));
   }
 
+  bool get _isAndroidEqualizerReady {
+    final sessionId = _attachedAndroidAudioSessionId;
+    if (sessionId != null && sessionId > 0) {
+      return true;
+    }
+    try {
+      final playerSessionId = _player.androidAudioSessionId;
+      return playerSessionId != null && playerSessionId > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _loadAndApplyInitialEqualizerState() async {
+    try {
+      final eqState = await EqualizerService.instance.loadState();
+      if (_isDisposed) return;
+      _pendingEqualizerState ??= eqState;
+      final targetEq = _pendingEqualizerState!;
+      if (_androidEqualizer != null && !_isAndroidEqualizerReady) {
+        _hasDeferredEqualizerApply = true;
+        await _applyEffectiveVolumeAndLoudness();
+        return;
+      }
+      await applyEqualizerState(targetEq);
+    } catch (_) {}
+  }
+
   Future<AndroidEqualizerParameters?> _probeEqualizerDeviceParams({
     AndroidEqualizer? equalizer,
   }) async {
     final eq = equalizer ?? _androidEqualizer;
-    if (eq == null) return null;
+    if (eq == null || !_isAndroidEqualizerReady) return null;
     try {
       final params = await eq.parameters.timeout(const Duration(seconds: 2));
       final deviceParams = EqualizerDeviceParams.fromHardware(
@@ -1300,35 +1372,54 @@ class AudioPlayerService {
     var eqSupported = true;
     final eq = _androidEqualizer;
     if (eq != null) {
-      try {
-        await eq.setEnabled(eqState.enabled);
-        final params = await _probeEqualizerDeviceParams(equalizer: eq) ??
-            await eq.parameters.timeout(const Duration(seconds: 2));
-        final minDb = params.minDecibels.isFinite
-            ? params.minDecibels
-            : EqualizerState.minBandGainDb;
-        final maxDb = (params.maxDecibels.isFinite && params.maxDecibels > minDb)
-            ? params.maxDecibels
-            : (minDb < EqualizerState.maxBandGainDb
-                ? EqualizerState.maxBandGainDb
-                : minDb + 1.0);
-        final targetBands = eqState.bands.length == params.bands.length
-            ? eqState.bands
-            : interpolatePresetBands(eqState.bands, params.bands.length);
-        for (var i = 0; i < params.bands.length; i++) {
-          final rawGain = targetBands[i];
-          final targetGain =
-              rawGain.isFinite ? rawGain.clamp(minDb, maxDb).toDouble() : 0.0;
-          await params.bands[i].setGain(targetGain);
+      if (!_isAndroidEqualizerReady) {
+        // Defer AndroidEqualizer platform calls until just_audio attaches an
+        // Android audio session / audio source so cold start never hangs on
+        // AndroidEqualizer.parameters or emits a spurious TimeoutException.
+        _hasDeferredEqualizerApply = true;
+      } else {
+        _hasDeferredEqualizerApply = false;
+        try {
+          await eq.setEnabled(eqState.enabled);
+          final params =
+              await eq.parameters.timeout(const Duration(seconds: 2));
+          _emitEqualizerDeviceParams(
+            EqualizerDeviceParams.fromHardware(
+              minDecibels: params.minDecibels,
+              maxDecibels: params.maxDecibels,
+              centerFrequenciesHz: params.bands
+                  .map((b) => b.centerFrequency)
+                  .toList(growable: false),
+            ),
+          );
+          final minDb = params.minDecibels.isFinite
+              ? params.minDecibels
+              : EqualizerState.minBandGainDb;
+          final maxDb =
+              (params.maxDecibels.isFinite && params.maxDecibels > minDb)
+                  ? params.maxDecibels
+                  : (minDb < EqualizerState.maxBandGainDb
+                      ? EqualizerState.maxBandGainDb
+                      : minDb + 1.0);
+          final targetBands = eqState.bands.length == params.bands.length
+              ? eqState.bands
+              : interpolatePresetBands(eqState.bands, params.bands.length);
+          for (var i = 0; i < params.bands.length; i++) {
+            final rawGain = targetBands[i];
+            final targetGain = rawGain.isFinite
+                ? rawGain.clamp(minDb, maxDb).toDouble()
+                : 0.0;
+            await params.bands[i].setGain(targetGain);
+          }
+        } catch (e) {
+          eqSupported = false;
+          unawaited(
+            AppLogger.w(
+              'AndroidEqualizer apply failed: ${_sanitizeError(e)}',
+              tag: 'AudioPlayerService',
+            ),
+          );
         }
-      } catch (e) {
-        eqSupported = false;
-        unawaited(
-          AppLogger.w(
-            'AndroidEqualizer apply failed: ${_sanitizeError(e)}',
-            tag: 'AudioPlayerService',
-          ),
-        );
       }
     }
 
@@ -1457,6 +1548,7 @@ class AudioPlayerService {
           await prefs.remove(_keySavedQueue);
           await prefs.remove(_keySavedIndex);
           await prefs.remove(_keySavedPositionMs);
+          await prefs.remove(_keySavedWasPlaying);
         } catch (_) {}
       } else if (_queue.isNotEmpty) {
         // Only flush when an active queue exists; never wipe persisted prefs
@@ -1533,10 +1625,17 @@ class AudioPlayerService {
     _hasRepeatOverride = false;
     _didRestoreQueueOnStartup = false;
     _didStartupResume = false;
+    _restoredWasPlaying = false;
   }
 
-  /// Resumes playback on cold startup if `rememberQueue` and `resumePlayback`
-  /// restored a track and the user has not yet interacted with the player.
+  /// Resumes playback on cold startup ONLY if `rememberQueue`,
+  /// `resumePlayback`, AND the persisted pre-stop playback state
+  /// (`player_saved_was_playing`) were all `true` and the user has not yet
+  /// interacted with the player.
+  ///
+  /// When playback was paused/stopped before app termination
+  /// (`wasPlaying == false`, or key absent), any fallback position is still
+  /// restored while keeping the player in PAUSED state (`isPlaying == false`).
   Future<void> resumeOnStartup({int? fallbackPositionMs}) async {
     await ensureInitialized();
     if (_isDisposed ||
@@ -1553,6 +1652,8 @@ class AudioPlayerService {
     final s = _stateController.value;
     final current = s.currentSong;
     if (current == null) return;
+
+    final shouldAutoPlay = _resumePlayback && _restoredWasPlaying;
 
     // Defer cold-start network stream resolution for online ytm:// tracks so
     // launching offline never triggers failed requests or spurious errors.
@@ -1573,24 +1674,34 @@ class AudioPlayerService {
     if (_hasUserInteraction || _isDisposed || _queue.isEmpty) return;
 
     try {
+      final needsFallbackSeek =
+          _stateController.value.position == Duration.zero &&
+              fallbackPositionMs != null &&
+              fallbackPositionMs > 0;
+
+      if (!shouldAutoPlay && !needsFallbackSeek) {
+        return;
+      }
+
       if (_player.processingState == ProcessingState.idle) {
         await _loadIndex(s.currentIndex.clamp(0, _queue.length - 1),
             silentError: true);
       }
       if (_hasUserInteraction || _isDisposed || _queue.isEmpty) return;
 
-      if (_stateController.value.position == Duration.zero &&
-          fallbackPositionMs != null &&
-          fallbackPositionMs > 0 &&
+      if (needsFallbackSeek &&
+          _stateController.value.position == Duration.zero &&
           _player.processingState != ProcessingState.idle) {
         await seek(Duration(milliseconds: fallbackPositionMs));
       }
 
-      if (!_hasUserInteraction &&
+      if (shouldAutoPlay &&
+          !_hasUserInteraction &&
           !_isDisposed &&
           _stateController.value.lastError == null &&
           _player.processingState != ProcessingState.idle) {
         await _player.play();
+        await _persistSavedWasPlaying(true);
       }
     } catch (_) {}
   }
@@ -2440,6 +2551,12 @@ class AudioPlayerService {
       }
 
       if (gen != _loadGeneration || _isDisposed) return;
+      if (_hasDeferredEqualizerApply && _isAndroidEqualizerReady) {
+        final pendingEq = _pendingEqualizerState;
+        if (pendingEq != null) {
+          unawaited(applyEqualizerState(pendingEq));
+        }
+      }
       _emitState(
         _stateController.value.copyWith(
           currentSong: song,
@@ -2486,7 +2603,9 @@ class AudioPlayerService {
         _playRequestedWhileLoading = false;
         try {
           await _player.play();
+          unawaited(_persistSavedWasPlaying(true));
         } catch (e) {
+          unawaited(_persistSavedWasPlaying(false));
           unawaited(
             AppLogger.w(
               'Deferred play() failed: ${_sanitizeError(e)}',
@@ -2499,6 +2618,7 @@ class AudioPlayerService {
       return;
     } catch (e) {
       final sanitized = _sanitizeError(e);
+      unawaited(_persistSavedWasPlaying(false));
       unawaited(
         AppLogger.e(
           'Failed to load "${song.title}": $sanitized',
@@ -3275,6 +3395,18 @@ class AudioPlayerService {
     }
   }
 
+  Future<void> _persistSavedWasPlaying(bool wasPlaying) async {
+    if (!_rememberQueue || _isDisposed) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_queue.isEmpty) {
+        await prefs.remove(_keySavedWasPlaying);
+      } else {
+        await prefs.setBool(_keySavedWasPlaying, wasPlaying);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _persistSavedPositionMs(int positionMs) async {
     if (!_rememberQueue || !_resumePlayback) return;
     try {
@@ -3328,6 +3460,7 @@ class AudioPlayerService {
         await prefs.remove(_keySavedQueue);
         await prefs.remove(_keySavedIndex);
         await prefs.remove(_keySavedPositionMs);
+        await prefs.remove(_keySavedWasPlaying);
       } else {
         final songIds = _queue.map((s) => s.id).toList(growable: false);
         final inlineSongs = <String, Map<String, dynamic>>{};
@@ -3430,12 +3563,14 @@ class AudioPlayerService {
       }
       final savedIdx = resolvedSavedIdx.clamp(0, list.length - 1);
       final savedPosMs = prefs.getInt(_keySavedPositionMs) ?? 0;
+      final savedWasPlaying = prefs.getBool(_keySavedWasPlaying) ?? false;
 
       _queue
         ..clear()
         ..addAll(list);
       _rebuildShuffledOrder(anchorIndex: savedIdx);
       _didRestoreQueueOnStartup = true;
+      _restoredWasPlaying = savedWasPlaying;
 
       final restoredSong = list[savedIdx];
       if (restoredSong.filePath.startsWith('ytm://')) {
@@ -3496,6 +3631,7 @@ class AudioPlayerService {
       try {
         await _player.pause();
       } catch (_) {}
+      await _persistSavedWasPlaying(false);
       if (!_isDisposed) {
         _emitState(
           _stateController.value.copyWith(
@@ -3625,6 +3761,7 @@ class AudioPlayerService {
         ),
       );
       await _saveQueueState(immediate: true);
+      unawaited(_persistSavedWasPlaying(false));
       unawaited(_persistSavedPositionMs(0));
       return;
     }

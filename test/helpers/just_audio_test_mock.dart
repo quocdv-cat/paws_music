@@ -15,6 +15,7 @@ class JustAudioTestMock {
 
   final Duration defaultLoadDuration;
   final bool respectInitialIndex;
+  int? defaultAndroidAudioSessionId = 1;
   final List<({String playerId, String method, dynamic args})> recordedCalls =
       [];
   final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
@@ -176,6 +177,8 @@ class JustAudioTestMock {
     int bufferedPositionMicros = 0,
     int? durationMicros,
     int? currentIndex,
+    int? androidAudioSessionId,
+    bool useDefaultAudioSessionId = true,
   }) {
     _eventSinks[playerId]?.success({
       'processingState': processingStateIndex,
@@ -185,7 +188,9 @@ class JustAudioTestMock {
       'duration': durationMicros,
       'icyMetadata': null,
       'currentIndex': currentIndex,
-      'androidAudioSessionId': 1,
+      'androidAudioSessionId': useDefaultAudioSessionId
+          ? (androidAudioSessionId ?? defaultAndroidAudioSessionId)
+          : androidAudioSessionId,
     });
   }
 
