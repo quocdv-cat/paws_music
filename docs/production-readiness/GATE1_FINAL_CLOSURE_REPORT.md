@@ -106,6 +106,36 @@ Machine-readable and raw evidence includes `git-baseline.json`, `security-review
 
 ## 10. Final Gate decision
 
-### **FAIL**
+### **FAIL (Historical 2026-12-12 Baseline — Superseded by 2026-12-13 Addendum Below)**
 
-Gate 1 cannot be closed because the released physical build failed the media-permission presentation criterion. The permission-aware fix is only in the uncommitted worktree and still needs physical validation. Automated tests and audible playback smoke passing do not override that observed failure. No Gate 2 or Gate 3 remediation, merge, or release was performed.
+Gate 1 cannot be closed on the `2026-12-12` `1.8.5+17` baseline because the released physical build failed the media-permission presentation criterion. The permission-aware fix was in the uncommitted worktree and still needed physical validation. Automated tests and audible playback smoke passing did not override that observed failure. No Gate 2 or Gate 3 remediation, merge, or release was performed in that run.
+
+---
+
+## 11. Gate 1 Hardware Closure Addendum — 2026-12-13 (`origin/main` `e05af1a` / `v1.8.6+18` RC)
+
+**Closure Date:** `2026-12-13` (Asia/Bangkok)  
+**Verified Base Commit:** `e05af1ae046635442eccd1d0573032b287480bad` (`origin/main`, merging PRs #8, #9, #10, #11, and #12; `Android CI` [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) **PASS**, `401/401` Flutter tests, `67.78%` coverage)  
+**Release Prep Branch:** `chore/prepare-release-v1.8.6` (`pubspec.yaml` bumped to `1.8.6+18`; `update/manifest.json` preserved untouched at signed `v1.8.5+17` per Stop Condition B)
+
+### 11.1 Physical-Device Verification — Active 3 (`BAB00016546`, Android 10 / API 29)
+Tested candidate debug APK built from PR #11 (`d15448f`, SHA-256 `05B2C617B465D130CFB639D0A551898CFB23085577A0BA99F73E5FE43E46828F`, containing PR #8 + `G1-PERM` + `G1-QUEUE` + `G1-CLEANUP`):
+
+- **Install & Cold Launch:** **PASS** (`adb install -r` / clean install `Success`, `versionCode=17`, `versionName=1.8.5`, `TotalTime: 9319 ms`, `FATAL EXCEPTION = 0`).
+- **`G1-PERM` (Permission-Aware Library UI):** **PASS** — With `READ_EXTERNAL_STORAGE` granted, Library showed `Local files / 33 songs`. After `pm revoke` + `am force-stop` + cold launch (`TotalTime: 5792 ms`), Library displayed `Local files / 33 saved · access off`, and opening `Local files` displayed `MediaStore access is off` + `Grant access and rescan` with **zero** cached track rows exposed (`FATAL EXCEPTION = 0`).
+- **`G1-CLEANUP` (Non-Destructive DB Retention):** **PASS** — Re-granting `READ_EXTERNAL_STORAGE` and tapping `Grant access and rescan` immediately restored `33/33` local songs (`FATAL EXCEPTION = 0`).
+- **PR #8 (Background Auto-Advance Under Screen OFF + Unplugged + Deep Doze):** **PASS** — With Screen OFF (`KEYCODE_SLEEP`), `battery unplug`, and `deviceidle force-idle` (`DEEP=IDLE`, `mWakefulness=Dozing`), playback maintained `isForeground=true (id=1124)` and seamlessly auto-advanced from item `0` to item `1` across `+38.6 s` past track end (`FATAL EXCEPTION = 0`, `AUDIO_ERROR_LINES = 0`).
+- **`G1-QUEUE` Defect Found & Fixed:** On `d15448f`, cold launch restored queue (`33` tracks), active item (`0`), position (`36585 ms`), and mini-player, **but** auto-played (`state=3`) despite pre-stop `PAUSED` (`state=2`) and hit a `2 s` `AndroidEqualizer` `TimeoutException`. Commit `d8967a6` (merged in PR #11 `510dd61` and `origin/main` `e05af1a`, CI [`#49098299086`](https://github.com/quocdv-cat/paws_music/actions/runs/49098299086) / [`#49100254347`](https://github.com/quocdv-cat/paws_music/actions/runs/49100254347) PASS) persisted `wasPlaying` before `await _player.play()` with interrupt guards and deferred `AndroidEqualizer` initialization until audio session readiness.
+
+### 11.2 Physical-Device Re-Verification — Pixel 6a (`GR0812523261JE`, Android 17 / API 37)
+Re-verified `origin/main` (`e05af1ae046635442eccd1d0573032b287480bad`) via `flutter build apk --debug --no-pub` (SHA-256 `5D290D9AB1E43583D0425C3DA50418C2D9E866A52A46F5EC08CDF13A2A7DAF0D`, `adb install -r` in-place upgrade, `READ_MEDIA_AUDIO=granted`, `POST_NOTIFICATIONS=granted`):
+
+- **Case A (Pre-stop `PAUSED` -> Cold Launch, zero user input):** **PASS** — Pre-stop `state=2 (PAUSED)`, `active=true`, `position=7523`, `active item id=4`, `queue size=30`. After `am force-stop` (`pidof` empty) and cold launch (`TotalTime=1867 ms`), all 6 polls from `T+2s` (`4184 ms`) through `T+12s` (`14659 ms`) remained `active=false`, `state=PAUSED(2)`, `position=7523`, `active item id=4`, `queue size=30`. Sending `KEYCODE_MEDIA_PLAY` resumed cleanly (`state=3`, `position=10156 -> 13087`). `AndroidEqualizer` `TimeoutException = 0`, `AndroidEqualizer` warning = `0`, `FATAL EXCEPTION = 0`.
+- **Case B (Pre-stop `PLAYING` -> Cold Launch):** **PASS** — Pre-stop `state=3 (PLAYING)`, `position=25304`, `active item id=4`, `queue size=30`. After `am force-stop` and cold launch (`TotalTime=1700 ms`), playback auto-resumed cleanly (`active=true`, `state=PLAYING(3)`, `active item id=4`, `queue size=30`, `position=22743 -> 31243` across `T+2s..T+12s`). `AndroidEqualizer` `TimeoutException = 0`, `FATAL EXCEPTION = 0`.
+- **Case C (Cleanup):** **PASS** — `KEYCODE_MEDIA_PAUSE` set `state=PAUSED(2)` (`position=45994`, `active item id=4`, `queue size=30`), `READ_MEDIA_AUDIO=granted`, `POST_NOTIFICATIONS=granted`, `AndroidEqualizer` warning/timeout = `0`, `FATAL EXCEPTION = 0`.
+
+### 11.3 Updated Final Gate Decision
+
+### **Gate 1 — Internal Testing: PASS**
+
+All Gate 1 mandatory criteria are verified on `origin/main` (`e05af1a`) and prepared on `chore/prepare-release-v1.8.6` (`1.8.6+18`). **Gate 2 (Controlled GitHub APK Beta)** and **Gate 3 (Stable Production)** remain **`FAIL` / `BLOCKED`** pending Phase B hardware validation (`PHB-01`–`PHB-11`), Wave 3 live YTM/offline/upgrade checks (`YTM-01`–`YTM-10`, `UPG-185`, `REG-UPD-02`), remaining Wave 2B/Phase E backlog, and maintainer-executed `v1.8.6+18` production signing & Ed25519 OTA manifest signing (Stop Condition B).
