@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../../models/song.dart';
+import '../diagnostics/app_logger.dart';
 import 'youtube_auth_service.dart';
 
 enum StreamQuality { low, medium, high }
@@ -626,6 +627,10 @@ class YouTubeMusicService {
 
         for (final candidate in candidates) {
           cancelToken?.throwIfCancelled();
+          if (!candidate.url.hasAuthority || candidate.url.host.isEmpty) {
+            _logStreamDiag('fallback $videoId skipped hostless candidate url');
+            continue;
+          }
           final playable = skipProbe ||
               await _probeStreamUrl(candidate.url, headers: headers);
           if (!playable) continue;
@@ -645,13 +650,16 @@ class YouTubeMusicService {
           _cacheStream(cacheKey, resolved);
           return resolved;
         }
+        _logStreamDiag('fallback $videoId exhausted ${candidates.length} candidates for ${clients.first.payload['context']?['client']?['clientName']}');
       } on YouTubeCancelledException {
         rethrow;
       } on TimeoutException catch (e) {
         sawTimeout = true;
         lastError = e;
+        _logStreamDiag('fallback $videoId timeout: ${e.runtimeType}');
       } catch (e) {
         lastError = e;
+        _logStreamDiag('fallback $videoId err: ${e.runtimeType}: $e');
       }
     }
 
@@ -765,6 +773,11 @@ class YouTubeMusicService {
     );
   }
 
+  void _logStreamDiag(String message) {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    unawaited(AppLogger.w(message, tag: 'YTM-Stream'));
+  }
+
   Future<String?> _getVisitorData() async {
     final cached = _visitorData;
     final expiresAt = _visitorDataExpiresAt;
@@ -795,16 +808,23 @@ class YouTubeMusicService {
             }),
           )
           .timeout(const Duration(seconds: 8));
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode != 200) {
+        _logStreamDiag('visitor_id HTTP ${resp.statusCode}');
+        return null;
+      }
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final vd =
           (data['responseContext'] as Map<String, dynamic>?)?['visitorData']
               as String?;
-      if (vd == null || vd.isEmpty) return null;
+      if (vd == null || vd.isEmpty) {
+        _logStreamDiag('visitor_id missing visitorData in response');
+        return null;
+      }
       _visitorData = vd;
       _visitorDataExpiresAt = DateTime.now().add(const Duration(minutes: 30));
       return vd;
-    } catch (_) {
+    } catch (e) {
+      _logStreamDiag('visitor_id error: ${e.runtimeType}: $e');
       return null;
     }
   }
@@ -824,7 +844,10 @@ class YouTubeMusicService {
       if (visitorData.isEmpty) {
         visitorData = (await _getVisitorData()) ?? '';
       }
-      if (visitorData.isEmpty && session == null) return null;
+      if (visitorData.isEmpty && session == null) {
+        _logStreamDiag('VisionOS $videoId skipped: empty visitorData');
+        return null;
+      }
       cancelToken?.throwIfCancelled();
 
       final headers = <String, String>{
@@ -873,7 +896,10 @@ class YouTubeMusicService {
               'Authenticated YouTube player request unauthorized (${resp.statusCode}).',
         );
       }
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode != 200) {
+        _logStreamDiag('VisionOS $videoId player HTTP ${resp.statusCode}');
+        return null;
+      }
 
       final json = jsonDecode(resp.body) as Map<String, dynamic>;
       final playabilityError = _parsePlayabilityError(json);
@@ -884,7 +910,10 @@ class YouTubeMusicService {
       final loudnessDb = extractLoudnessDb(json);
 
       final streamingData = json['streamingData'] as Map<String, dynamic>?;
-      if (streamingData == null) return null;
+      if (streamingData == null) {
+        _logStreamDiag('VisionOS $videoId streamingData is null');
+        return null;
+      }
       final expiresInSeconds =
           int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
 
@@ -910,15 +939,25 @@ class YouTubeMusicService {
           return scoreA.compareTo(scoreB);
         });
 
+      if (audioMaps.isEmpty) {
+        _logStreamDiag(
+          'VisionOS $videoId audioMaps empty (rawFormats=${rawFormats.length})',
+        );
+      }
+
       const cdnHeaders = {
         'User-Agent': _visionOsUserAgent,
         'Accept-Encoding': 'identity',
       };
+      var lastProbeFail = 'none';
       for (final f in _orderByQuality(audioMaps, quality)) {
         cancelToken?.throwIfCancelled();
         final rawUrl = f['url'] as String;
         final uri = Uri.tryParse(rawUrl);
-        if (uri == null) continue;
+        if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
+          lastProbeFail = 'invalid_uri';
+          continue;
+        }
 
         final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
         final bitrate = (f['bitrate'] as num?)?.toInt() ?? 128000;
@@ -930,15 +969,21 @@ class YouTubeMusicService {
         final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
 
         if (!skipProbe) {
-          final headOk = await _probeStreamUrl(uri, headers: cdnHeaders);
-          if (!headOk) continue;
+          final headProbe = await _probeStreamDetail(uri, headers: cdnHeaders);
+          if (!headProbe.ok) {
+            lastProbeFail = 'head:${headProbe.detail}';
+            continue;
+          }
           if (contentLength > 2048) {
-            final tailOk = await _probeStreamUrl(
+            final tailProbe = await _probeStreamDetail(
               uri,
               headers: cdnHeaders,
               rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
             );
-            if (!tailOk) continue;
+            if (!tailProbe.ok) {
+              lastProbeFail = 'tail:${tailProbe.detail}';
+              continue;
+            }
           }
         }
 
@@ -959,38 +1004,49 @@ class YouTubeMusicService {
       }
 
       final hlsUrl = streamingData['hlsManifestUrl'] as String?;
+      var hlsFail = 'absent';
       if (hlsUrl != null && hlsUrl.isNotEmpty) {
         cancelToken?.throwIfCancelled();
         final hlsUri = Uri.tryParse(hlsUrl);
-        if (hlsUri != null &&
-            (skipProbe ||
-                await _probeStreamUrl(
+        if (hlsUri != null && hlsUri.hasAuthority && hlsUri.host.isNotEmpty) {
+          final hlsProbe = skipProbe
+              ? (ok: true, detail: 'skip')
+              : await _probeStreamDetail(
                   hlsUri,
                   headers: cdnHeaders,
                   rangeHeader: null,
-                ))) {
-          return ResolvedAudioStream(
-            url: hlsUrl,
-            format: 'HLS',
-            bitrateKbps: 128,
-            headers: cdnHeaders,
-            contentLength: 0,
-            mimeType: 'application/x-mpegURL',
-            requiresProxy: false,
-            loudnessDb: loudnessDb,
-            expiresAt: computeEffectiveStreamExpiry(
-              hlsUrl,
-              expiresInSeconds: expiresInSeconds,
-            ),
-          );
+                );
+          if (hlsProbe.ok) {
+            return ResolvedAudioStream(
+              url: hlsUrl,
+              format: 'HLS',
+              bitrateKbps: 128,
+              headers: cdnHeaders,
+              contentLength: 0,
+              mimeType: 'application/x-mpegURL',
+              requiresProxy: false,
+              loudnessDb: loudnessDb,
+              expiresAt: computeEffectiveStreamExpiry(
+                hlsUrl,
+                expiresInSeconds: expiresInSeconds,
+              ),
+            );
+          }
+          hlsFail = hlsProbe.detail;
+        } else {
+          hlsFail = 'invalid_uri';
         }
       }
+      _logStreamDiag(
+        'VisionOS $videoId returned null: tried=${audioMaps.length} probe=$lastProbeFail hls=$hlsFail',
+      );
       return null;
     } on YouTubeCancelledException {
       rethrow;
     } on YouTubeStreamException {
       rethrow;
-    } catch (_) {
+    } catch (e) {
+      _logStreamDiag('VisionOS $videoId exception: ${e.runtimeType}: $e');
       return null;
     }
   }
@@ -1012,7 +1068,7 @@ class YouTubeMusicService {
     };
   }
 
-  Future<bool> _probeStreamUrl(
+  Future<({bool ok, String detail})> _probeStreamDetail(
     Uri url, {
     required Map<String, String> headers,
     String? rangeHeader = 'bytes=0-1023',
@@ -1028,10 +1084,23 @@ class YouTubeMusicService {
           .timeout(const Duration(seconds: 6));
       final ok = resp.statusCode == 200 || resp.statusCode == 206;
       await resp.stream.drain<void>().catchError((_) {});
-      return ok;
-    } catch (_) {
-      return false;
+      return (ok: ok, detail: 'HTTP_${resp.statusCode}');
+    } catch (e) {
+      return (ok: false, detail: '${e.runtimeType}');
     }
+  }
+
+  Future<bool> _probeStreamUrl(
+    Uri url, {
+    required Map<String, String> headers,
+    String? rangeHeader = 'bytes=0-1023',
+  }) async {
+    final result = await _probeStreamDetail(
+      url,
+      headers: headers,
+      rangeHeader: rangeHeader,
+    );
+    return result.ok;
   }
 
   Future<void> _safeCloseSink(IOSink? sink) async {

@@ -42,11 +42,18 @@ class NotificationArtworkResolver {
   NotificationArtworkResolver({
     ArtworkDiskCache? artworkDiskCache,
     Future<bool> Function(String uri)? contentUriChecker,
+    Future<String?> Function(String uri, {int maxSizePx})?
+        contentArtworkFileExtractor,
     Future<File> Function()? fallbackFileProvider,
     Future<Uint8List> Function()? assetBytesLoader,
     this.maxContentCacheEntries = 256,
+    this.maxNotificationArtworkSizePx = 512,
   })  : _diskCache = artworkDiskCache ?? ArtworkDiskCache.instance,
+        _useLegacyContentUriCheckerOnly =
+            contentUriChecker != null && contentArtworkFileExtractor == null,
         _contentUriChecker = contentUriChecker ?? _defaultContentUriChecker,
+        _contentArtworkFileExtractor =
+            contentArtworkFileExtractor ?? _defaultContentArtworkFileExtractor,
         _fallbackFileProvider =
             fallbackFileProvider ?? _defaultFallbackFileProvider,
         _assetBytesLoader = assetBytesLoader ?? _defaultAssetBytesLoader;
@@ -60,12 +67,17 @@ class NotificationArtworkResolver {
       NotificationArtworkResolver();
 
   final ArtworkDiskCache _diskCache;
+  final bool _useLegacyContentUriCheckerOnly;
   final Future<bool> Function(String uri) _contentUriChecker;
+  final Future<String?> Function(String uri, {int maxSizePx})
+      _contentArtworkFileExtractor;
   final Future<File> Function() _fallbackFileProvider;
   final Future<Uint8List> Function() _assetBytesLoader;
   final int maxContentCacheEntries;
+  final int maxNotificationArtworkSizePx;
 
   final Map<String, bool> _contentUriReadableCache = <String, bool>{};
+  final Map<String, Uri?> _contentArtworkFileCache = <String, Uri?>{};
   Future<Uri?>? _fallbackFuture;
   Uri? _cachedFallbackUri;
 
@@ -81,6 +93,26 @@ class NotificationArtworkResolver {
       return result == true;
     } catch (_) {
       return false;
+    }
+  }
+
+  static Future<String?> _defaultContentArtworkFileExtractor(
+    String uri, {
+    int maxSizePx = 512,
+  }) async {
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !Platform.isAndroid) {
+      return null;
+    }
+    try {
+      return await _channel.invokeMethod<String>(
+        'extractNotificationArtworkFile',
+        <String, dynamic>{
+          'uri': uri,
+          'maxSizePx': maxSizePx,
+        },
+      );
+    } catch (_) {
+      return null;
     }
   }
 
@@ -100,12 +132,14 @@ class NotificationArtworkResolver {
     final trimmed = artworkPath?.trim();
     if (trimmed == null || trimmed.isEmpty) return;
     _contentUriReadableCache.remove(trimmed);
+    _contentArtworkFileCache.remove(trimmed);
   }
 
   /// Clears all cached `content://` readability decisions and fallback state.
   @visibleForTesting
   void clearCacheForTest() {
     _contentUriReadableCache.clear();
+    _contentArtworkFileCache.clear();
     _fallbackFuture = null;
     _cachedFallbackUri = null;
   }
@@ -136,19 +170,38 @@ class NotificationArtworkResolver {
     }
 
     if (_isContentUri(raw)) {
-      final cachedReadable = _contentUriReadableCache[raw];
-      if (cachedReadable == true) {
-        return ResolvedNotificationArtwork(
-          artUri: Uri.parse(raw),
-          extras: <String, dynamic>{'loadThumbnailUri': raw},
-          isFallback: false,
-        );
+      if (_useLegacyContentUriCheckerOnly) {
+        final cachedReadable = _contentUriReadableCache[raw];
+        if (cachedReadable == true) {
+          return ResolvedNotificationArtwork(
+            artUri: Uri.parse(raw),
+            extras: <String, dynamic>{'loadThumbnailUri': raw},
+            isFallback: false,
+          );
+        }
+        if (cachedReadable == false && _cachedFallbackUri != null) {
+          return ResolvedNotificationArtwork(
+            artUri: _cachedFallbackUri,
+            isFallback: true,
+          );
+        }
+        return null;
       }
-      if (cachedReadable == false && _cachedFallbackUri != null) {
-        return ResolvedNotificationArtwork(
-          artUri: _cachedFallbackUri,
-          isFallback: true,
-        );
+
+      if (_contentArtworkFileCache.containsKey(raw)) {
+        final cachedUri = _contentArtworkFileCache[raw];
+        if (cachedUri != null) {
+          return ResolvedNotificationArtwork(
+            artUri: cachedUri,
+            isFallback: false,
+          );
+        }
+        if (_cachedFallbackUri != null) {
+          return ResolvedNotificationArtwork(
+            artUri: _cachedFallbackUri,
+            isFallback: true,
+          );
+        }
       }
       return null;
     }
@@ -179,11 +232,22 @@ class NotificationArtworkResolver {
     }
 
     if (_isContentUri(raw)) {
-      final readable = await _isContentUriReadable(raw);
-      if (readable) {
+      if (_useLegacyContentUriCheckerOnly) {
+        final readable = await _isContentUriReadable(raw);
+        if (readable) {
+          return ResolvedNotificationArtwork(
+            artUri: Uri.parse(raw),
+            extras: <String, dynamic>{'loadThumbnailUri': raw},
+            isFallback: false,
+          );
+        }
+        return resolveFallback();
+      }
+
+      final extractedUri = await _resolveContentArtworkFileUri(raw);
+      if (extractedUri != null) {
         return ResolvedNotificationArtwork(
-          artUri: Uri.parse(raw),
-          extras: <String, dynamic>{'loadThumbnailUri': raw},
+          artUri: extractedUri,
           isFallback: false,
         );
       }
@@ -255,6 +319,46 @@ class NotificationArtworkResolver {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<Uri?> _resolveContentArtworkFileUri(String uri) async {
+    if (_contentArtworkFileCache.containsKey(uri)) {
+      final cached = _contentArtworkFileCache.remove(uri);
+      _contentArtworkFileCache[uri] = cached;
+      if (cached != null) {
+        try {
+          final file = File(cached.toFilePath());
+          if (await file.exists() && await file.length() > 0) {
+            return cached;
+          }
+        } catch (_) {}
+        _contentArtworkFileCache.remove(uri);
+      } else {
+        return null;
+      }
+    }
+
+    Uri? resolvedUri;
+    try {
+      final filePath = await _contentArtworkFileExtractor(
+        uri,
+        maxSizePx: maxNotificationArtworkSizePx,
+      );
+      if (filePath != null && filePath.isNotEmpty) {
+        final file = File(filePath);
+        if (await file.exists() && await file.length() > 0) {
+          resolvedUri = Uri.file(file.path);
+        }
+      }
+    } catch (_) {
+      resolvedUri = null;
+    }
+
+    _contentArtworkFileCache[uri] = resolvedUri;
+    while (_contentArtworkFileCache.length > maxContentCacheEntries) {
+      _contentArtworkFileCache.remove(_contentArtworkFileCache.keys.first);
+    }
+    return resolvedUri;
   }
 
   Future<bool> _isContentUriReadable(String uri) async {

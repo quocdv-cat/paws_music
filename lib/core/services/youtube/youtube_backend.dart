@@ -626,7 +626,18 @@ class YouTubeBackend {
       key,
       () async {
         await _ensureOnline();
-        final songs = await _musicService.searchTracks(trimmed, limit: limit);
+        List<Song> songs = const [];
+        try {
+          songs = await _innerTubeService.searchPublicSongs(
+            trimmed,
+            limit: limit,
+          );
+        } catch (_) {
+          // Fall back to youtube_explode_dart web search if public InnerTube fails.
+        }
+        if (songs.isEmpty) {
+          songs = await _musicService.searchTracks(trimmed, limit: limit);
+        }
         _putBoundedTtl(
           _songListCache,
           key,

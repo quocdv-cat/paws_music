@@ -19,6 +19,7 @@ import 'providers/online_music_provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/settings_provider.dart';
 import 'repositories/settings_repository.dart';
+import 'widgets/artwork_image.dart';
 
 class App extends ConsumerStatefulWidget {
   const App({super.key});
@@ -27,12 +28,13 @@ class App extends ConsumerStatefulWidget {
   ConsumerState<App> createState() => _AppState();
 }
 
-class _AppState extends ConsumerState<App> {
+class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
   StreamSubscription<bool>? _notificationClickSub;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
       try {
         _notificationClickSub =
@@ -54,7 +56,29 @@ class _AppState extends ConsumerState<App> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _trimImageCaches();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _trimImageCaches();
+  }
+
+  void _trimImageCaches() {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {}
+    ArtworkImage.clearContentArtworkCache();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _notificationClickSub?.cancel();
     super.dispose();
   }

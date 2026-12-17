@@ -217,6 +217,23 @@ class _MediaJustAudioMock {
   }
 }
 
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 3),
+  Duration poll = const Duration(milliseconds: 10),
+  String? reason,
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail(reason ?? 'Timed out waiting for async test condition after $timeout');
+    }
+    await pumpEventQueue(times: 5);
+    if (predicate()) break;
+    await Future<void>.delayed(poll);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -424,6 +441,49 @@ void main() {
       expect(zeroByteRes.isFallback, isTrue);
       expect(zeroByteRes.artUri, equals(Uri.file(fallbackFile.path)));
     });
+
+    test('extracts and caches resized file:// artwork for content:// audio URIs and falls back when absent', () async {
+      var extractCalls = 0;
+      var hasEmbeddedArt = true;
+      final extractedFile = File(p.join(tempDir.path, 'extracted_art.jpg'));
+      await extractedFile.writeAsBytes([10, 20, 30, 40, 50]);
+      final fallbackFile = File(p.join(tempDir.path, 'fallback.png'));
+
+      final resolver = NotificationArtworkResolver(
+        contentArtworkFileExtractor: (uri, {int maxSizePx = 512}) async {
+          extractCalls++;
+          expect(maxSizePx, equals(512));
+          return hasEmbeddedArt ? extractedFile.path : null;
+        },
+        fallbackFileProvider: () async => fallbackFile,
+        assetBytesLoader: () async => Uint8List.fromList([7, 8, 9]),
+      );
+
+      const contentAudioUri = 'content://media/external/audio/media/42';
+      final song = _makeLocalSong(42, artworkPath: contentAudioUri);
+
+      final first = await resolver.resolve(song);
+      expect(first.isFallback, isFalse);
+      expect(first.artUri, equals(Uri.file(extractedFile.path)));
+      expect(first.artUri?.scheme, equals('file'));
+      expect(extractCalls, equals(1));
+
+      // Repeated resolve & sync resolve reuse LRU file:// URI without hitting platform channel.
+      final sync = resolver.resolveCachedSync(song);
+      expect(sync?.isFallback, isFalse);
+      expect(sync?.artUri, equals(Uri.file(extractedFile.path)));
+      final second = await resolver.resolve(song);
+      expect(second.artUri, equals(Uri.file(extractedFile.path)));
+      expect(extractCalls, equals(1));
+
+      // After invalidation + missing embedded art, falls back to bundled Pawse PNG.
+      hasEmbeddedArt = false;
+      resolver.invalidate(contentAudioUri);
+      final missing = await resolver.resolve(song);
+      expect(missing.isFallback, isTrue);
+      expect(missing.artUri, equals(Uri.file(fallbackFile.path)));
+      expect(extractCalls, equals(2));
+    });
   });
 
   group('PawsAudioHandler & Bidirectional Sync', () {
@@ -478,7 +538,14 @@ void main() {
       ];
 
       await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            handler.mediaItem.valueOrNull?.id == songs[0].id &&
+            handler.mediaItem.valueOrNull?.artUri ==
+                Uri.file(localCoverFile.path) &&
+            handler.queue.value.length == 3,
+        reason: 'Initial queue & local cover artUri should sync',
+      );
 
       expect(handler.mediaItem.valueOrNull?.id, equals(songs[0].id));
       expect(handler.mediaItem.valueOrNull?.title, equals('Local Track 0'));
@@ -489,7 +556,14 @@ void main() {
 
       // Notification Play -> Engine Play
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.isPlaying &&
+            handler.playbackState.valueOrNull?.playing == true &&
+            handler.playbackState.valueOrNull?.processingState ==
+                AudioProcessingState.ready,
+        reason: 'Play should propagate to player & MediaSession',
+      );
       expect(AudioPlayerService.instance.currentState.isPlaying, isTrue);
       expect(handler.playbackState.valueOrNull?.playing, isTrue);
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.ready));
@@ -505,7 +579,12 @@ void main() {
 
       // Notification Pause -> Engine Pause
       await handler.pause();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            !AudioPlayerService.instance.currentState.isPlaying &&
+            handler.playbackState.valueOrNull?.playing == false,
+        reason: 'Pause should propagate to player & MediaSession',
+      );
       expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
       expect(handler.playbackState.valueOrNull?.playing, isFalse);
       expect(
@@ -515,7 +594,13 @@ void main() {
 
       // Notification Next switches Local -> YouTube Music cleanly
       await handler.skipToNext();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.currentIndex == 1 &&
+            handler.mediaItem.valueOrNull?.id == songs[1].id &&
+            handler.mediaItem.valueOrNull?.artUri?.scheme == 'file',
+        reason: 'Next track YTM metadata & cached file artUri should resolve',
+      );
       expect(AudioPlayerService.instance.currentState.currentIndex, equals(1));
       expect(handler.mediaItem.valueOrNull?.id, equals(songs[1].id));
       expect(handler.mediaItem.valueOrNull?.title, equals('Online Track 1'));
@@ -524,7 +609,12 @@ void main() {
 
       // Notification Previous switches back cleanly
       await handler.skipToPrevious();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.currentIndex == 0 &&
+            handler.mediaItem.valueOrNull?.id == songs[0].id,
+        reason: 'Previous track should restore index 0',
+      );
       expect(AudioPlayerService.instance.currentState.currentIndex, equals(0));
       expect(handler.mediaItem.valueOrNull?.id, equals(songs[0].id));
     });
@@ -538,20 +628,30 @@ void main() {
       final fastLocal = _makeLocalSong(11, artworkPath: localCoverFile.path);
 
       await AudioPlayerService.instance.setQueue([slowYtm, fastLocal], startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () => handler.mediaItem.valueOrNull?.title == 'Online Track 10',
+        reason: 'Slow track metadata should publish immediately',
+      );
       expect(handler.mediaItem.valueOrNull?.title, equals('Online Track 10'));
       // Slow cover still pending -> old track didn't leak & artUri is not set yet.
       expect(handler.mediaItem.valueOrNull?.artUri, isNull);
 
       // Immediately switch to track 11 before track 10's art fetch completes.
       await AudioPlayerService.instance.playIndex(1);
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await _waitUntil(
+        () =>
+            handler.mediaItem.valueOrNull?.id == fastLocal.id &&
+            handler.mediaItem.valueOrNull?.artUri ==
+                Uri.file(localCoverFile.path),
+        reason: 'Fast local cover should publish immediately',
+      );
       expect(handler.mediaItem.valueOrNull?.id, equals(fastLocal.id));
       expect(handler.mediaItem.valueOrNull?.artUri, equals(Uri.file(localCoverFile.path)));
 
       // Now unblock slow cover fetch from track 10; track 11's artwork must remain untouched.
       slowNetworkGate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await diskCache.waitForPendingIo();
+      await pumpEventQueue(times: 20);
       expect(handler.mediaItem.valueOrNull?.id, equals(fastLocal.id));
       expect(handler.mediaItem.valueOrNull?.title, equals('Local Track 11'));
       expect(handler.mediaItem.valueOrNull?.artUri, equals(Uri.file(localCoverFile.path)));
@@ -561,11 +661,16 @@ void main() {
       final songs = List.generate(4, (i) => _makeLocalSong(i));
       await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
 
       // Seek + FF + Rewind
       await handler.seek(const Duration(seconds: 40));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            (handler.playbackState.valueOrNull?.updatePosition.inMilliseconds ??
+                0) >=
+            39500,
+      );
       expect(
         AudioPlayerService.instance.currentState.position.inMilliseconds,
         closeTo(40000, 500),
@@ -576,14 +681,22 @@ void main() {
       );
 
       await handler.fastForward();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.position.inMilliseconds >=
+            49500,
+      );
       expect(
         AudioPlayerService.instance.currentState.position.inMilliseconds,
         closeTo(50000, 500),
       );
 
       await handler.rewind();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.position.inMilliseconds <=
+            40500,
+      );
       expect(
         AudioPlayerService.instance.currentState.position.inMilliseconds,
         closeTo(40000, 500),
@@ -591,23 +704,35 @@ void main() {
 
       // RepeatMode & ShuffleMode & Speed
       await handler.setRepeatMode(AudioServiceRepeatMode.one);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.repeatMode ==
+            AudioServiceRepeatMode.one,
+      );
       expect(AudioPlayerService.instance.currentState.repeatMode, equals(RepeatMode.one));
       expect(handler.playbackState.valueOrNull?.repeatMode, equals(AudioServiceRepeatMode.one));
 
       await handler.setShuffleMode(AudioServiceShuffleMode.all);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.shuffleMode ==
+            AudioServiceShuffleMode.all,
+      );
       expect(AudioPlayerService.instance.currentState.shuffleMode, equals(ShuffleMode.on));
       expect(handler.playbackState.valueOrNull?.shuffleMode, equals(AudioServiceShuffleMode.all));
 
       await handler.setSpeed(1.5);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => handler.playbackState.valueOrNull?.speed == 1.5);
       expect(AudioPlayerService.instance.currentState.speed, equals(1.5));
       expect(handler.playbackState.valueOrNull?.speed, equals(1.5));
 
       // SkipToQueueItem
       await handler.skipToQueueItem(2);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () =>
+            AudioPlayerService.instance.currentState.currentIndex == 2 &&
+            handler.mediaItem.valueOrNull?.id == songs[2].id,
+      );
       expect(AudioPlayerService.instance.currentState.currentIndex, equals(2));
       expect(handler.mediaItem.valueOrNull?.id, equals(songs[2].id));
     });
@@ -615,37 +740,50 @@ void main() {
     test('supports Bluetooth headset click() and Stop -> Play recovery without disposing engine', () async {
       final songs = [_makeLocalSong(0), _makeLocalSong(1)];
       await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => handler.mediaItem.valueOrNull?.id == songs[0].id);
 
       // Bluetooth single click toggles paused -> playing
       await handler.click(MediaButton.media);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => AudioPlayerService.instance.currentState.isPlaying);
       expect(AudioPlayerService.instance.currentState.isPlaying, isTrue);
 
       // Bluetooth single click toggles playing -> paused
       await handler.click(MediaButton.media);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => !AudioPlayerService.instance.currentState.isPlaying);
       expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
 
       // Bluetooth next & previous
       await handler.click(MediaButton.next);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () => AudioPlayerService.instance.currentState.currentIndex == 1,
+      );
       expect(AudioPlayerService.instance.currentState.currentIndex, equals(1));
 
       await handler.click(MediaButton.previous);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () => AudioPlayerService.instance.currentState.currentIndex == 0,
+      );
       expect(AudioPlayerService.instance.currentState.currentIndex, equals(0));
 
       // Stop transitions MediaSession to idle cleanly without losing currentSong
       await handler.stop();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.processingState ==
+            AudioProcessingState.idle,
+      );
       expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
       expect(AudioPlayerService.instance.currentState.processingState, equals(ProcessingState.idle));
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.idle));
 
       // Subsequent Play restarts playback & restores active MediaSession notification
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.playing == true &&
+            handler.playbackState.valueOrNull?.processingState ==
+                AudioProcessingState.ready,
+      );
       expect(AudioPlayerService.instance.currentState.isPlaying, isTrue);
       expect(handler.playbackState.valueOrNull?.playing, isTrue);
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.ready));
@@ -655,7 +793,7 @@ void main() {
       final songs = [_makeLocalSong(0), _makeLocalSong(1)];
       await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => AudioPlayerService.instance.currentState.isPlaying);
 
       // Task removed while playing MUST keep background playback running.
       await handler.onTaskRemoved();
@@ -663,15 +801,26 @@ void main() {
 
       // Task removed while paused cleanly shuts down idle MediaSession.
       await handler.pause();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => !AudioPlayerService.instance.currentState.isPlaying);
       await handler.onTaskRemoved();
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.processingState ==
+            AudioProcessingState.idle,
+      );
       expect(AudioPlayerService.instance.currentState.processingState, equals(ProcessingState.idle));
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.idle));
 
       // Swipe notification away triggers clean stop.
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => AudioPlayerService.instance.currentState.isPlaying);
       await handler.onNotificationDeleted();
+      await _waitUntil(
+        () =>
+            !AudioPlayerService.instance.currentState.isPlaying &&
+            handler.playbackState.valueOrNull?.processingState ==
+                AudioProcessingState.idle,
+      );
       expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.idle));
     });
@@ -716,24 +865,39 @@ void main() {
       );
       await AudioPlayerService.instance.setQueue([song], startIndex: 0);
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () =>
+            handler.mediaItem.valueOrNull?.title == 'Private Track' &&
+            handler.playbackState.valueOrNull?.playing == true,
+      );
       expect(handler.mediaItem.valueOrNull?.title, equals('Private Track'));
 
       // Disable notifications while playing -> redacts metadata/artwork
       await AudioPlayerService.instance.applyPlaybackSettings(enableNotification: false);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () => handler.mediaItem.valueOrNull?.title == 'Pawse',
+      );
       expect(handler.mediaItem.valueOrNull?.title, equals('Pawse'));
       expect(handler.mediaItem.valueOrNull?.artist, isNull);
       expect(handler.mediaItem.valueOrNull?.artUri, isNull);
 
       // Pause while disabled -> hides notification (idle)
       await handler.pause();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(
+        () =>
+            handler.playbackState.valueOrNull?.processingState ==
+            AudioProcessingState.idle,
+      );
       expect(handler.playbackState.valueOrNull?.processingState, equals(AudioProcessingState.idle));
 
       // Re-enable -> restores full metadata & artwork
       await AudioPlayerService.instance.applyPlaybackSettings(enableNotification: true);
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await _waitUntil(
+        () =>
+            handler.mediaItem.valueOrNull?.title == 'Private Track' &&
+            handler.mediaItem.valueOrNull?.artUri ==
+                Uri.file(localCoverFile.path),
+      );
       expect(handler.mediaItem.valueOrNull?.title, equals('Private Track'));
       expect(handler.mediaItem.valueOrNull?.artist, equals('Private Artist'));
       expect(handler.mediaItem.valueOrNull?.artUri, equals(Uri.file(localCoverFile.path)));
@@ -742,7 +906,7 @@ void main() {
     test('bounds MediaSession queue to 50 items and maps skipToQueueItem accurately', () async {
       final largeQueue = List.generate(75, (i) => _makeLocalSong(i));
       await AudioPlayerService.instance.setQueue(largeQueue, startIndex: 60);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(() => handler.queue.value.length == 50);
 
       expect(handler.queue.value, hasLength(50));
       final windowIdx = handler.playbackState.valueOrNull?.queueIndex;
@@ -752,7 +916,9 @@ void main() {
       // Skipping via bounded window index jumps to the true index in AudioPlayerService
       final firstTargetId = handler.queue.value.first.id;
       await handler.skipToQueueItem(0);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await _waitUntil(
+        () => AudioPlayerService.instance.currentState.currentSong?.id == firstTargetId,
+      );
       expect(
         AudioPlayerService.instance.currentState.currentSong?.id,
         equals(firstTargetId),
@@ -767,7 +933,7 @@ void main() {
       final songs = [_makeLocalSong(0)];
       await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
       await handler.play();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
 
       final baselineCount = emissions.length;
 
@@ -776,11 +942,12 @@ void main() {
         mockJustAudio.emitPosition(Duration(milliseconds: ms));
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
+      await pumpEventQueue(times: 5);
       expect(emissions.length, equals(baselineCount));
 
       // Simulate manual seek jump (>=1200ms) -> must broadcast immediately
       mockJustAudio.emitPosition(const Duration(seconds: 25));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => emissions.length > baselineCount);
       expect(emissions.length, greaterThan(baselineCount));
       expect(
         emissions.last.updatePosition.inMilliseconds,
@@ -821,7 +988,7 @@ void main() {
         ];
         await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
         await handler.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
 
         final emissions = <PlaybackState>[];
@@ -838,7 +1005,13 @@ void main() {
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(
+          () =>
+              AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.buffering,
+          reason: 'Transition should keep playing + buffering while resolving',
+        );
 
         // While ytm:// stream is resolving, foreground state must stay playing + buffering.
         expect(AudioPlayerService.instance.isTransitioningTrack, isTrue);
@@ -850,7 +1023,13 @@ void main() {
 
         // Unblock stream resolution -> enters player loading state.
         resolveGate.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(
+          () =>
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.loading ||
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.buffering,
+        );
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
         expect(
           handler.playbackState.valueOrNull?.processingState,
@@ -859,7 +1038,14 @@ void main() {
 
         // Unblock load -> enters ready + playing.
         loadGate.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await _waitUntil(
+          () =>
+              AudioPlayerService.instance.currentState.currentIndex == 1 &&
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.ready,
+          reason: 'Loaded next track should clear transition guard & become ready',
+        );
 
         expect(AudioPlayerService.instance.currentState.currentIndex, equals(1));
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
@@ -885,7 +1071,11 @@ void main() {
         mockJustAudio.emitLoadingOnLoad = false;
         mockJustAudio.pendingLoadCompleter = null;
         await AudioPlayerService.instance.setRepeatMode(RepeatMode.one);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _waitUntil(
+          () =>
+              handler.playbackState.valueOrNull?.repeatMode ==
+              AudioServiceRepeatMode.one,
+        );
         emissions.clear();
 
         mockJustAudio.emitPlaybackEvent(
@@ -893,14 +1083,24 @@ void main() {
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: mockJustAudio.currentPlayerIndex,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await _waitUntil(
+          () =>
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.playing == true &&
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.ready,
+        );
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
         expect(emissions.any((s) => !s.playing), isFalse);
 
         // RepeatMode.all at last track wraps to index 0 while keeping playing: true.
         await AudioPlayerService.instance.setRepeatMode(RepeatMode.all);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _waitUntil(
+          () =>
+              handler.playbackState.valueOrNull?.repeatMode ==
+              AudioServiceRepeatMode.all,
+        );
         emissions.clear();
 
         mockJustAudio.emitPlaybackEvent(
@@ -908,7 +1108,13 @@ void main() {
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: mockJustAudio.currentPlayerIndex,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await _waitUntil(
+          () =>
+              AudioPlayerService.instance.currentState.currentIndex == 0 &&
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.playing == true,
+          reason: 'RepeatMode.all should wrap to index 0 and clear transition guard',
+        );
         expect(AudioPlayerService.instance.currentState.currentIndex, equals(0));
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
@@ -923,7 +1129,7 @@ void main() {
         await AudioPlayerService.instance.setRepeatMode(RepeatMode.off);
         await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
         await handler.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
 
         mockJustAudio.emitPlaybackEvent(
@@ -931,7 +1137,12 @@ void main() {
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await _waitUntil(
+          () =>
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.processingState ==
+                  AudioProcessingState.completed,
+        );
 
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
@@ -972,20 +1183,29 @@ void main() {
         ];
         await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
         await handler.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
 
         mockJustAudio.emitPlaybackEvent(
           mockJustAudio.playerIds.last,
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(
+          () =>
+              AudioPlayerService.instance.isTransitioningTrack &&
+              handler.playbackState.valueOrNull?.playing == true,
+        );
         expect(AudioPlayerService.instance.isTransitioningTrack, isTrue);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
 
         // User explicitly pauses while next track is still resolving.
         await handler.pause();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(
+          () =>
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              !AudioPlayerService.instance.currentState.isPlaying &&
+              handler.playbackState.valueOrNull?.playing == false,
+        );
 
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
@@ -993,7 +1213,7 @@ void main() {
 
         // Even after the pending resolution completes, playback must stay paused.
         resolveGate.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await pumpEventQueue(times: 20);
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);
         expect(handler.playbackState.valueOrNull?.playing, isFalse);
@@ -1021,7 +1241,7 @@ void main() {
         ];
         await AudioPlayerService.instance.setQueue(songs, startIndex: 0);
         await handler.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _waitUntil(() => handler.playbackState.valueOrNull?.playing == true);
         expect(handler.playbackState.valueOrNull?.playing, isTrue);
 
         mockJustAudio.emitPlaybackEvent(
@@ -1029,7 +1249,12 @@ void main() {
           processingStateIndex: 4, // ProcessingState.completed
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await _waitUntil(
+          () =>
+              !AudioPlayerService.instance.isTransitioningTrack &&
+              AudioPlayerService.instance.currentState.lastError != null &&
+              handler.playbackState.valueOrNull?.playing == false,
+        );
 
         expect(AudioPlayerService.instance.isTransitioningTrack, isFalse);
         expect(AudioPlayerService.instance.currentState.isPlaying, isFalse);

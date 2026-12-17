@@ -53,6 +53,7 @@ class ArtworkImage extends StatefulWidget {
     this.placeholder,
     this.iconSize,
     this.enableFrameFade = true,
+    this.maxCacheDimension,
   });
 
   final String? artworkPath;
@@ -64,6 +65,12 @@ class ArtworkImage extends StatefulWidget {
   final Widget? placeholder;
   final double? iconSize;
   final bool enableFrameFade;
+  final int? maxCacheDimension;
+
+  /// Clears in-memory `content://` artwork bytes cache to trim background PSS.
+  static void clearContentArtworkCache() {
+    _ArtworkImageState._clearContentArtworkCache();
+  }
 
   double get effectiveWidth => width ?? size ?? 48.0;
   double get effectiveHeight => height ?? size ?? 48.0;
@@ -75,9 +82,36 @@ class ArtworkImage extends StatefulWidget {
 class _ArtworkImageState extends State<ArtworkImage> {
   static const MethodChannel _mediaArtworkChannel =
       MethodChannel('com.example.paws_music/media_artwork');
-  static const int _maxContentCacheEntries = 64;
+  static const int _maxContentCacheEntries = 20;
+  static const int _maxContentCacheBytes = 8 * 1024 * 1024;
   static final Map<String, Uint8List?> _contentArtworkCache =
       <String, Uint8List?>{};
+  static int _contentArtworkCacheBytes = 0;
+
+  static void _clearContentArtworkCache() {
+    _contentArtworkCache.clear();
+    _contentArtworkCacheBytes = 0;
+  }
+
+  static void _putContentArtworkCache(String uri, Uint8List? bytes) {
+    if (_contentArtworkCache.containsKey(uri)) {
+      final prev = _contentArtworkCache.remove(uri);
+      _contentArtworkCacheBytes -= prev?.length ?? 0;
+    }
+    final nextLen = bytes?.length ?? 0;
+    if (nextLen > _maxContentCacheBytes) {
+      return;
+    }
+    while (_contentArtworkCache.isNotEmpty &&
+        (_contentArtworkCache.length >= _maxContentCacheEntries ||
+            _contentArtworkCacheBytes + nextLen > _maxContentCacheBytes)) {
+      final oldestKey = _contentArtworkCache.keys.first;
+      final removed = _contentArtworkCache.remove(oldestKey);
+      _contentArtworkCacheBytes -= removed?.length ?? 0;
+    }
+    _contentArtworkCache[uri] = bytes;
+    _contentArtworkCacheBytes += nextLen;
+  }
 
   File? _cachedFile;
   String? _resolvedUrl;
@@ -116,7 +150,9 @@ class _ArtworkImageState extends State<ArtworkImage> {
     final uri = rawPath!;
     _resolvedContentUri = uri;
     if (_contentArtworkCache.containsKey(uri)) {
-      _contentArtworkBytes = _contentArtworkCache[uri];
+      final existing = _contentArtworkCache.remove(uri);
+      _contentArtworkCache[uri] = existing;
+      _contentArtworkBytes = existing;
       return;
     }
     _contentArtworkBytes = null;
@@ -133,10 +169,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
     } catch (_) {
       bytes = null;
     }
-    if (_contentArtworkCache.length >= _maxContentCacheEntries) {
-      _contentArtworkCache.remove(_contentArtworkCache.keys.first);
-    }
-    _contentArtworkCache[uri] = bytes;
+    _putContentArtworkCache(uri, bytes);
     if (!mounted || _resolvedContentUri != uri || bytes == null) return;
     setState(() {
       _contentArtworkBytes = bytes;
@@ -184,12 +217,13 @@ class _ArtworkImageState extends State<ArtworkImage> {
     final effectiveWidth = widget.effectiveWidth;
     final effectiveHeight = widget.effectiveHeight;
 
+    final maxDim = (widget.maxCacheDimension ?? 768).clamp(64, 1024);
     final targetCacheWidth = effectiveWidth.isFinite
-        ? (effectiveWidth * pixelRatio).round().clamp(64, 1024)
-        : (320 * pixelRatio).round().clamp(64, 1024);
+        ? (effectiveWidth * pixelRatio).round().clamp(64, maxDim)
+        : (240 * pixelRatio).round().clamp(64, maxDim);
     final targetCacheHeight = effectiveHeight.isFinite
-        ? (effectiveHeight * pixelRatio).round().clamp(64, 1024)
-        : (320 * pixelRatio).round().clamp(64, 1024);
+        ? (effectiveHeight * pixelRatio).round().clamp(64, maxDim)
+        : (240 * pixelRatio).round().clamp(64, maxDim);
 
     Widget imageWidget;
 
@@ -375,6 +409,7 @@ class AnimatedArtworkSwitcher extends StatelessWidget {
     this.iconSize,
     this.duration = const Duration(milliseconds: 280),
     this.transitionScale = 0.94,
+    this.maxCacheDimension,
     this.child,
   });
 
@@ -389,6 +424,7 @@ class AnimatedArtworkSwitcher extends StatelessWidget {
   final double? iconSize;
   final Duration duration;
   final double transitionScale;
+  final int? maxCacheDimension;
   final Widget? child;
 
   @override
@@ -411,6 +447,7 @@ class AnimatedArtworkSwitcher extends StatelessWidget {
                 placeholder: placeholder,
                 iconSize: iconSize,
                 enableFrameFade: false,
+                maxCacheDimension: maxCacheDimension,
               );
 
         return AnimatedSwitcher(

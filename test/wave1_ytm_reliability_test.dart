@@ -607,5 +607,117 @@ void main() {
       ]);
       expect(innerTubeCalls, 1);
     });
+
+    test('searchPublicSongs parses anonymous WEB_REMIX search and serves YouTubeBackend.searchTracks without auth', () async {
+      var requests = 0;
+      final innerTube = YouTubeInnerTubeService(
+        client: MockClient((req) async {
+          requests++;
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          expect(body['context']?['client']?['clientName'], equals('WEB_REMIX'));
+          expect(body['query'], equals('piano'));
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'contents': {
+                'tabbedSearchResultsRenderer': {
+                  'tabs': [
+                    {
+                      'tabRenderer': {
+                        'content': {
+                          'sectionListRenderer': {
+                            'contents': [
+                              {
+                                'musicShelfRenderer': {
+                                  'contents': [
+                                    {
+                                      'musicResponsiveListItemRenderer': {
+                                        'playlistItemData': {
+                                          'videoId': 'm1MYLge2zqc',
+                                        },
+                                        'flexColumns': [
+                                          {
+                                            'musicResponsiveListItemFlexColumnRenderer': {
+                                              'text': {
+                                                'runs': [
+                                                  {'text': 'Relaxing Piano'}
+                                                ]
+                                              }
+                                            }
+                                          },
+                                          {
+                                            'musicResponsiveListItemFlexColumnRenderer': {
+                                              'text': {
+                                                'runs': [
+                                                  {'text': 'Studio Keys'},
+                                                  {'text': ' • '},
+                                                  {'text': '3:45'}
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            })),
+            200,
+          );
+        }),
+      );
+      addTearDown(innerTube.close);
+
+      final musicSvc = YouTubeMusicService.forTesting();
+      addTearDown(musicSvc.dispose);
+      String? resolvedVideoId;
+      final backend = YouTubeBackend(
+        authService: YouTubeAuthService(
+          bridge: _FakeAuthBridge(),
+          secureStorage: InMemoryYouTubeSecureStorage(),
+        ),
+        innerTubeService: innerTube,
+        musicService: musicSvc,
+        connectivityChecker: () async => true,
+        streamResolverOverride: (
+          videoId, {
+          StreamQuality quality = StreamQuality.high,
+        }) async {
+          resolvedVideoId = videoId;
+          return const ResolvedAudioStream(
+            url: 'https://rr1.googlevideo.com/videoplayback?id=m1MYLge2zqc',
+            format: 'WEBM',
+            bitrateKbps: 160,
+          );
+        },
+      );
+
+      final songs = await backend.searchTracks('piano', limit: 10);
+      expect(requests, equals(1));
+      expect(songs, hasLength(1));
+      expect(songs.first.id, equals('ytm_m1MYLge2zqc'));
+      expect(songs.first.filePath, equals('ytm://m1MYLge2zqc'));
+      expect(songs.first.title, equals('Relaxing Piano'));
+      expect(songs.first.artist, equals('Studio Keys'));
+      expect(songs.first.duration, equals(225000));
+
+      final extractedId =
+          YouTubeMusicService.extractVideoId(songs.first.filePath);
+      expect(extractedId, equals('m1MYLge2zqc'));
+      final stream = await backend.resolveStream(extractedId!);
+      expect(resolvedVideoId, equals('m1MYLge2zqc'));
+      expect(
+        stream.url,
+        equals('https://rr1.googlevideo.com/videoplayback?id=m1MYLge2zqc'),
+      );
+    });
   });
 }

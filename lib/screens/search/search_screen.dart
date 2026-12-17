@@ -770,8 +770,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return ytmAsync.when(
       loading: () => const SongListSkeleton(itemCount: 6),
       error: (e, _) => ErrorStateView(
-        title: 'YouTube Music Error',
-        message: e.toString(),
+        title: 'YouTube Music Unavailable',
+        message: e is SocketException
+            ? 'You appear to be offline. Check your connection and try again.'
+            : 'Unable to load YouTube Music results right now. Try again or sign in under Settings.',
         onRetry: () => ref.invalidate(ytmTracksProvider),
       ),
       data: (songs) {
@@ -803,11 +805,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               subtitle:
                   '${song.artist} • ${AppUtils.formatDuration(song.duration)}',
               trailingIcon: Icons.play_arrow_rounded,
-              onTap: () async {
-                await playerSvc.playQueue(songs, startIndex: index);
-                if (context.mounted) {
-                  context.push(AppRoutes.player);
-                }
+              onTap: () {
+                unawaited(playerSvc.playQueue(songs, startIndex: index));
+                context.push(AppRoutes.player);
               },
             );
           },

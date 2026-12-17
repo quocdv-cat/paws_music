@@ -468,9 +468,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             final hasArtwork = heroArtworkPath != null;
             final bgBlurSigma = AppMotion.resolveBackgroundBlur(
               appearance.backgroundBlurIntensity,
-              baseBlur: 24.0,
+              baseBlur: 18.0,
               reduceMotion: reduceMotion,
-            ).clamp(0.0, 24.0);
+            ).clamp(0.0, 18.0);
             final showHeroArtwork = _activeTabIndex == 0;
             final paletteTransitionDuration = AppMotion.resolveDuration(
               AppMotion.expressive,
@@ -550,6 +550,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       width: double.infinity,
                                       height: double.infinity,
                                       fit: BoxFit.cover,
+                                      maxCacheDimension: 192,
                                       duration: AppMotion.resolveDuration(
                                         AppMotion.slow,
                                         reduceMotion: reduceMotion,

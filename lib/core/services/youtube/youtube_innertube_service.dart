@@ -82,6 +82,96 @@ class YouTubeInnerTubeService {
     };
   }
 
+  static const String _publicUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  static const String _songsSearchParams = 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV';
+
+  Future<Map<String, dynamic>> _postPublic(
+    String endpoint,
+    Map<String, dynamic> body, {
+    String? visitorData,
+  }) async {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'User-Agent': _publicUserAgent,
+      'Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'Accept-Language': 'en-US,en;q=0.9',
+    };
+    final payload = {
+      'context': {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': _clientVersion,
+          'hl': 'en',
+          'gl': 'US',
+          if (visitorData != null && visitorData.isNotEmpty)
+            'visitorData': visitorData,
+        },
+        'user': {
+          'lockedSafetyMode': false,
+        },
+      },
+      ...body,
+    };
+
+    final uri = Uri.parse('$_baseUrl/$endpoint?prettyPrint=false');
+    final response = await _client
+        .post(uri, headers: headers, body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw YouTubeInnerTubeException(
+        'YouTube Music public request failed (${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    if (decoded is! Map<String, dynamic>) {
+      throw const YouTubeInnerTubeException('Invalid InnerTube JSON response.');
+    }
+    return decoded;
+  }
+
+  /// Performs an anonymous YouTube Music `WEB_REMIX` search so unsigned users
+  /// can search and stream public tracks reliably without web scraping failures.
+  Future<List<Song>> searchPublicSongs(
+    String query, {
+    int limit = 20,
+    String? visitorData,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || limit <= 0) return const [];
+
+    final filtered = await _postPublic(
+      'search',
+      {
+        'query': trimmed,
+        'params': _songsSearchParams,
+      },
+      visitorData: visitorData,
+    );
+    var songs = parseSongsFromBrowse(
+      filtered,
+      defaultAlbum: 'YouTube Music',
+    );
+    if (songs.isEmpty) {
+      final broad = await _postPublic(
+        'search',
+        {'query': trimmed},
+        visitorData: visitorData,
+      );
+      songs = parseSongsFromBrowse(
+        broad,
+        defaultAlbum: 'YouTube Music',
+      );
+    }
+    if (songs.length <= limit) return songs;
+    return songs.sublist(0, limit);
+  }
+
   Future<Map<String, dynamic>> _post(
     String endpoint,
     Map<String, dynamic> body,

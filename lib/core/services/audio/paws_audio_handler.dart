@@ -78,7 +78,7 @@ class PawsMediaSessionService {
           androidNotificationChannelDescription: notificationChannelDescription,
           androidNotificationIcon: 'drawable/ic_stat_pawse',
           notificationColor: notificationAccentColor,
-          androidNotificationOngoing: true,
+          androidNotificationOngoing: false,
           androidStopForegroundOnPause: true,
           androidNotificationClickStartsActivity: true,
           androidResumeOnClick: true,
