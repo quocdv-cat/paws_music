@@ -46,6 +46,9 @@ jobs:
             exit 1
           fi
 
+      - name: Enforce Production Documentation Policy
+        run: python3 scripts/ci/check_docs_policy.py --mode repo --check-links
+
       - name: Install Flutter dependencies
         run: flutter pub get
 

@@ -1,0 +1,32 @@
+name: Production Docs Policy
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-policy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  enforce-production-docs:
+    name: Enforce Production Documentation Policy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run documentation policy unit tests
+        run: python3 -m unittest discover -s scripts/ci -p "test_check_docs_policy.py" -v
+
+      - name: Validate repository documentation allowlist and links
+        run: python3 scripts/ci/check_docs_policy.py --mode repo --check-links

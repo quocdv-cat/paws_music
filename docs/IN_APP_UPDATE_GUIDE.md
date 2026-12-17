@@ -1,7 +1,7 @@
 # In-App OTA Update & Signing Key Governance Guide — Paws Music
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `1.8.5+17` (`OTA Stage 2 Active`, `main` `2333db5`)  
+**Current Version:** `1.8.6+18` (`OTA Stage 2 Active`, tag `v1.8.6`, `main` `30f771f`)  
 **Distribution Channel:** GitHub Releases (`app-release.apk`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -45,26 +45,26 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Musi
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`79,281,532` bytes / `~79.3 MB` in `v1.8.5`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`79,461,832` bytes / `~79.5 MB` in `v1.8.6`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (live `v1.8.5+17` structure):
+Current schema in [`update/manifest.json`](../update/manifest.json) (live `v1.8.6+18` structure):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 17,
-  "versionName": "1.8.5",
+  "versionCode": 18,
+  "versionName": "1.8.6",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.5/app-release.apk",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.6/app-release.apk",
   "sha256": "<64_HEX_CHARACTERS>",
-  "fileSize": 79281532,
-  "releaseDate": "2026-12-12",
-  "expiresAt": "2027-03-12T00:00:00Z",
+  "fileSize": 79461832,
+  "releaseDate": "2026-12-13",
+  "expiresAt": "2027-03-13T00:00:00Z",
   "changelog": [
     "Release summary item 1"
   ],
@@ -117,7 +117,7 @@ dart run tool/sign_ota_manifest.dart sign `
   --manifest update/manifest.json `
   --private-key D:\secure-keys\paws-ota\paws-ota-2026-01.ed25519.key `
   --key-id paws-ota-2026-01 `
-  --expires-at 2027-03-12T00:00:00Z
+  --expires-at 2027-03-13T00:00:00Z
 ```
 
 ### Verify Signed Manifest Locally
@@ -186,4 +186,4 @@ If a private `.ed25519.key` seed is suspected compromised:
 | `unknown_key_id` / `key_revoked` | `signingKeyId` missing from `OtaKeyRing.pinnedProductionKeys` or listed in `revokedProductionKeyIds` | Sign with active pinned key or update binary keyring |
 | `checksumMismatch` | `sha256` or `fileSize` does not match uploaded GitHub Release APK | Recompute from the exact CI-built `app-release.apk` (never a local build) |
 | `incompatibleApk` | `applicationId` or APK signing cert differs from installed app | Ensure `com.example.paws_music` and cert `1d8fce67...2274` |
-| `AppVersionUnavailableException` | `com.example.paws_music/app_updater` `getAppInfo` failed (`P2-1` fail-closed) | Inspect native channel wiring in `MainActivity.kt` |
+| `AppVersionUnavailableException` | `com.example.paws_music/app_updater` `getAppInfo` failed (fail-closed) | Inspect native channel wiring in `MainActivity.kt` |

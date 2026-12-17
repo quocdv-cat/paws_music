@@ -1,17 +1,16 @@
 # ADR-001: Application Identity Strategy (`applicationId`)
 
-- **Status:** **ACCEPTED** *(Maintainer Approved on 2026-12-06 — Wave 0)*
-- **Related Findings:** `PROD-01` (Phase E, `P0`), `P3-3` (Phase A, `P3`)
-- **Repository / Baseline:** `quocdv-cat/paws_music` (`main`, `69288e3df2bf9120e24c92607bf46e37301e0404`, `v1.8.3+15`)
+- **Status:** **ACCEPTED** *(Maintainer Approved on 2026-12-06)*
+- **Current Release:** `1.8.6+18` (`main`)
 - **Current Application ID:** `com.example.paws_music` (`android/app/build.gradle.kts:104`)
 
 ---
 
 ## 1. Context
 
-Paws Music (`Pawse`) currently uses Flutter's default template package identifier `com.example.paws_music` across Android Gradle (`android/app/build.gradle.kts`), AndroidManifest/Kotlin components, MethodChannels, and OTA update verification. Both Phase A (`P3-3`) and Phase E (`PROD-01`) flagged that changing `applicationId` casually after distribution breaks in-place updates for existing installs, while keeping `com.example.paws_music` blocks Google Play Store distribution.
+Paws Music (`Pawse`) uses package identifier `com.example.paws_music` across Android Gradle (`android/app/build.gradle.kts`), AndroidManifest/Kotlin components, MethodChannels, and OTA update verification. Changing `applicationId` casually after distribution breaks in-place updates for existing installs, while keeping `com.example.paws_music` blocks Google Play Store distribution.
 
-With Paws Music targeting **GitHub-hosted APK releases with Ed25519-signed in-app OTA updates** (`v1.8.2+14` and `v1.8.3+15` already shipped to devices under `com.example.paws_music` and RSA cert SHA-256 `1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274`), Wave 0 requires an explicit architectural decision before expanding release distribution.
+With Paws Music targeting **GitHub-hosted APK releases with Ed25519-signed in-app OTA updates** (`v1.8.2+14` and later shipped to devices under `com.example.paws_music` and RSA cert SHA-256 `1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274`), an explicit architectural decision governs release distribution continuity.
 
 ---
 
@@ -51,7 +50,7 @@ Change `applicationId` (while optionally keeping or aligning `namespace`, `FileP
 
 **Adopt Option A: Retain `applicationId = "com.example.paws_music"` for Paws Music's GitHub-hosted APK + Ed25519 OTA distribution channel.**
 
-- `PROD-01` (Phase E, `P0`) and `P3-3` (Phase A, `P3`) are classified as **`ACCEPTED_RISK`** specifically under the **GitHub APK + OTA distribution channel** constraint documented here.
+- **GitHub APK + OTA Scope:** Keeping `com.example.paws_music` is an accepted architectural trade-off specifically under the **GitHub APK + OTA distribution channel** constraint documented here.
 - **Play Store Exclusion Rule:** If Paws Music ever decides to launch on Google Play Store in the future, this ADR **must be superseded** by Option B *before* Play Store submission, and **Google Play builds cannot carry `com.example.paws_music` or `REQUEST_INSTALL_PACKAGES`**.
 
 ---
@@ -68,6 +67,6 @@ Change `applicationId` (while optionally keeping or aligning `namespace`, `FileP
 
 Should the project later decide to publish on Google Play Store under a new reverse-DNS ID (`<new_id>`):
 1. Instruct existing `com.example.paws_music` users via an in-app notice / final `com.example.paws_music` release to export their library via **Settings $\rightarrow$ Storage & Backup $\rightarrow$ Export Backup JSON**.
-2. Cut over `android/app/build.gradle.kts` (`applicationId = "<new_id>"`), add a `playStore` product flavor removing `REQUEST_INSTALL_PACKAGES`, and update `docs/IN_APP_UPDATE_GUIDE.md` + `README.md`.
+2. Cut over `android/app/build.gradle.kts` (`applicationId = "<new_id>"`), add a `playStore` product flavor removing `REQUEST_INSTALL_PACKAGES`, and update [`docs/IN_APP_UPDATE_GUIDE.md`](../IN_APP_UPDATE_GUIDE.md) + [`README.md`](../../README.md).
 3. Users perform a one-time clean uninstall of `com.example.paws_music`, install `<new_id>`, and import their JSON backup (noting YTM login must be re-authenticated because AndroidKeyStore keys are app-UID-bound).
 4. **OTA Compatibility & Rollback Limitation:** Because Android treats `<new_id>` as a distinct package, `<new_id>` cannot be delivered via OTA to existing `com.example.paws_music` installs, and users cannot roll back across package IDs without uninstalling. Once distributed under `com.example.paws_music`, rolling *back* from `<new_id>` to `com.example.paws_music` is also a fresh install, not an in-place downgrade.
