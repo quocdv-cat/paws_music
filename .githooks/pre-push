@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+SCRIPT="$REPO_ROOT/scripts/ci/check_docs_policy.py"
+
+find_python() {
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            if "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+                echo "$candidate"
+                return 0
+            fi
+        fi
+    done
+    if command -v py >/dev/null 2>&1; then
+        if py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+            echo "py -3"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+PY_CMD=$(find_python) || {
+    echo "ERROR: Python 3.9+ is required to enforce the Production Documentation policy." >&2
+    exit 1
+}
+
+exec $PY_CMD "$SCRIPT" --repo-root "$REPO_ROOT" --mode push --check-links

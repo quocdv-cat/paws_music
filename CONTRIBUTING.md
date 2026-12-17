@@ -1,6 +1,6 @@
 # Contributing to Paws Music
 
-Thank you for contributing to **Paws Music (`Pawse`)**. All contributions must maintain code quality, test determinism, OTA/release security, and documentation governance traceability.
+Thank you for contributing to **Paws Music (`Pawse`)**. All contributions must maintain code quality, test determinism, OTA/release security, and the repository's strict Production Documentation policy.
 
 ---
 
@@ -8,16 +8,16 @@ Thank you for contributing to **Paws Music (`Pawse`)**. All contributions must m
 
 ```text
 paws_music/
-├── .github/workflows/        # Android CI & signed Release workflows
+├── .github/workflows/        # Android CI, signed Release & Production Docs Policy workflows
+├── .githooks/                # Versioned pre-commit & pre-push documentation policy hooks
 ├── android/                  # Kotlin Android shell, R8 ProGuard, Gradle config
 ├── assets/                   # App logo & bundled GoogleSans fonts
 ├── docs/
 │   ├── IN_APP_UPDATE_GUIDE.md
-│   ├── decisions/            # Architecture Decision Records (ADR-001, ADR-002)
-│   ├── production-readiness/ # Baseline & workstream hardening/verification reports
-│   └── audits/               # Immutable Phase reports, remediation ledger & archive
+│   └── decisions/            # Architecture Decision Records (ADR-001, ADR-002)
 ├── integration_test/         # Flutter integration smoke tests
 ├── lib/                      # Flutter application source (core, models, providers, repositories, screens, widgets)
+├── scripts/ci/               # CI coverage gate, docs policy checker & local hook installer
 ├── test/                     # Flutter unit & widget tests
 ├── tool/                     # Offline Ed25519 OTA signing & verification CLI
 └── update/manifest.json      # Live signed Ed25519 OTA manifest
@@ -35,6 +35,7 @@ paws_music/
 ### Setup & Build Commands
 ```powershell
 flutter pub get
+python scripts/ci/install_git_hooks.py
 flutter run --debug
 ```
 
@@ -46,11 +47,11 @@ flutter run --debug
 2. Create a focused branch from `main`:
    - Features: `feature/<short-description>`
    - Bug / remediation fixes: `fix/<short-description>`
-   - Documentation & governance: `docs/<short-description>`
-   - Hardening / verification: `hardening/<short-description>`, `validation/<short-description>`, `release/<short-description>`, `audit/<short-description>`
+   - Documentation updates: `docs/<short-description>`
+   - Hardening / verification: `hardening/<short-description>`, `validation/<short-description>`, `release/<short-description>`
    - Maintenance / tooling: `chore/<short-description>`
 3. Use clear Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
-4. Open a Pull Request targeting `main`. All PRs must pass the required `Android CI` check (`Analyze, Test, Debug Build & Fail-Closed Guard`).
+4. Open a Pull Request targeting `main`. All PRs must pass the required `Android CI` check (`Analyze, Test, Debug Build & Fail-Closed Guard`) and `Production Docs Policy`.
 
 ---
 
@@ -70,7 +71,11 @@ cd android
 .\gradlew.bat :app:testDebugUnitTest
 cd ..
 
-# 4. Verify live OTA manifest signature if update/manifest.json changed
+# 4. Verify Production Documentation allowlist & Markdown links
+python3 scripts/ci/check_docs_policy.py --mode repo --check-links
+python3 -m unittest discover -s scripts/ci -p "test_*.py" -v
+
+# 5. Verify live OTA manifest signature if update/manifest.json changed
 dart run tool/sign_ota_manifest.dart verify `
   --manifest update/manifest.json `
   --public-key "ARfY7mWYu1VQgvbd7aXToriJKEyqERAqo/xwqkBdkKc=" `
@@ -84,19 +89,26 @@ dart run tool/sign_ota_manifest.dart verify `
 
 ---
 
-## 5. Documentation Governance Requirements
+## 5. Production Documentation Policy (Strict Allowlist)
 
-Follow the governance rules in [`docs/audits/README.md`](docs/audits/README.md):
+This repository permits **only** the following six Production Documentation files:
 
-1. **Never edit or delete immutable Phase reports** (`docs/audits/phase-reports/PHASE_{A,C,D,E}_*.md`).
-2. When a PR addresses an audited finding (`P1-*`, `P2-*`, `P3-*`, `YTM-*`, `PROD-*`):
-   - Update finding status and evidence in [`docs/audits/remediation/FINDINGS_REGISTER.md`](docs/audits/remediation/FINDINGS_REGISTER.md).
-   - Update wave status in [`docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md`](docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md).
-   - Update test traceability in [`docs/audits/remediation/REGRESSION_TEST_MATRIX.md`](docs/audits/remediation/REGRESSION_TEST_MATRIX.md).
-   - Update gate evidence (without overstating readiness) in [`docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md`](docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md).
-   - Sync summary totals and verified commits/CI links in [`docs/audits/README.md`](docs/audits/README.md).
-   - Add a summary entry under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
-3. Only mark a finding `VERIFIED` when **all** automated, CI, and (where required) physical-device criteria have recorded evidence. Leave hardware-dependent fixes as `FIXED_PENDING_TEST` until device telemetry is attached.
+1. [`README.md`](README.md)
+2. [`CHANGELOG.md`](CHANGELOG.md)
+3. [`CONTRIBUTING.md`](CONTRIBUTING.md)
+4. [`docs/IN_APP_UPDATE_GUIDE.md`](docs/IN_APP_UPDATE_GUIDE.md)
+5. [`docs/decisions/ADR-001-APPLICATION-IDENTITY.md`](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)
+6. [`docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md`](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md)
+
+### Prohibited Documentation
+- Audit reports, remediation ledgers, validation reports/plans, readiness checklists, evidence dumps, scratch notes, and any other `.md`, `.markdown`, `.txt`, `.rst`, `.adoc`, `.pdf`, `.doc`, or `.docx` files are **strictly prohibited** from being committed or pushed to the repository.
+- Any PR that introduces unapproved documentation or breaks relative Markdown links inside the six allowlisted documents is automatically rejected.
+
+### Multi-Layer Enforcement
+1. **`.gitignore`:** Ignores local non-production paths (`/docs/audits/`, `/docs/production-readiness/`, `/audits/`, `/audit/`, `/remediation/`, `/.agents/`, `/graphify-out/`).
+2. **Local Git Hooks (`.githooks/pre-commit`, `.githooks/pre-push`):** Installed via `python3 scripts/ci/install_git_hooks.py` to block staging, committing, or pushing any commit tree containing unapproved documentation.
+3. **CI Gate (`scripts/ci/check_docs_policy.py`):** Enforced in both `.github/workflows/docs-policy.yml` (on every branch push and PR) and `.github/workflows/android-ci.yml` (`Analyze, Test, Debug Build & Fail-Closed Guard`, required by GitHub branch ruleset `29181185`).
+4. **Release Changelog Updates:** User-facing or security-relevant changes merged to `main` should be summarized concisely under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 

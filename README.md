@@ -20,7 +20,7 @@
 
 **Pawse** (`com.example.paws_music`) is a hybrid offline and YouTube Music player for Android built with **Flutter**, **Riverpod 3**, **Drift v3 (SQLite)**, **`just_audio`**, and **`audio_service`**. Designed around a dark-OLED **Square Liquid Glass** aesthetic with bundled **Google Sans** typography and full **English / Tiếng Việt** localization, it unifies local audio playback, authenticated YouTube Music streaming, live Radio, synced LrcLib karaoke lyrics, accurate 4-field track Credits, a 5-band hardware equalizer with auto-headroom protection, and Ed25519-signed in-app OTA updates.
 
-> **Distribution Model (`v1.8.6+18` RC over `main` `e05af1a`; latest published release `v1.8.5+17`):** Distributed via signed GitHub Releases (`APK` + `AAB`) using application ID `com.example.paws_music` with in-app Ed25519 OTA updates. Release builds enforce **R8 code/resource shrinking**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days). **Gate 1 (Internal Testing)** is **PASS** (verified on Active 3 & Pixel 6a); Gate 2 / Gate 3 Phase B playback, live YTM hardware checks, and maintainer `v1.8.6+18` release/OTA signing remain pending (`BLOCKED`).
+> **Distribution Model (`v1.8.6+18` Published Release):** Distributed via signed GitHub Releases (`app-release.apk` + `app-release.aab`, tag [`v1.8.6`](https://github.com/quocdv-cat/paws_music/releases/tag/v1.8.6)) using application ID `com.example.paws_music` with live Ed25519-signed in-app OTA updates ([`update/manifest.json`](update/manifest.json)). Release builds enforce **R8 code/resource shrinking**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
 
 ---
 
@@ -109,8 +109,12 @@ flowchart TB
 ```text
 paws_music/
 ├── .github/workflows/
-│   ├── android-ci.yml                        # Analyze, Flutter tests, Debug APK, Gradle tests & fail-closed signing guard
-│   └── android-release.yml                   # Signed R8 APK/AAB release, cert SHA-256 pinning, parity & approval gate
+│   ├── android-ci.yml                        # Analyze, Flutter tests, coverage gate, Debug APK, Gradle tests & fail-closed signing guard
+│   ├── android-release.yml                   # Signed R8 APK/AAB release, cert SHA-256 pinning, parity & approval gate
+│   └── docs-policy.yml                       # Production documentation allowlist & Markdown link check on pushes/PRs
+├── .githooks/
+│   ├── pre-commit                            # Blocks staging non-production docs or broken links
+│   └── pre-push                              # Blocks pushing commits containing unauthorized documentation
 ├── android/app/
 │   ├── build.gradle.kts                      # R8 minify/shrinkResources, fail-closed signing, compileSdk 37
 │   ├── proguard-rules.pro                    # Keep rules for Drift/SQLite JNI, audio_service, just_audio, MethodChannels
@@ -125,6 +129,10 @@ paws_music/
 ├── assets/
 │   ├── fonts/                                # Bundled GoogleSans-{Regular,Italic,Medium,SemiBold,Bold}.ttf
 │   └── images/app_logo.png                   # Pawse icon
+├── docs/
+│   ├── IN_APP_UPDATE_GUIDE.md                # Ed25519 OTA architecture, signing CLI, key rotation/revocation & rollback SOP
+│   └── decisions/                            # Architecture Decision Records (ADR-001, ADR-002)
+├── integration_test/                         # Flutter integration smoke tests (app_smoke_test.dart)
 ├── lib/
 │   ├── main.dart                             # CrashReporter, ImageCache bounds (250 imgs / 80 MB), PawsMediaSessionService.init
 │   ├── app.dart                              # Provider wiring, queueSongHydrator, SQL Smart Queue & MaterialApp.router
@@ -150,8 +158,11 @@ paws_music/
 │   ├── repositories/                         # Drift & settings repositories
 │   ├── screens/                              # Home, Explore, Radio, Library, Search, Player, Settings, Playlists, Details
 │   └── widgets/                              # GlassContainer, MiniPlayer, ArtworkImage, UpdateDialog, etc.
+├── scripts/ci/
+│   ├── check_coverage.py                     # LCOV line coverage threshold gate (>= 60%)
+│   ├── check_docs_policy.py                  # Strict Production Documentation allowlist & link checker
+│   └── install_git_hooks.py                  # Local pre-commit & pre-push hook installer
 ├── test/                                     # 41 Dart test files (unit, widget, security, audio/DSP, DB scaling, A11y & YTM)
-├── integration_test/                         # Flutter integration smoke tests (app_smoke_test.dart)
 ├── tool/sign_ota_manifest.dart               # Offline Ed25519 OTA manifest signing & verification CLI
 ├── update/manifest.json                      # Live Ed25519-signed OTA manifest (expiresAt <= 90d)
 └── pubspec.yaml                              # Dependencies, version (1.8.6+18), assets & GoogleSans font config
@@ -177,12 +188,12 @@ dart run tool/sign_ota_manifest.dart verify --manifest update/manifest.json --pu
 
 ---
 
-## 📚 Documentation & Governance
+## 📚 Production Documentation
+
+This repository enforces a strict **Production Documentation Allowlist** via CI and Git hooks (see [`CONTRIBUTING.md`](CONTRIBUTING.md#5-production-documentation-policy-strict-allowlist)). Only the following production documents are permitted:
 
 - **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v1.8.6+18`) and `[Unreleased]` tracking
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development setup, PR workflow, testing, and security restrictions
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development setup, PR workflow, testing, security restrictions, and documentation policy
 - **[In-App Update & Key Governance Guide](docs/IN_APP_UPDATE_GUIDE.md)** — Ed25519 OTA architecture, signing CLI, key rotation/revocation, and rollback SOP
 - **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Package ID decision (`com.example.paws_music`) and GitHub APK vs Google Play Store policy boundaries
-- **[ADR-002: Dependency & Toolchain Strategy](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md)** — Roadmap for `sqlite3_flutter_libs`, `on_audio_query_pluse`, and Android AGP/`compileSdk` alignment
-- **[Audit & Remediation Governance System](docs/audits/README.md)** — Phase A–E audit reports (`phase-reports/`), [Findings Register](docs/audits/remediation/FINDINGS_REGISTER.md), [Remediation Roadmap](docs/audits/remediation/MASTER_REMEDIATION_ROADMAP.md), [Regression Test Matrix](docs/audits/remediation/REGRESSION_TEST_MATRIX.md), [Release Acceptance Checklist](docs/audits/remediation/RELEASE_ACCEPTANCE_CHECKLIST.md), and [Audit Archive Policy](docs/audits/archive/README.md)
-- **[Production-Readiness Reports](docs/production-readiness/BASELINE_REPORT.md)** — `v1.8.5+17` Baseline Report, Gate 1 Closure Report, and Workstream remediation/verification reports
+- **[ADR-002: Dependency & Toolchain Strategy](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md)** — Strategy for `sqlite3_flutter_libs`, `on_audio_query_pluse`, `youtube_explode_dart`, and Android AGP/`compileSdk` alignment

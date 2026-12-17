@@ -70,3 +70,12 @@ android/key.properties
 *ota*private*.key
 *ota*signing*.pem
 ota-private-key*
+
+# Non-production, audit, remediation & local agent docs (never commit)
+/docs/audits/
+/docs/production-readiness/
+/audits/
+/audit/
+/remediation/
+/.agents/
+/graphify-out/
