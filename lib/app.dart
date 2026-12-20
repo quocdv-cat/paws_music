@@ -5,11 +5,15 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:permission_handler/permission_handler.dart';
 
 import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
+import 'core/services/audio/audio_player_service.dart';
+import 'core/services/youtube/youtube_auth_service.dart';
 import 'core/services/youtube/youtube_backend.dart';
+import 'core/services/youtube/youtube_innertube_service.dart';
 import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
 import 'models/song.dart';
@@ -21,6 +25,102 @@ import 'providers/settings_provider.dart';
 import 'repositories/settings_repository.dart';
 import 'widgets/artwork_image.dart';
 
+/// Pure, unit-testable guard evaluating whether a cross-device YouTube Music
+/// `ServerQueue` should be offered for handoff on this device.
+class ServerQueueHandoffGuard {
+  const ServerQueueHandoffGuard._();
+
+  static const Duration checkCooldown = Duration(seconds: 60);
+  static const Duration antiSelfPullThreshold = Duration(seconds: 60);
+
+  /// Returns `true` when the player is idle (not playing, loading, buffering,
+  /// or transitioning between tracks).
+  static bool isPlayerIdle(PlayerStateModel state) {
+    return !state.isPlaying &&
+        !state.isTransitioningTrack &&
+        state.processingState != ProcessingState.loading &&
+        state.processingState != ProcessingState.buffering;
+  }
+
+  /// Returns `true` when [cooldown] (default 60s) has elapsed since
+  /// [lastCheckedAt] (or if no prior check occurred).
+  static bool isCheckCooldownElapsed({
+    required DateTime? lastCheckedAt,
+    required DateTime now,
+    Duration cooldown = checkCooldown,
+  }) {
+    if (lastCheckedAt == null) return true;
+    return now.difference(lastCheckedAt) >= cooldown;
+  }
+
+  /// Normalizes a [Song] into a cross-device comparison key (using `videoId`
+  /// for `ytm://` / `ytm_` tracks, otherwise `song.id`).
+  static String? trackIdentityKey(Song? song) {
+    if (song == null) return null;
+    final vid = YouTubeMusicService.extractVideoId(song.filePath);
+    if (vid != null && vid.isNotEmpty) return 'ytm:$vid';
+    if (song.id.startsWith('ytm_') && song.id.length > 4) {
+      return 'ytm:${song.id.substring(4)}';
+    }
+    final id = song.id.trim();
+    return id.isEmpty ? null : id;
+  }
+
+  /// Evaluates all 5 cross-device handoff rules:
+  /// 1. Signed into YTM (`session != null && session.isValid`)
+  /// 2. `ytmServerQueueHandoff` setting enabled
+  /// 3. Player is idle (not playing, loading, or buffering)
+  /// 4. Check cooldown >= 60s since [lastCheckedAt]
+  /// 5. [serverQueue] has tracks, `watchedAt` is strictly newer than
+  ///    [lastLocalPlaybackAt] by > 60s, and selected track differs from
+  ///    `playerState.currentSong`.
+  static bool shouldOfferServerQueueHandoff({
+    required YouTubeAccountSession? session,
+    required bool handoffEnabled,
+    required PlayerStateModel playerState,
+    required YtmServerQueue? serverQueue,
+    required DateTime? lastLocalPlaybackAt,
+    required DateTime? lastCheckedAt,
+    required DateTime now,
+    Duration cooldown = checkCooldown,
+    Duration minNewerThanLocal = antiSelfPullThreshold,
+  }) {
+    if (session == null || !session.isValid) return false;
+    if (!handoffEnabled) return false;
+    if (!isPlayerIdle(playerState)) return false;
+    if (!isCheckCooldownElapsed(
+      lastCheckedAt: lastCheckedAt,
+      now: now,
+      cooldown: cooldown,
+    )) {
+      return false;
+    }
+    if (serverQueue == null || serverQueue.tracks.isEmpty) return false;
+    final watchedAt = serverQueue.watchedAt;
+    if (watchedAt == null) return false;
+
+    if (lastLocalPlaybackAt != null) {
+      final delta = watchedAt.toUtc().difference(lastLocalPlaybackAt.toUtc());
+      if (delta <= minNewerThanLocal) {
+        return false;
+      }
+    }
+
+    final clampedIdx =
+        serverQueue.selectedIndex.clamp(0, serverQueue.tracks.length - 1);
+    final selectedTrack = serverQueue.tracks[clampedIdx];
+    final selectedKey = trackIdentityKey(selectedTrack);
+    final currentKey = trackIdentityKey(playerState.currentSong);
+    if (selectedKey != null &&
+        currentKey != null &&
+        selectedKey == currentKey) {
+      return false;
+    }
+
+    return true;
+  }
+}
+
 class App extends ConsumerStatefulWidget {
   const App({super.key});
 
@@ -29,7 +129,12 @@ class App extends ConsumerStatefulWidget {
 }
 
 class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<bool>? _notificationClickSub;
+  DateTime? _lastServerQueueCheckAt;
+  String? _lastOfferedServerQueueSignature;
+  bool _checkingServerQueue = false;
 
   @override
   void initState() {
@@ -57,7 +162,14 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
+    if (state == AppLifecycleState.resumed) {
+      if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(
+          ref.read(ytmAccountProvider.notifier).rotateCookiesIfDue(),
+        );
+        unawaited(_checkServerQueueHandoff());
+      }
+    } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _trimImageCaches();
     }
@@ -88,13 +200,16 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     try {
       final playerService = ref.read(audioPlayerServiceProvider);
       playerService.smartQueueResolver = _resolveSmartQueueTracks;
+      playerService.onLocalPlaybackTimestampUpdated = (ts) =>
+          ref.read(settingsRepositoryProvider).setYtmLastLocalPlaybackAt(ts);
       playerService.queueSongHydrator = (ids) async {
         final songs = await ref.read(songRepositoryProvider).getSongsByIds(ids);
         return {for (final s in songs) s.id: s};
       };
       await playerService.ensureInitialized();
-      unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
       if (!mounted) return;
+      ref.read(playbackTrackerProvider);
+      unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
 
       final settings =
           await ref.read(settingsRepositoryProvider).getPlaybackSettings();
@@ -134,6 +249,10 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
             fallbackPositionMs: fallbackPositionMs,
           );
         }
+      }
+
+      if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(_checkServerQueueHandoff());
       }
 
       if (!kIsWeb &&
@@ -199,6 +318,131 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     return const [];
   }
 
+  Future<void> _checkServerQueueHandoff({
+    bool allowInTest = false,
+    DateTime? nowOverride,
+  }) async {
+    if (kIsWeb ||
+        (!allowInTest && Platform.environment.containsKey('FLUTTER_TEST'))) {
+      return;
+    }
+    if (!mounted || _checkingServerQueue) return;
+
+    final now = (nowOverride ?? DateTime.now()).toUtc();
+    final previousCheckAt = _lastServerQueueCheckAt;
+    if (!ServerQueueHandoffGuard.isCheckCooldownElapsed(
+      lastCheckedAt: previousCheckAt,
+      now: now,
+    )) {
+      return;
+    }
+
+    final session = ref.read(ytmAccountProvider).asData?.value;
+    if (session == null || !session.isValid) return;
+
+    final settingsRepo = ref.read(settingsRepositoryProvider);
+    final handoffEnabled = await settingsRepo.getYtmServerQueueHandoff();
+    if (!mounted || !handoffEnabled) return;
+
+    final playerService = ref.read(audioPlayerServiceProvider);
+    if (!ServerQueueHandoffGuard.isPlayerIdle(playerService.currentState)) {
+      return;
+    }
+
+    _checkingServerQueue = true;
+    _lastServerQueueCheckAt = now;
+    try {
+      final serverQueue = await ref.read(youtubeBackendProvider).getServerQueue(
+            session: session,
+            allowInTest: allowInTest,
+          );
+      if (!mounted || serverQueue == null) return;
+
+      final persistedLocalAt = await settingsRepo.getYtmLastLocalPlaybackAt();
+      if (!mounted) return;
+      final memLocalAt = playerService.lastLocalPlaybackAt;
+      DateTime? latestLocalAt;
+      if (memLocalAt != null && persistedLocalAt != null) {
+        latestLocalAt = memLocalAt.isAfter(persistedLocalAt)
+            ? memLocalAt
+            : persistedLocalAt;
+      } else {
+        latestLocalAt = memLocalAt ?? persistedLocalAt;
+      }
+
+      final currentState = playerService.currentState;
+      final eligible = ServerQueueHandoffGuard.shouldOfferServerQueueHandoff(
+        session: session,
+        handoffEnabled: handoffEnabled,
+        playerState: currentState,
+        serverQueue: serverQueue,
+        lastLocalPlaybackAt: latestLocalAt,
+        lastCheckedAt: previousCheckAt,
+        now: now,
+      );
+      if (!eligible) return;
+
+      final clampedIdx =
+          serverQueue.selectedIndex.clamp(0, serverQueue.tracks.length - 1);
+      final selectedTrack = serverQueue.tracks[clampedIdx];
+      final signature =
+          '${ServerQueueHandoffGuard.trackIdentityKey(selectedTrack)}@${serverQueue.watchedAt?.toUtc().millisecondsSinceEpoch ?? 0}';
+      if (signature == _lastOfferedServerQueueSignature) return;
+      _lastOfferedServerQueueSignature = signature;
+
+      // If no local track is loaded yet, preload the cross-device queue in a
+      // strictly PAUSED state (position 0, zero audio output). Otherwise keep
+      // the user's current paused queue untouched until they tap "Tiếp tục".
+      final preloaded = currentState.currentSong == null;
+      if (preloaded) {
+        await playerService.loadQueuePaused(
+          serverQueue.tracks,
+          startIndex: clampedIdx,
+          markUserInteraction: false,
+        );
+      }
+      if (!mounted) return;
+
+      final messenger = _scaffoldMessengerKey.currentState;
+      if (messenger == null) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
+          content: Text(
+            'Đang nghe dở trên thiết bị khác: ${selectedTrack.title}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          action: SnackBarAction(
+            label: 'Tiếp tục',
+            onPressed: () {
+              unawaited(() async {
+                final curKey = ServerQueueHandoffGuard.trackIdentityKey(
+                  playerService.currentState.currentSong,
+                );
+                final selKey =
+                    ServerQueueHandoffGuard.trackIdentityKey(selectedTrack);
+                if (curKey != selKey) {
+                  await playerService.loadQueuePaused(
+                    serverQueue.tracks,
+                    startIndex: clampedIdx,
+                  );
+                }
+                await playerService.play();
+              }());
+            },
+          ),
+        ),
+      );
+    } catch (_) {
+      // Fail-safe: cross-device handoff must never interrupt playback or UI.
+    } finally {
+      _checkingServerQueue = false;
+    }
+  }
+
   Future<void> _requestNotificationPermissionGracefully() async {
     try {
       final status = await Permission.notification.status;
@@ -219,6 +463,7 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     return MaterialApp.router(
       title: 'Pawse',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
       theme: AppTheme.lightTheme,
       darkTheme:
           appearance.usePureBlack ? AppTheme.oledDarkTheme : AppTheme.darkTheme,

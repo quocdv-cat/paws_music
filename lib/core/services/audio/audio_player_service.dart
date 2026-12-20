@@ -352,6 +352,56 @@ class AudioPlayerService {
   static const _keySavedPositionMs = 'player_saved_position_ms';
   static const _keySavedWasPlaying = 'player_saved_was_playing';
   static const _keyStreamQuality = 'player_stream_quality';
+  static const keyYtmLastLocalPlaybackAtMs =
+      'settings_ytm_last_local_playback_at_ms';
+  static const Duration _lastLocalPlaybackPersistThrottle =
+      Duration(seconds: 15);
+
+  DateTime? _lastLocalPlaybackAt;
+  DateTime? _lastLocalPlaybackPersistAt;
+
+  /// Optional callback invoked when local playback timestamp is persisted.
+  Future<void> Function(DateTime timestamp)? onLocalPlaybackTimestampUpdated;
+
+  /// Latest UTC timestamp when playback actively played/progressed on this
+  /// device. Persisted to SharedPreferences across app restarts for the
+  /// cross-device ServerQueue 60-second anti-self-pull guard.
+  DateTime? get lastLocalPlaybackAt => _lastLocalPlaybackAt;
+
+  @visibleForTesting
+  void setLastLocalPlaybackAtForTest(DateTime? timestamp) {
+    _lastLocalPlaybackAt = timestamp?.toUtc();
+    _lastLocalPlaybackPersistAt = timestamp?.toUtc();
+  }
+
+  void _recordLocalPlaybackActivity({bool forcePersist = false}) {
+    if (_isDisposed) return;
+    final now = DateTime.now().toUtc();
+    _lastLocalPlaybackAt = now;
+    final shouldPersist = forcePersist ||
+        _lastLocalPlaybackPersistAt == null ||
+        now.difference(_lastLocalPlaybackPersistAt!) >=
+            _lastLocalPlaybackPersistThrottle;
+    if (!shouldPersist) return;
+    _lastLocalPlaybackPersistAt = now;
+    final callback = onLocalPlaybackTimestampUpdated;
+    if (callback != null) {
+      unawaited(callback(now));
+      return;
+    }
+    unawaited(_persistLastLocalPlaybackAt(now));
+  }
+
+  Future<void> _persistLastLocalPlaybackAt(DateTime timestamp) async {
+    if (_isDisposed) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        keyYtmLastLocalPlaybackAtMs,
+        timestamp.toUtc().millisecondsSinceEpoch,
+      );
+    } catch (_) {}
+  }
 
   // Keys shared with AdvancedPlaybackNotifier
   static const _keyAdvSpeed = 'adv_playback_speed';
@@ -580,6 +630,9 @@ class AudioPlayerService {
             if (pos != s.position) {
               _emitState(s.copyWith(position: pos));
             }
+            if (s.isPlaying && s.currentSong != null && pos > Duration.zero) {
+              _recordLocalPlaybackActivity();
+            }
             if (s.isPlaying &&
                 _rememberQueue &&
                 _resumePlayback &&
@@ -668,6 +721,9 @@ class AudioPlayerService {
             if (ps.playing != s.isPlaying ||
                 ps.processingState != s.processingState ||
                 _isTransitioningTrack != s.isTransitioningTrack) {
+              if (ps.playing && !s.isPlaying && s.currentSong != null) {
+                _recordLocalPlaybackActivity(forcePersist: true);
+              }
               _emitState(
                 s.copyWith(
                   isPlaying: ps.playing,
@@ -931,6 +987,17 @@ class AudioPlayerService {
           (q) => q.name == qualityStr,
           orElse: () => StreamQuality.high,
         );
+        final savedLastLocalMs = prefs.getInt(keyYtmLastLocalPlaybackAtMs);
+        if (savedLastLocalMs != null && savedLastLocalMs > 0) {
+          final restoredTs = DateTime.fromMillisecondsSinceEpoch(
+            savedLastLocalMs,
+            isUtc: true,
+          );
+          if (_lastLocalPlaybackAt == null ||
+              restoredTs.isAfter(_lastLocalPlaybackAt!)) {
+            _lastLocalPlaybackAt = restoredTs;
+          }
+        }
         final defaultShuffle = prefs.getBool('settings_default_shuffle') ?? false;
         final defaultRepeatStr =
             prefs.getString('settings_default_repeat') ?? 'off';
@@ -1102,6 +1169,106 @@ class AudioPlayerService {
     await _playQueueInternal(songs, startIndex: startIndex, forcePlay: true);
   }
 
+  /// Loads [songs] into the queue positioned at [startIndex] (position 0) in a
+  /// strictly PAUSED state without auto-starting audio output.
+  ///
+  /// Designed for cross-device YouTube Music `ServerQueue` handoff so the user
+  /// can inspect or tap Play without sudden audio playback.
+  Future<void> loadQueuePaused(
+    List<Song> songs, {
+    int startIndex = 0,
+    bool markUserInteraction = true,
+  }) async {
+    if (_isDisposed) return;
+    if (markUserInteraction) {
+      _hasUserInteraction = true;
+    }
+    ++_playbackInterruptGeneration;
+    final callToken = ++_queueCallSeq;
+    ++_loadGeneration;
+    ++_smartQueueGeneration;
+    _activeYtmResolveToken?.cancel();
+    _activeYtmResolveToken = null;
+    _clearTrackTransition();
+    _cancelCrossfade(resetEnvelope: true);
+    _pendingFadeInGeneration = null;
+    _playRequestedWhileLoading = false;
+    _wasPlayingBeforeInterruption = false;
+    _pendingRestorePositionMs = null;
+    _isLoadingSource = false;
+    _isUpdatingSource = false;
+    _recentSmartQueueKeys.clear();
+    _proactiveSmartQueueAttemptedForLoad = false;
+
+    if (songs.isEmpty) {
+      await clearQueue();
+      return;
+    }
+
+    try {
+      await _player.pause();
+    } catch (_) {}
+    try {
+      await _player.stop();
+    } catch (_) {}
+
+    if (callToken != _queueCallSeq || _isDisposed) return;
+
+    _queue
+      ..clear()
+      ..addAll(songs);
+    for (final s in songs) {
+      _recordRecentSmartQueueSong(s);
+    }
+    final clampedStart = startIndex.clamp(0, _queue.length - 1);
+    _rebuildShuffledOrder(anchorIndex: clampedStart);
+    final targetSong = _queue[clampedStart];
+
+    if (targetSong.filePath.startsWith('ytm://')) {
+      // Keep ytm:// handoff offline-safe & silent until user explicitly taps Play.
+      _activeWindowSlot = 0;
+      _activeWindowLength = 0;
+      _windowQueueIndices = const [];
+      _emitState(
+        _stateController.value.copyWith(
+          queue: List.unmodifiable(_queue),
+          currentSong: targetSong,
+          currentIndex: clampedStart,
+          position: Duration.zero,
+          duration: targetSong.duration > 0
+              ? Duration(milliseconds: targetSong.duration)
+              : Duration.zero,
+          isPlaying: false,
+          processingState: ProcessingState.idle,
+          isTransitioningTrack: false,
+          clearError: true,
+        ),
+      );
+      await _saveQueueState(immediate: true);
+      await _persistSavedWasPlaying(false);
+      await _persistSavedPositionMs(0);
+      return;
+    }
+
+    _updateState();
+    await _loadIndex(clampedStart, silentError: true);
+    if (callToken != _queueCallSeq || _isDisposed) return;
+    _playRequestedWhileLoading = false;
+    try {
+      await _player.pause();
+    } catch (_) {}
+    _emitState(
+      _stateController.value.copyWith(
+        position: Duration.zero,
+        isPlaying: false,
+        isTransitioningTrack: false,
+      ),
+    );
+    await _saveQueueState(immediate: true);
+    await _persistSavedWasPlaying(false);
+    await _persistSavedPositionMs(0);
+  }
+
   Future<void> _playQueueInternal(
     List<Song> songs, {
     int startIndex = 0,
@@ -1243,6 +1410,7 @@ class AudioPlayerService {
         await _persistSavedWasPlaying(false);
         return;
       }
+      _recordLocalPlaybackActivity(forcePersist: true);
       await _player.play();
       if (!_isDisposed &&
           !_isLoadingSource &&
@@ -1274,6 +1442,9 @@ class AudioPlayerService {
       await _player.pause();
     } catch (_) {}
     final s = _stateController.value;
+    if (s.isPlaying && s.currentSong != null) {
+      _recordLocalPlaybackActivity(forcePersist: true);
+    }
     if (s.isPlaying || s.isTransitioningTrack) {
       _emitState(s.copyWith(isPlaying: false, isTransitioningTrack: false));
     }
@@ -1737,6 +1908,7 @@ class AudioPlayerService {
           await _persistSavedWasPlaying(false);
           return;
         }
+        _recordLocalPlaybackActivity(forcePersist: true);
         await _player.play();
       }
     } catch (_) {
@@ -2649,6 +2821,7 @@ class AudioPlayerService {
             await _persistSavedWasPlaying(false);
             return;
           }
+          _recordLocalPlaybackActivity(forcePersist: true);
           await _player.play();
         } catch (e) {
           unawaited(_persistSavedWasPlaying(false));

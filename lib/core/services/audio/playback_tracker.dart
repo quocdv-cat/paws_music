@@ -5,10 +5,13 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 
+import '../../../models/song.dart';
 import '../../../repositories/history_repository.dart';
 import '../../../repositories/playback_position_repository.dart';
 import '../../services/database/app_database.dart';
 import '../diagnostics/app_logger.dart';
+import '../scrobble/scrobble_service.dart';
+import '../youtube/youtube_watchtime_reporter.dart';
 import 'audio_player_service.dart';
 
 /// Listens to the audio player and automatically records:
@@ -22,6 +25,8 @@ class PlaybackTracker {
     required this.historyRepository,
     required this.playbackPositionRepository,
     required this.database,
+    this.watchtimeReporter,
+    this.scrobbleService,
     this.minPlayThresholdMs,
     this.stateStreamOverride,
     DateTime Function()? clock,
@@ -43,6 +48,8 @@ class PlaybackTracker {
   final HistoryRepository historyRepository;
   final PlaybackPositionRepository playbackPositionRepository;
   final AppDatabase database;
+  final YouTubeWatchtimeReporter? watchtimeReporter;
+  final ScrobbleService? scrobbleService;
 
   /// Optional explicit threshold override (primarily for tests).
   /// When null, [computePlayThresholdMs] is used.
@@ -66,6 +73,8 @@ class PlaybackTracker {
   int _lastKnownPositionMs = 0;
   int _listenedMs = 0;
   bool _recordedForCurrentSession = false;
+  bool _nowPlayingSentForCurrentSession = false;
+  bool _scrobbledForCurrentSession = false;
   bool _lastWasPlaying = false;
   DateTime? _lastSampleTime;
 
@@ -113,6 +122,7 @@ class PlaybackTracker {
 
   void _onStateChanged(PlayerStateModel state) {
     if (_disposed) return;
+    _forwardToWatchtimeReporter(state);
     final song = state.currentSong;
     final now = _clock();
 
@@ -134,6 +144,8 @@ class PlaybackTracker {
       _lastKnownPositionMs = posMs;
       _listenedMs = 0;
       _recordedForCurrentSession = false;
+      _nowPlayingSentForCurrentSession = false;
+      _scrobbledForCurrentSession = false;
       _lastWasPlaying = false;
       _lastSampleTime = now;
       _isSeekingOrScrubbing = false;
@@ -162,6 +174,11 @@ class PlaybackTracker {
       _lastSampleTime = now;
     }
 
+    if (state.isPlaying && !_nowPlayingSentForCurrentSession) {
+      _nowPlayingSentForCurrentSession = true;
+      _notifyNowPlaying(song);
+    }
+
     // Check play threshold while actively playing (or right as it completes)
     final shouldEvaluatePlay = state.isPlaying ||
         (state.processingState == ProcessingState.completed && _lastWasPlaying);
@@ -173,6 +190,16 @@ class PlaybackTracker {
       }
     }
 
+    if (shouldEvaluatePlay && !_scrobbledForCurrentSession) {
+      if (ScrobbleService.isEligibleForScrobble(
+        durationMs: durationMs,
+        listenedMs: _listenedMs,
+      )) {
+        _scrobbledForCurrentSession = true;
+        _notifyScrobble(song, now);
+      }
+    }
+
     // Clear saved resume position when track completes naturally
     if (state.processingState == ProcessingState.completed) {
       _stopPositionTimer();
@@ -181,6 +208,8 @@ class PlaybackTracker {
       _lastKnownPositionMs = 0;
       _listenedMs = 0;
       _recordedForCurrentSession = false;
+      _nowPlayingSentForCurrentSession = false;
+      _scrobbledForCurrentSession = false;
       _lastWasPlaying = false;
       _lastSavedSongId = null;
       _lastSavedPositionMs = null;
@@ -210,12 +239,34 @@ class PlaybackTracker {
     _lastKnownPositionMs = 0;
     _listenedMs = 0;
     _recordedForCurrentSession = false;
+    _nowPlayingSentForCurrentSession = false;
+    _scrobbledForCurrentSession = false;
     _lastWasPlaying = false;
     _lastSampleTime = null;
     _isSeekingOrScrubbing = false;
     _lastSeekAt = null;
     _lastSavedSongId = null;
     _lastSavedPositionMs = null;
+  }
+
+  void _notifyNowPlaying(Song song) {
+    final service = scrobbleService;
+    if (service == null || _disposed) return;
+    try {
+      unawaited(service.onTrackStarted(song).catchError((Object _) {}));
+    } catch (_) {}
+  }
+
+  void _notifyScrobble(Song song, DateTime listenedAt) {
+    final service = scrobbleService;
+    if (service == null || _disposed) return;
+    try {
+      unawaited(
+        service
+            .onTrackScrobbleEligible(song, listenedAt: listenedAt)
+            .catchError((Object _) {}),
+      );
+    } catch (_) {}
   }
 
   void _markRapidSeek(DateTime now) {
@@ -347,11 +398,36 @@ class PlaybackTracker {
     } catch (_) {}
   }
 
+  void _forwardToWatchtimeReporter(PlayerStateModel state) {
+    final reporter = watchtimeReporter;
+    if (reporter == null || _disposed) return;
+    try {
+      reporter.onPlaybackState(
+        song: state.currentSong,
+        position: state.position,
+        isPlaying: state.isPlaying,
+        isCompleted: state.processingState == ProcessingState.completed,
+      );
+    } catch (e, st) {
+      unawaited(
+        AppLogger.w(
+          'Watchtime reporter forwarding failed',
+          tag: 'PlaybackTracker',
+          error: e,
+          stackTrace: st,
+        ),
+      );
+    }
+  }
+
   void dispose() {
     _disposed = true;
     _subscription?.cancel();
     _subscription = null;
     _stopPositionTimer();
     _cancelSeekSettleTimer();
+    try {
+      watchtimeReporter?.dispose();
+    } catch (_) {}
   }
 }

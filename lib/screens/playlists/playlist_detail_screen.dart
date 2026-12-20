@@ -308,8 +308,164 @@ class _YtmPlaylistDetailScreenState
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
   final Set<String> _sessionDownloadedIds = <String>{};
+  final Set<String> _optimisticallyRemovedIds = <String>{};
+  List<Song>? _optimisticOrder;
+  bool _isReordering = false;
   bool _isDownloadingAll = false;
   YouTubeCancelToken? _batchDownloadCancelToken;
+
+  bool get _isLikedMusicPlaylist {
+    final id = widget.playlist.id.trim().toUpperCase();
+    final browseId = widget.playlist.browseId.trim().toUpperCase();
+    return id == 'LM' || browseId == 'VLLM' || browseId == 'LM';
+  }
+
+  bool get _canRemoveTracks =>
+      widget.playlist.isEditable || _isLikedMusicPlaylist;
+
+  bool get _canReorderTracks =>
+      widget.playlist.isEditable && !_isLikedMusicPlaylist;
+
+  String? _resolveSetVideoId(Song song) {
+    final vid = YtmLikedStateNotifier.videoIdForSong(song);
+    if (vid == null || vid.isEmpty) return null;
+    final backend = ref.read(youtubeBackendProvider);
+    final raw = backend.getSetVideoId(widget.playlist.id, vid) ??
+        backend.getSetVideoId(widget.playlist.browseId, vid);
+    if (raw == null || raw.trim().isEmpty) return null;
+    return raw.trim();
+  }
+
+  Future<void> _reorderYtmTrack(
+    List<Song> currentTracks,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    if (_isReordering) return;
+    if (oldIndex < 0 || oldIndex >= currentTracks.length) return;
+    final targetIndex = newIndex;
+    if (targetIndex < 0 ||
+        targetIndex >= currentTracks.length ||
+        targetIndex == oldIndex) {
+      return;
+    }
+
+    final movedSong = currentTracks[oldIndex];
+    final movedSetVideoId = _resolveSetVideoId(movedSong);
+    if (movedSetVideoId == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to reorder this track')),
+        );
+      }
+      return;
+    }
+
+    final reordered = List<Song>.from(currentTracks)
+      ..removeAt(oldIndex)
+      ..insert(targetIndex, movedSong);
+
+    String? successorSetVideoId;
+    if (targetIndex < reordered.length - 1) {
+      successorSetVideoId = _resolveSetVideoId(reordered[targetIndex + 1]);
+      if (successorSetVideoId == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Unable to reorder this track')),
+          );
+        }
+        return;
+      }
+    }
+
+    setState(() {
+      _optimisticOrder = reordered;
+      _isReordering = true;
+    });
+
+    try {
+      await ref.read(ytmLibraryActionsProvider).moveTrackInYtmPlaylist(
+            playlistId: widget.playlist.id,
+            setVideoId: movedSetVideoId,
+            movedBeforeSetVideoId: successorSetVideoId,
+          );
+      ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId));
+      try {
+        await ref.read(
+          ytmPlaylistTracksProvider(widget.playlist.browseId).future,
+        );
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _optimisticOrder = null;
+          _isReordering = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _optimisticOrder = null;
+          _isReordering = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to reorder "${movedSong.title}": $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _removeYtmSong(Song song) async {
+    final videoId = YtmLikedStateNotifier.videoIdForSong(song);
+    if (videoId == null || videoId.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Cannot remove "${song.title}"')),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _optimisticallyRemovedIds.add(song.id);
+      _optimisticOrder = _optimisticOrder
+          ?.where((s) => s.id != song.id)
+          .toList(growable: false);
+    });
+
+    try {
+      if (_isLikedMusicPlaylist) {
+        await ref
+            .read(ytmLikedStatusProvider.notifier)
+            .setLikeStatus(videoId, YtmLikeStatus.indifferent);
+        ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId));
+        ref.invalidate(ytmLikedSongsProvider);
+      } else {
+        await ref.read(ytmLibraryActionsProvider).removeTrackFromYtmPlaylist(
+              playlistId: widget.playlist.id,
+              videoId: videoId,
+            );
+        ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId));
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _isLikedMusicPlaylist
+                  ? 'Removed "${song.title}" from Liked Music'
+                  : 'Removed "${song.title}" from ${widget.playlist.title}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _optimisticallyRemovedIds.remove(song.id));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to remove "${song.title}": $e')),
+        );
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -450,8 +606,23 @@ class _YtmPlaylistDetailScreenState
 
   @override
   Widget build(BuildContext context) {
-    final tracksAsync =
+    final rawTracksAsync =
         ref.watch(ytmPlaylistTracksProvider(widget.playlist.browseId));
+    final tracksAsync = _optimisticOrder != null
+        ? AsyncData(
+            _optimisticallyRemovedIds.isEmpty
+                ? _optimisticOrder!
+                : _optimisticOrder!
+                    .where((s) => !_optimisticallyRemovedIds.contains(s.id))
+                    .toList(growable: false),
+          )
+        : (_optimisticallyRemovedIds.isEmpty
+            ? rawTracksAsync
+            : rawTracksAsync.whenData(
+                (songs) => songs
+                    .where((s) => !_optimisticallyRemovedIds.contains(s.id))
+                    .toList(growable: false),
+              ));
     final strings = ref.watch(appStringsProvider);
     final isVi = strings.language == AppLanguage.vi;
 
@@ -476,8 +647,15 @@ class _YtmPlaylistDetailScreenState
       isYtm: true,
       downloadedSongIds: downloadedIds,
       isDownloadingAll: _isDownloadingAll,
-      onRetry: () =>
-          ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId)),
+      onRetry: () {
+        if (_optimisticallyRemovedIds.isNotEmpty || _optimisticOrder != null) {
+          setState(() {
+            _optimisticallyRemovedIds.clear();
+            _optimisticOrder = null;
+          });
+        }
+        ref.invalidate(ytmPlaylistTracksProvider(widget.playlist.browseId));
+      },
       onMoreSelected: (value, songs) {
         switch (value) {
           case 'play_next':
@@ -487,6 +665,13 @@ class _YtmPlaylistDetailScreenState
             _addAllToQueue(songs);
             break;
           case 'refresh':
+            if (_optimisticallyRemovedIds.isNotEmpty ||
+                _optimisticOrder != null) {
+              setState(() {
+                _optimisticallyRemovedIds.clear();
+                _optimisticOrder = null;
+              });
+            }
             ref.read(youtubeBackendProvider).invalidateUserCache();
             ref.invalidate(
               ytmPlaylistTracksProvider(widget.playlist.browseId),
@@ -496,6 +681,8 @@ class _YtmPlaylistDetailScreenState
       },
       onDownloadAll: _downloadAllTracks,
       onDownloadSong: _downloadTrack,
+      onRemoveSong: _canRemoveTracks ? _removeYtmSong : null,
+      onReorderSong: _canReorderTracks ? _reorderYtmTrack : null,
     );
   }
 }
@@ -552,6 +739,7 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
     this.isDownloadingAll = false,
     this.onRetry,
     this.onRemoveSong,
+    this.onReorderSong,
     this.onDownloadSong,
     this.onAddSongsEmpty,
   });
@@ -567,6 +755,8 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
   final void Function(String action, List<Song> songs) onMoreSelected;
   final void Function(List<Song> songs) onDownloadAll;
   final Future<void> Function(Song song)? onRemoveSong;
+  final Future<void> Function(List<Song> songs, int oldIndex, int newIndex)?
+      onReorderSong;
   final Future<void> Function(Song song)? onDownloadSong;
   final VoidCallback? onAddSongsEmpty;
 
@@ -727,18 +917,26 @@ class _HeroPlaylistDetailViewState
     ref.read(audioPlayerServiceProvider).playQueue(shuffled, startIndex: 0);
   }
 
+  bool _canReorderNow(List<Song> visibleSongs) =>
+      widget.onReorderSong != null &&
+      _sortOrder == _PlaylistSortOrder.defaultOrder &&
+      _searchQuery.trim().isEmpty &&
+      visibleSongs.length > 1;
+
   void _openTrackActions(Song song, List<Song> visibleSongs, int index) {
     final strings = ref.read(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final isRemoteYtm = YouTubeMusicService.isYouTubeSong(song);
+    final canReorderNow = _canReorderNow(visibleSongs);
 
     showModalBottomSheet<void>(
       context: context,
       builder: (sheetCtx) {
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
                 child: Row(
@@ -816,7 +1014,33 @@ class _HeroPlaylistDetailViewState
                     widget.onDownloadSong!(song);
                   },
                 ),
-              if (!widget.isYtm && widget.onRemoveSong != null)
+              if (canReorderNow && index > 0)
+                ListTile(
+                  leading: const Icon(Icons.arrow_upward_rounded),
+                  title: Text(
+                    strings.language == AppLanguage.vi
+                        ? 'Di chuyển lên'
+                        : 'Move up',
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    widget.onReorderSong!(visibleSongs, index, index - 1);
+                  },
+                ),
+              if (canReorderNow && index < visibleSongs.length - 1)
+                ListTile(
+                  leading: const Icon(Icons.arrow_downward_rounded),
+                  title: Text(
+                    strings.language == AppLanguage.vi
+                        ? 'Di chuyển xuống'
+                        : 'Move down',
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    widget.onReorderSong!(visibleSongs, index, index + 1);
+                  },
+                ),
+              if (widget.onRemoveSong != null)
                 ListTile(
                   leading: const Icon(
                     Icons.remove_circle_outline_rounded,
@@ -834,6 +1058,7 @@ class _HeroPlaylistDetailViewState
                   },
                 ),
             ],
+            ),
           ),
         );
       },
@@ -1337,6 +1562,37 @@ class _HeroPlaylistDetailViewState
                   ],
                 ),
               ),
+            ),
+          ];
+        }
+
+        if (_canReorderNow(filteredSongs)) {
+          return [
+            SliverReorderableList(
+              itemCount: filteredSongs.length,
+              onReorderItem: (oldIndex, newIndex) =>
+                  widget.onReorderSong!(filteredSongs, oldIndex, newIndex),
+              itemBuilder: (context, index) {
+                final song = filteredSongs[index];
+                final isPlayingThis = currentSong?.id == song.id;
+                return Material(
+                  key: ValueKey('ytm_reorder_${song.id}_$index'),
+                  type: MaterialType.transparency,
+                  child: _TrackListRow(
+                    song: song,
+                    isDownloaded: _isSongDownloaded(song),
+                    isPlaying: isPlayingThis,
+                    onBgColor: onBgColor,
+                    accentColor: accentColor,
+                    reorderIndex: index,
+                    onTap: () => ref
+                        .read(audioPlayerServiceProvider)
+                        .playQueue(filteredSongs, startIndex: index),
+                    onMoreTap: () =>
+                        _openTrackActions(song, filteredSongs, index),
+                  ),
+                );
+              },
             ),
           ];
         }
@@ -1861,6 +2117,7 @@ class _TrackListRow extends StatelessWidget {
     required this.accentColor,
     required this.onTap,
     required this.onMoreTap,
+    this.reorderIndex,
   });
 
   final Song song;
@@ -1870,6 +2127,7 @@ class _TrackListRow extends StatelessWidget {
   final Color accentColor;
   final VoidCallback onTap;
   final VoidCallback onMoreTap;
+  final int? reorderIndex;
 
   @override
   Widget build(BuildContext context) {
@@ -1939,6 +2197,21 @@ class _TrackListRow extends StatelessWidget {
                 ],
               ),
             ),
+            if (reorderIndex != null)
+              ReorderableDragStartListener(
+                index: reorderIndex!,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 8,
+                  ),
+                  child: Icon(
+                    Icons.drag_handle_rounded,
+                    color: onBgColor.withValues(alpha: 0.55),
+                    size: 20,
+                  ),
+                ),
+              ),
             IconButton(
               icon: Icon(
                 Icons.more_horiz_rounded,

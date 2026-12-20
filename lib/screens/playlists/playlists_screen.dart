@@ -4,14 +4,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/utils/app_utils.dart';
 import '../../providers/library_provider.dart';
+import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../repositories/smart_playlist_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
+import 'playlist_detail_screen.dart';
 
 class PlaylistsScreen extends ConsumerStatefulWidget {
   const PlaylistsScreen({super.key});
@@ -162,9 +165,226 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     );
   }
 
+  Future<void> _showCreateYtmPlaylistDialog() async {
+    final nameController = TextEditingController();
+    final descriptionController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    var privacyStatus = 'PRIVATE';
+    var isSubmitting = false;
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          return StatefulBuilder(
+            builder: (dialogContext, setDialogState) {
+              return AlertDialog(
+                title: const Text('New YouTube Music Playlist'),
+                content: Form(
+                  key: formKey,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextFormField(
+                          controller: nameController,
+                          autofocus: true,
+                          enabled: !isSubmitting,
+                          decoration: const InputDecoration(labelText: 'Title'),
+                          validator: (value) {
+                            if (value == null || value.trim().isEmpty) {
+                              return 'Please enter a title';
+                            }
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: descriptionController,
+                          enabled: !isSubmitting,
+                          decoration: const InputDecoration(
+                            labelText: 'Description (Optional)',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Privacy',
+                          style: Theme.of(dialogContext).textTheme.labelMedium,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final option in const [
+                              ('PRIVATE', 'Private'),
+                              ('UNLISTED', 'Unlisted'),
+                              ('PUBLIC', 'Public'),
+                            ])
+                              ChoiceChip(
+                                label: Text(option.$2),
+                                selected: privacyStatus == option.$1,
+                                onSelected: isSubmitting
+                                    ? null
+                                    : (_) => setDialogState(
+                                          () => privacyStatus = option.$1,
+                                        ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: isSubmitting
+                        ? null
+                        : () => Navigator.of(dialogContext).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: isSubmitting
+                        ? null
+                        : () async {
+                            if (!formKey.currentState!.validate()) return;
+                            setDialogState(() => isSubmitting = true);
+                            final title = nameController.text.trim();
+                            final description =
+                                descriptionController.text.trim();
+                            try {
+                              await ref
+                                  .read(ytmLibraryActionsProvider)
+                                  .createYtmPlaylist(
+                                    title: title,
+                                    description: description,
+                                    privacyStatus: privacyStatus,
+                                  );
+                              if (dialogContext.mounted) {
+                                Navigator.of(dialogContext).pop();
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Created YouTube Music playlist "$title"',
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (dialogContext.mounted) {
+                                setDialogState(() => isSubmitting = false);
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Failed to create YTM playlist: $e',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    child: isSubmitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Create'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      nameController.dispose();
+      descriptionController.dispose();
+    }
+  }
+
+  Future<void> _showDeleteYtmPlaylistDialog(YtmPlaylistInfo playlist) async {
+    var isDeleting = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            return AlertDialog(
+              title: const Text('Delete YouTube Music Playlist'),
+              content: Text(
+                'Are you sure you want to delete "${playlist.title}" from YouTube Music?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isDeleting
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: isDeleting
+                      ? null
+                      : () async {
+                          setDialogState(() => isDeleting = true);
+                          try {
+                            await ref
+                                .read(ytmLibraryActionsProvider)
+                                .deleteYtmPlaylist(playlist.id);
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Deleted "${playlist.title}" from YouTube Music',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (dialogContext.mounted) {
+                              setDialogState(() => isDeleting = false);
+                            }
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Failed to delete "${playlist.title}": $e',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  style: TextButton.styleFrom(foregroundColor: Colors.red),
+                  child: isDeleting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Delete'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final playlistsAsync = ref.watch(playlistsProvider);
+    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+    final isYtmSignedIn = ytmAccount != null && ytmAccount.isValid;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -280,9 +500,143 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                 );
               },
             ),
+            if (isYtmSignedIn) ...[
+              const SizedBox(height: 24),
+              _YtmPlaylistsSection(
+                onCreatePlaylist: _showCreateYtmPlaylistDialog,
+                onDeletePlaylist: _showDeleteYtmPlaylistDialog,
+              ),
+            ],
           ],
         ),
       ),
+    );
+  }
+}
+
+class _YtmPlaylistsSection extends ConsumerWidget {
+  const _YtmPlaylistsSection({
+    required this.onCreatePlaylist,
+    required this.onDeletePlaylist,
+  });
+
+  final VoidCallback onCreatePlaylist;
+  final void Function(YtmPlaylistInfo playlist) onDeletePlaylist;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ytmPlaylistsAsync = ref.watch(ytmUserPlaylistsProvider);
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'YouTube Music Playlists',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: onCreatePlaylist,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New YTM Playlist'),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ytmPlaylistsAsync.when(
+          loading: () => const SongListSkeleton(itemCount: 3),
+          error: (error, _) => ErrorStateView(
+            title: 'YouTube Music Playlists Error',
+            message: error.toString(),
+            onRetry: () => ref.invalidate(ytmUserPlaylistsProvider),
+          ),
+          data: (ytmPlaylists) {
+            if (ytmPlaylists.isEmpty) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.queue_music_rounded,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'No YouTube Music playlists yet.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return Column(
+              children: [
+                for (final playlist in ytmPlaylists)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: ArtworkImage(
+                        artworkPath: playlist.thumbnailUrl,
+                        size: 48,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      title: Text(
+                        playlist.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: (playlist.songCountText ?? playlist.subtitle)
+                              .isNotEmpty
+                          ? Text(
+                              playlist.songCountText ?? playlist.subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      trailing: playlist.isEditable
+                          ? IconButton(
+                              tooltip: 'Delete YouTube Music playlist',
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                color: theme.colorScheme.error,
+                              ),
+                              onPressed: () => onDeletePlaylist(playlist),
+                            )
+                          : const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                YtmPlaylistDetailScreen(playlist: playlist),
+                          ),
+                        );
+                      },
+                      onLongPress: playlist.isEditable
+                          ? () => onDeletePlaylist(playlist)
+                          : null,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 }

@@ -5,9 +5,12 @@ import 'package:flutter/foundation.dart';
 
 import '../../../models/song.dart';
 import 'youtube_auth_service.dart';
+import 'youtube_challenge_solver.dart';
 import 'youtube_innertube_service.dart';
 import 'youtube_music_service.dart';
+import 'youtube_song_counterparts.dart';
 import 'youtube_stream_proxy.dart';
+import 'youtube_watchtime_reporter.dart';
 
 typedef StreamResolverFn = Future<ResolvedAudioStream> Function(
   String videoId, {
@@ -23,6 +26,20 @@ class _TtlEntry<T> {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
+class _PlaylistStampCacheEntry {
+  const _PlaylistStampCacheEntry({
+    required this.stamp,
+    required this.tracks,
+    required this.setVideoIds,
+    this.musicVideoIds = const {},
+  });
+
+  final String? stamp;
+  final List<Song> tracks;
+  final Map<String, String> setVideoIds;
+  final Set<String> musicVideoIds;
+}
+
 /// Centralized YouTube / YouTube Music domain facade.
 ///
 /// Orchestrates authentication ([YouTubeAuthService]), authenticated InnerTube
@@ -33,28 +50,62 @@ class YouTubeBackend {
     YouTubeAuthService? authService,
     YouTubeInnerTubeService? innerTubeService,
     YouTubeMusicService? musicService,
+    YouTubeChallengeSolver? challengeSolver,
+    YouTubeSongCounterpartsService? counterpartsService,
+    DateTime Function()? nowFn,
     this.streamResolverOverride,
     this.connectivityChecker,
     this.onAuthExpired,
   })  : _authService = authService ?? YouTubeAuthService(),
         _innerTubeService = innerTubeService ?? YouTubeInnerTubeService(),
-        _musicService = musicService ?? YouTubeMusicService.instance;
+        _musicService = musicService ?? YouTubeMusicService.instance,
+        _hasInjectedSolver = challengeSolver != null,
+        _challengeSolver =
+            challengeSolver ?? MethodChannelYouTubeChallengeSolver(),
+        _hasInjectedCounterparts = counterpartsService != null,
+        _counterpartsService =
+            counterpartsService ?? YouTubeSongCounterpartsService(),
+        _nowFn = nowFn ?? DateTime.now {
+    final previousCallback = _innerTubeService.onSessionUpdated;
+    _innerTubeService.onSessionUpdated = (updated) async {
+      await _handleSessionUpdated(updated);
+      if (previousCallback != null) {
+        await previousCallback(updated);
+      }
+    };
+    _musicService.clientVersionProvider ??= resolveWebRemixClientVersion;
+  }
 
   static final YouTubeBackend instance = YouTubeBackend();
 
   static const Duration _streamTtl = YouTubeMusicService.streamCacheTtl;
   static const Duration _feedTtl = Duration(minutes: 5);
+  static const Duration _homeRealtimeTtl = Duration(minutes: 2);
   static const Duration _relatedTtl = Duration(minutes: 10);
+  static const Duration premiumErrorRetryBackoff = Duration(minutes: 5);
   static const int _maxStreamCacheEntries = 64;
   static const int _maxSongListCacheEntries = 64;
   static const int _maxPlaylistsCacheEntries = 32;
+  static const int _maxHomePageCacheEntries = 16;
 
   final YouTubeAuthService _authService;
   final YouTubeInnerTubeService _innerTubeService;
   final YouTubeMusicService _musicService;
+  final bool _hasInjectedSolver;
+  final YouTubeChallengeSolver _challengeSolver;
+  final bool _hasInjectedCounterparts;
+  final YouTubeSongCounterpartsService _counterpartsService;
+  final DateTime Function() _nowFn;
   StreamResolverFn? streamResolverOverride;
   Future<bool> Function()? connectivityChecker;
   void Function(YouTubeInnerTubeException error)? onAuthExpired;
+
+  YouTubeChallengeSolver get challengeSolver => _challengeSolver;
+  YouTubeSongCounterpartsService get counterpartsService =>
+      _counterpartsService;
+
+  /// Clears persistent and in-memory song counterpart cache and reverse maps.
+  Future<void> clearCounterpartsCache() => _counterpartsService.clearCache();
 
   final StreamController<YouTubeInnerTubeException> _authExpiredController =
       StreamController<YouTubeInnerTubeException>.broadcast();
@@ -62,9 +113,24 @@ class YouTubeBackend {
   Stream<YouTubeInnerTubeException> get authExpiredStream =>
       _authExpiredController.stream;
 
+  final StreamController<YouTubeAccountSession> _sessionUpdatedController =
+      StreamController<YouTubeAccountSession>.broadcast();
+
+  Stream<YouTubeAccountSession> get sessionUpdatedStream =>
+      _sessionUpdatedController.stream;
+
+  int _sessionEpoch = 0;
+  int get sessionEpoch => _sessionEpoch;
+
+  final StreamController<int> _sessionEpochController =
+      StreamController<int>.broadcast();
+
+  Stream<int> get sessionEpochStream => _sessionEpochController.stream;
+
   YouTubeAccountSession? _activeSession;
   bool _sessionLoaded = false;
   Future<YouTubeAccountSession?>? _inflightSessionLoad;
+  String? _sessionRegionFallbackGl;
   final Map<String, _TtlEntry<ResolvedAudioStream>> _streamCache = {};
   final Map<String, Future<ResolvedAudioStream>> _inflightStreamResolves = {};
   final Map<String, int> _streamResolveGen = {};
@@ -72,6 +138,36 @@ class YouTubeBackend {
   final Map<String, Future<List<Song>>> _inflightSongLists = {};
   final Map<String, _TtlEntry<List<YtmPlaylistInfo>>> _playlistsCache = {};
   final Map<String, Future<List<YtmPlaylistInfo>>> _inflightPlaylists = {};
+  final Map<String, _TtlEntry<YtmHomeFeedPage>> _homePageCache = {};
+  final Map<String, Map<String, String>> _playlistSetVideoIds = {};
+  final Map<String, _PlaylistStampCacheEntry> _playlistStampCache = {};
+  final Set<String> _editablePlaylistIds = {};
+
+  bool? _cachedIsPremium;
+  int? _cachedIsPremiumEpoch;
+  DateTime? _premiumErrorBackoffUntil;
+  int? _premiumErrorEpoch;
+  Future<bool>? _inflightPremiumCheck;
+  int? _inflightPremiumEpoch;
+  int? _warmedUpEpoch;
+
+  void _resetPremiumCache() {
+    _cachedIsPremium = null;
+    _cachedIsPremiumEpoch = null;
+    _premiumErrorBackoffUntil = null;
+    _premiumErrorEpoch = null;
+    _inflightPremiumCheck = null;
+    _inflightPremiumEpoch = null;
+    _warmedUpEpoch = null;
+  }
+
+  void _bumpSessionEpoch() {
+    _sessionEpoch++;
+    _resetPremiumCache();
+    if (!_sessionEpochController.isClosed) {
+      _sessionEpochController.add(_sessionEpoch);
+    }
+  }
 
   @visibleForTesting
   int get streamCacheLengthForTest => _streamCache.length;
@@ -79,10 +175,19 @@ class YouTubeBackend {
   @visibleForTesting
   int get songListCacheLengthForTest => _songListCache.length;
 
+  @visibleForTesting
+  String? get activeRegionFallbackGlForTest => _sessionRegionFallbackGl;
+
+  @visibleForTesting
+  void resetRegionFallbackForTest() {
+    _sessionRegionFallbackGl = null;
+  }
+
   void sweepExpiredCaches() {
     _streamCache.removeWhere((_, e) => !e.isValid);
     _songListCache.removeWhere((_, e) => !e.isValid);
     _playlistsCache.removeWhere((_, e) => !e.isValid);
+    _homePageCache.removeWhere((_, e) => !e.isValid);
     _musicService.sweepExpiredCaches();
   }
 
@@ -179,11 +284,24 @@ class YouTubeBackend {
     }
   }
 
+  Future<void> _handleSessionUpdated(YouTubeAccountSession updated) async {
+    _activeSession = updated;
+    _sessionLoaded = true;
+    await _authService.saveSession(updated);
+    if (!_sessionUpdatedController.isClosed) {
+      _sessionUpdatedController.add(updated);
+    }
+  }
+
   Future<void> _handleAuthExpired(YouTubeInnerTubeException error) async {
     _activeSession = null;
     _sessionLoaded = true;
+    _sessionRegionFallbackGl = null;
+    _innerTubeService.resetRotateCookiesDebounce();
+    _innerTubeService.resetSignedInFailureState();
     await _authService.clearSession();
     invalidateUserCache();
+    _bumpSessionEpoch();
     onAuthExpired?.call(error);
     if (!_authExpiredController.isClosed) {
       _authExpiredController.add(error);
@@ -216,11 +334,31 @@ class YouTubeBackend {
     await _authService.saveSession(session);
   }
 
+  Future<YouTubeAccountSession?> currentSession() =>
+      _resolveActiveSession(null);
+
+  Map<String, String> authHeadersForSession(
+    YouTubeAccountSession session, {
+    int? timestampSeconds,
+    String origin = YouTubeAuthService.ytmOrigin,
+  }) =>
+      YouTubeAuthService.buildAuthHeaders(
+        session,
+        timestampSeconds: timestampSeconds,
+        origin: origin,
+      );
+
   Future<YouTubeAccountSession?> signInWithWebView() async {
     final session = await _authService.signInWithWebView();
     _activeSession = session;
     _sessionLoaded = true;
-    if (session != null) invalidateUserCache();
+    if (session != null) {
+      _sessionRegionFallbackGl = null;
+      _innerTubeService.resetRotateCookiesDebounce();
+      _innerTubeService.resetSignedInFailureState();
+      invalidateUserCache();
+      _bumpSessionEpoch();
+    }
     return session;
   }
 
@@ -228,32 +366,264 @@ class YouTubeBackend {
     String rawCookie, {
     String visitorData = '',
     String dataSyncId = '',
+    String? pageId,
     String authUser = '0',
   }) async {
     final session = await _authService.signInWithCookie(
       rawCookie,
       visitorData: visitorData,
       dataSyncId: dataSyncId,
+      pageId: pageId,
       authUser: authUser,
     );
     _activeSession = session;
     _sessionLoaded = true;
+    _sessionRegionFallbackGl = null;
+    _innerTubeService.resetRotateCookiesDebounce();
+    _innerTubeService.resetSignedInFailureState();
     invalidateUserCache();
+    _bumpSessionEpoch();
     return session;
   }
 
   Future<void> signOut() async {
     _activeSession = null;
     _sessionLoaded = true;
+    _sessionRegionFallbackGl = null;
+    _innerTubeService.resetRotateCookiesDebounce();
+    _innerTubeService.resetSignedInFailureState();
     await _authService.signOut();
     invalidateUserCache();
     invalidateStreamCache();
     _musicService.clearCaches();
     YouTubeStreamProxy.instance.clearAllStreams();
+    _bumpSessionEpoch();
+  }
+
+  Future<YouTubeAccountSession?> rotateCookies({
+    YouTubeAccountSession? session,
+    bool force = false,
+  }) async {
+    final activeSession = await _resolveActiveSession(session);
+    if (activeSession == null || !activeSession.isValid) return null;
+    await _ensureOnline();
+    return _runInnerTube(
+      () => _innerTubeService.rotateCookies(activeSession, force: force),
+    );
   }
 
   Future<YtmAccountProfile?> getAccountInfo(YouTubeAccountSession session) =>
       _runInnerTube(() => _innerTubeService.getAccountInfo(session));
+
+  /// Checks whether the active signed-in session has YouTube Premium.
+  ///
+  /// Cached in memory per [sessionEpoch]. On transient/network failure, caches
+  /// an error backoff of 5 minutes ([premiumErrorRetryBackoff]) before retrying
+  /// (reset on [sessionEpoch] changes or [invalidateUserCache]).
+  /// When Premium is confirmed (`true`), triggers a fire-and-forget background
+  /// solver warm-up (`preparePlayer()`) outside `FLUTTER_TEST` (or when an
+  /// injected [YouTubeChallengeSolver] is supplied).
+  Future<bool> checkIsPremium({
+    YouTubeAccountSession? session,
+    bool forceRefresh = false,
+    bool? allowInTest,
+  }) async {
+    final activeSession = await _resolveActiveSession(session);
+    if (activeSession == null || !activeSession.isValid) return false;
+
+    final effectiveAllow = allowInTest ??
+        (!Platform.environment.containsKey('FLUTTER_TEST') ||
+            _innerTubeService.hasInjectedClient);
+    if (!effectiveAllow) return false;
+
+    final epoch = _sessionEpoch;
+    if (!forceRefresh) {
+      if (_cachedIsPremium != null && _cachedIsPremiumEpoch == epoch) {
+        return _cachedIsPremium!;
+      }
+      final backoffUntil = _premiumErrorBackoffUntil;
+      if (backoffUntil != null &&
+          _premiumErrorEpoch == epoch &&
+          _nowFn().isBefore(backoffUntil)) {
+        return false;
+      }
+      final inflight = _inflightPremiumCheck;
+      if (inflight != null && _inflightPremiumEpoch == epoch) {
+        return inflight;
+      }
+    }
+
+    final future = () async {
+      try {
+        await _ensureOnline();
+        final isPremium = await _runInnerTube(
+          () => _innerTubeService.checkIsPremium(activeSession),
+        );
+        if (_sessionEpoch == epoch) {
+          _cachedIsPremium = isPremium;
+          _cachedIsPremiumEpoch = epoch;
+          _premiumErrorBackoffUntil = null;
+          _premiumErrorEpoch = null;
+          if (isPremium) {
+            _triggerBackgroundSolverWarmup(epoch);
+          }
+        }
+        return isPremium;
+      } on YouTubeInnerTubeException catch (e) {
+        if (!e.isAuthExpired && _sessionEpoch == epoch) {
+          _premiumErrorBackoffUntil = _nowFn().add(premiumErrorRetryBackoff);
+          _premiumErrorEpoch = epoch;
+        }
+        return false;
+      } catch (_) {
+        if (_sessionEpoch == epoch) {
+          _premiumErrorBackoffUntil = _nowFn().add(premiumErrorRetryBackoff);
+          _premiumErrorEpoch = epoch;
+        }
+        return false;
+      }
+    }();
+
+    _inflightPremiumCheck = future;
+    _inflightPremiumEpoch = epoch;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inflightPremiumCheck, future)) {
+        _inflightPremiumCheck = null;
+        _inflightPremiumEpoch = null;
+      }
+    }
+  }
+
+  void _triggerBackgroundSolverWarmup(int epoch) {
+    if (_warmedUpEpoch == epoch) return;
+    final allowWarmup = _hasInjectedSolver ||
+        !Platform.environment.containsKey('FLUTTER_TEST');
+    if (!allowWarmup) return;
+    _warmedUpEpoch = epoch;
+    unawaited(() async {
+      try {
+        if (await _challengeSolver.isSupported()) {
+          await _challengeSolver.preparePlayer();
+        }
+      } catch (_) {
+        // Best-effort warm-up only.
+      }
+    }());
+  }
+
+  /// Resolves the live `WEB_REMIX` InnerTube client version (cached 24h),
+  /// falling back safely to [YouTubeInnerTubeService.fallbackClientVersion].
+  Future<String> resolveWebRemixClientVersion() async {
+    try {
+      final cfg = await _innerTubeService.resolveClientConfig();
+      if (cfg.clientVersion.trim().isNotEmpty) {
+        return cfg.clientVersion.trim();
+      }
+    } catch (_) {}
+    return YouTubeInnerTubeService.fallbackClientVersion;
+  }
+
+  /// Resolves the current player `signatureTimestamp` via the challenge solver
+  /// (used by [YouTubeWatchtimeReporter] for signed-in `/player` tracking).
+  Future<int?> resolveSignatureTimestamp() async {
+    final allow = _hasInjectedSolver ||
+        !Platform.environment.containsKey('FLUTTER_TEST');
+    if (!allow) return null;
+    try {
+      if (!await _challengeSolver.isSupported()) return null;
+      final prepared = await _challengeSolver.preparePlayer();
+      if (prepared != null && prepared.signatureTimestamp > 0) {
+        return prepared.signatureTimestamp;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Switches the active YouTube Music identity to a Personal or Brand Channel.
+  ///
+  /// Verifies the candidate session via `getAccountInfo` before committing. If
+  /// verification fails or returns null, keeps the previous session intact and
+  /// rethrows without incrementing [sessionEpoch].
+  Future<YouTubeAccountSession> switchChannel(
+    YtmAccountChannel channel, {
+    YouTubeAccountSession? session,
+  }) async {
+    final previousSession = await _resolveActiveSession(session);
+    if (previousSession == null || !previousSession.isValid) {
+      throw const YouTubeInnerTubeException(
+        'Cannot switch YouTube Music channel without an active signed-in session.',
+        isAuthExpired: true,
+      );
+    }
+
+    await _ensureOnline();
+
+    final normalizedPageId =
+        (channel.pageId != null && channel.pageId!.trim().isNotEmpty)
+            ? channel.pageId!.trim()
+            : null;
+    final normalizedDataSyncId =
+        (channel.dataSyncId != null && channel.dataSyncId!.trim().isNotEmpty)
+            ? channel.dataSyncId!.trim()
+            : (normalizedPageId == null ? '' : previousSession.dataSyncId);
+
+    final candidate = YouTubeAccountSession(
+      cookie: previousSession.cookie,
+      visitorData: previousSession.visitorData,
+      dataSyncId: normalizedDataSyncId,
+      pageId: normalizedPageId,
+      authUser: previousSession.authUser,
+      accountName: channel.name.isNotEmpty
+          ? channel.name
+          : previousSession.accountName,
+      accountHandle: channel.handle ?? previousSession.accountHandle,
+      avatarUrl: channel.avatarUrl ?? previousSession.avatarUrl,
+      signedInAt: previousSession.signedInAt,
+    );
+
+    final YtmAccountProfile? profile;
+    try {
+      profile = await _innerTubeService.getAccountInfo(candidate);
+      if (profile == null) {
+        throw const YouTubeInnerTubeException(
+          'Failed to verify selected YouTube Music channel.',
+        );
+      }
+    } catch (_) {
+      _activeSession = previousSession;
+      _sessionLoaded = true;
+      rethrow;
+    }
+
+    final latestCookie = _activeSession?.cookie ?? candidate.cookie;
+    final verified = YouTubeAccountSession(
+      cookie: latestCookie,
+      visitorData: candidate.visitorData,
+      dataSyncId: candidate.dataSyncId,
+      pageId: candidate.pageId,
+      authUser: candidate.authUser,
+      accountName: profile.name.isNotEmpty ? profile.name : candidate.accountName,
+      accountHandle: profile.handle ?? candidate.accountHandle,
+      avatarUrl: profile.avatarUrl ?? candidate.avatarUrl,
+      signedInAt: candidate.signedInAt,
+    );
+
+    _activeSession = verified;
+    _sessionLoaded = true;
+    _sessionRegionFallbackGl = null;
+    _innerTubeService.resetSignedInFailureState();
+    await _authService.saveSession(verified);
+    invalidateUserCache();
+    _bumpSessionEpoch();
+    if (!_sessionUpdatedController.isClosed) {
+      _sessionUpdatedController.add(verified);
+    }
+    return verified;
+  }
 
   // ==================== Stream Resolution & Prefetch ====================
 
@@ -327,6 +697,22 @@ class YouTubeBackend {
     await _ensureOnline();
     cancelToken?.throwIfCancelled();
     final resolver = streamResolverOverride;
+    bool? isPremiumAccount;
+    if (resolver == null &&
+        session != null &&
+        session.isValid &&
+        quality == StreamQuality.high &&
+        (_hasInjectedSolver ||
+            !Platform.environment.containsKey('FLUTTER_TEST'))) {
+      try {
+        if (await _challengeSolver.isSupported()) {
+          isPremiumAccount = await checkIsPremium(session: session);
+        }
+      } catch (_) {
+        isPremiumAccount = false;
+      }
+    }
+
     final resolved = resolver != null
         ? await resolver(videoId, quality: quality)
         : await _musicService.resolveAudioStream(
@@ -334,6 +720,8 @@ class YouTubeBackend {
             quality: quality,
             forceRefresh: forceRefresh,
             session: session,
+            isPremiumAccount: isPremiumAccount,
+            challengeSolver: _challengeSolver,
             hl: hl,
             gl: gl,
             cancelToken: cancelToken,
@@ -386,6 +774,89 @@ class YouTubeBackend {
   }
 
   // ==================== Feeds, Search & Library ====================
+
+  Future<YtmHomeFeedPage> getHomeFeedPage({
+    YouTubeAccountSession? session,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String? hl,
+    String? gl,
+    bool forceRefresh = false,
+  }) async {
+    final activeSession = (session != null && session.isValid) ? session : null;
+    final locale = YouTubeMusicService.resolveLocale(
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final effectiveGl = _sessionRegionFallbackGl ?? locale.gl;
+    final trimmedParams = params?.trim() ?? '';
+    final trimmedCont = continuation?.trim() ?? '';
+    final isCont = trimmedCont.isNotEmpty;
+    final scope = activeSession != null ? 'auth_${activeSession.authUser}' : 'anon';
+    final cacheKey = 'home_${scope}_${locale.hl}_${effectiveGl}_$trimmedParams';
+
+    if (!isCont && !forceRefresh) {
+      final cached = _getBoundedTtl(_homePageCache, cacheKey);
+      if (cached != null) return cached;
+    }
+
+    await _ensureOnline();
+
+    Future<YtmHomeFeedPage> loadWith(
+      YouTubeAccountSession? s, {
+      required String targetGl,
+    }) =>
+        _innerTubeService.getHomeFeedPage(
+          session: s,
+          params: isCont ? null : (trimmedParams.isEmpty ? null : trimmedParams),
+          continuation: isCont ? trimmedCont : null,
+          visitorData: visitorData,
+          hl: locale.hl,
+          gl: targetGl,
+        );
+
+    Future<YtmHomeFeedPage> fetchForGl(String targetGl) async {
+      if (activeSession != null) {
+        try {
+          return await _runInnerTube(
+            () => loadWith(activeSession, targetGl: targetGl),
+          );
+        } on YouTubeInnerTubeException catch (e) {
+          if (e.isAuthExpired) rethrow;
+          return loadWith(null, targetGl: targetGl);
+        } catch (_) {
+          return loadWith(null, targetGl: targetGl);
+        }
+      }
+      return loadWith(null, targetGl: targetGl);
+    }
+
+    var page = await fetchForGl(effectiveGl);
+    var resolvedCacheKey = cacheKey;
+
+    if (!isCont &&
+        page.shelves.isEmpty &&
+        effectiveGl.toUpperCase() != 'US') {
+      final usPage = await fetchForGl('US');
+      if (usPage.shelves.isNotEmpty) {
+        _sessionRegionFallbackGl = 'US';
+        page = usPage;
+        resolvedCacheKey = 'home_${scope}_${locale.hl}_US_$trimmedParams';
+      }
+    }
+
+    if (!isCont && page.shelves.isNotEmpty) {
+      _putBoundedTtl(
+        _homePageCache,
+        resolvedCacheKey,
+        page,
+        _homeRealtimeTtl,
+        _maxHomePageCacheEntries,
+      );
+    }
+    return page;
+  }
 
   Future<List<Song>> getHomeFeed({
     YouTubeAccountSession? session,
@@ -478,9 +949,17 @@ class YouTubeBackend {
 
   Future<List<Song>> getExploreFeed(
     YouTubeAccountSession session, {
+    String? hl,
+    String? gl,
     bool forceRefresh = false,
   }) async {
-    final key = 'explore_feed_${session.visitorData}';
+    final locale = YouTubeMusicService.resolveLocale(
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final effectiveGl = _sessionRegionFallbackGl ?? locale.gl;
+    final key =
+        'explore_feed_${session.visitorData}_${locale.hl}_$effectiveGl';
     if (!forceRefresh) {
       final cached = _getBoundedTtl(_songListCache, key);
       if (cached != null) return cached;
@@ -490,16 +969,38 @@ class YouTubeBackend {
       key,
       () async {
         await _ensureOnline();
-        final songs = await _runInnerTube(
-          () => _innerTubeService.getExploreSongs(session),
+        var songs = await _runInnerTube(
+          () => _innerTubeService.getExploreSongs(
+            session,
+            hl: locale.hl,
+            gl: effectiveGl,
+          ),
         );
-        _putBoundedTtl(
-          _songListCache,
-          key,
-          songs,
-          _feedTtl,
-          _maxSongListCacheEntries,
-        );
+        var resolvedKey = key;
+        if (songs.isEmpty && effectiveGl.toUpperCase() != 'US') {
+          final usSongs = await _runInnerTube(
+            () => _innerTubeService.getExploreSongs(
+              session,
+              hl: locale.hl,
+              gl: 'US',
+            ),
+          );
+          if (usSongs.isNotEmpty) {
+            _sessionRegionFallbackGl = 'US';
+            songs = usSongs;
+            resolvedKey =
+                'explore_feed_${session.visitorData}_${locale.hl}_US';
+          }
+        }
+        if (songs.isNotEmpty) {
+          _putBoundedTtl(
+            _songListCache,
+            resolvedKey,
+            songs,
+            _feedTtl,
+            _maxSongListCacheEntries,
+          );
+        }
         return songs;
       },
       forceRefresh: forceRefresh,
@@ -553,6 +1054,16 @@ class YouTubeBackend {
       final playlists = await _runInnerTube(
         () => _innerTubeService.getUserPlaylists(session),
       );
+      for (final playlist in playlists) {
+        if (playlist.isEditable) {
+          _editablePlaylistIds.add(
+            YouTubeInnerTubeService.normalizeRawPlaylistId(playlist.id),
+          );
+          _editablePlaylistIds.add(
+            YouTubeInnerTubeService.normalizeRawPlaylistId(playlist.browseId),
+          );
+        }
+      }
       _putBoundedTtl(
         _playlistsCache,
         key,
@@ -572,40 +1083,570 @@ class YouTubeBackend {
     }
   }
 
+  static String _normalizeVideoIdKey(String videoId) {
+    final trimmed = videoId.trim();
+    if (trimmed.startsWith('ytm://')) {
+      return YouTubeMusicService.extractVideoId(trimmed) ?? trimmed;
+    }
+    if (trimmed.startsWith('ytm_')) {
+      return trimmed.substring(4);
+    }
+    return trimmed;
+  }
+
+  /// Resolves a possibly swapped counterpart [videoId] (or `ytm_` / `ytm://`
+  /// identifier) back to the original playlist item's raw `videoId`.
+  String resolveOriginalVideoId(String playlistId, String videoId) {
+    final vid = _normalizeVideoIdKey(videoId);
+    return _counterpartsService.originalVideoIdFor(playlistId, vid) ?? vid;
+  }
+
+  /// Looks up a previously cached `playlistSetVideoId` for [videoId] inside
+  /// [playlistId] (accepting both `VL...` and normalized raw playlist IDs, as
+  /// well as swapped studio-audio counterpart IDs).
+  String? getSetVideoId(String playlistId, String videoId) {
+    final rawPl = playlistId.trim();
+    final normPl = YouTubeInnerTubeService.normalizeRawPlaylistId(rawPl);
+    final vid = _normalizeVideoIdKey(videoId);
+    final direct =
+        _playlistSetVideoIds[normPl]?[vid] ?? _playlistSetVideoIds[rawPl]?[vid];
+    if (direct != null) return direct;
+    final originalVid =
+        _counterpartsService.originalVideoIdFor(playlistId, vid);
+    if (originalVid == null || originalVid == vid) return null;
+    return _playlistSetVideoIds[normPl]?[originalVid] ??
+        _playlistSetVideoIds[rawPl]?[originalVid];
+  }
+
+  bool _isPersonalPlaylist(
+    String browseId, {
+    required bool hasValidSession,
+    bool? isPersonalPlaylist,
+    bool isEditable = false,
+    bool hasSetVideoIds = false,
+  }) {
+    if (isPersonalPlaylist != null) return isPersonalPlaylist;
+    if (isEditable) return true;
+    final norm = YouTubeInnerTubeService.normalizeRawPlaylistId(browseId);
+    if (norm == 'LM' || norm == 'VLLM') return true;
+    if (_editablePlaylistIds.contains(norm)) return true;
+    if (hasValidSession && hasSetVideoIds) return true;
+    return false;
+  }
+
+  Future<List<Song>> _maybeResolveCounterparts({
+    required String playlistId,
+    required List<Song> tracks,
+    required Set<String> musicVideoIds,
+    required Map<String, String> setVideoIds,
+    required bool preferStudioAudio,
+    required bool isPersonal,
+    required Set<String> locallyDownloadedVideoIds,
+    bool? allowInTest,
+  }) async {
+    if (!preferStudioAudio || !isPersonal || musicVideoIds.isEmpty) {
+      return tracks;
+    }
+    final effectiveAllow = allowInTest ??
+        (!Platform.environment.containsKey('FLUTTER_TEST') ||
+            _hasInjectedCounterparts ||
+            _innerTubeService.hasInjectedClient);
+    if (!effectiveAllow) return tracks;
+
+    final resolved = await _counterpartsService.resolvePlaylistCounterparts(
+      playlistId: playlistId,
+      tracks: tracks,
+      musicVideoIds: musicVideoIds,
+      locallyDownloadedVideoIds: locallyDownloadedVideoIds,
+      searchSongs: (query) => _innerTubeService.searchPublicSongs(
+        query,
+        limit: 8,
+        allowBroadFallback: false,
+      ),
+      enabled: true,
+    );
+
+    if (setVideoIds.isNotEmpty) {
+      final counterpartSetIds = <String, String>{};
+      for (final song in resolved) {
+        final cid = _normalizeVideoIdKey(song.id);
+        final orig =
+            _counterpartsService.originalVideoIdForPlaylistOnly(playlistId, cid);
+        if (orig != null) {
+          final setId = setVideoIds[orig] ?? getSetVideoId(playlistId, orig);
+          if (setId != null && setId.isNotEmpty) {
+            counterpartSetIds[cid] = setId;
+          }
+        }
+      }
+      _recordPlaylistSetVideoIds(playlistId, counterpartSetIds);
+    }
+
+    return resolved;
+  }
+
+  void _recordPlaylistSetVideoIds(
+    String playlistId,
+    Map<String, String> setVideoIds,
+  ) {
+    if (setVideoIds.isEmpty) return;
+    final rawPl = playlistId.trim();
+    final normPl = YouTubeInnerTubeService.normalizeRawPlaylistId(rawPl);
+    final normMap = _playlistSetVideoIds.putIfAbsent(normPl, () => {});
+    normMap.addAll(setVideoIds);
+    if (rawPl.isNotEmpty && rawPl != normPl) {
+      final rawMap = _playlistSetVideoIds.putIfAbsent(rawPl, () => {});
+      rawMap.addAll(setVideoIds);
+    }
+  }
+
+  void _putPlaylistStampEntry(
+    String key,
+    _PlaylistStampCacheEntry entry,
+  ) {
+    _playlistStampCache.remove(key);
+    _playlistStampCache[key] = entry;
+    while (_playlistStampCache.length > _maxSongListCacheEntries) {
+      _playlistStampCache.remove(_playlistStampCache.keys.first);
+    }
+  }
+
+  void _invalidatePlaylistCache(String playlistId) {
+    final rawPl = playlistId.trim();
+    final normPl = YouTubeInnerTubeService.normalizeRawPlaylistId(rawPl);
+    final vlPl = 'VL$normPl';
+    _playlistsCache.clear();
+    _playlistSetVideoIds.remove(normPl);
+    _playlistSetVideoIds.remove(rawPl);
+    _playlistSetVideoIds.remove(vlPl);
+    _playlistStampCache.removeWhere(
+      (key, _) =>
+          key == normPl ||
+          key == rawPl ||
+          key == vlPl ||
+          key.endsWith('_$normPl') ||
+          key.endsWith('_$vlPl'),
+    );
+    _songListCache.removeWhere(
+      (key, _) =>
+          key.startsWith('playlist_tracks_') &&
+          (key.endsWith('_$normPl') || key.endsWith('_$vlPl')),
+    );
+  }
+
   Future<List<Song>> getPlaylistTracks(
     YouTubeAccountSession session,
     String browseId, {
     String? playlistTitle,
     bool forceRefresh = false,
+    bool preferStudioAudio = false,
+    Set<String> locallyDownloadedVideoIds = const {},
+    bool? isPersonalPlaylist,
+    bool isEditable = false,
+    bool? allowCounterpartsInTest,
   }) async {
-    final key = 'playlist_tracks_$browseId';
-    if (!forceRefresh) {
-      final cached = _getBoundedTtl(_songListCache, key);
-      if (cached != null) return cached;
-    }
+    final normalizedId = YouTubeInnerTubeService.normalizeRawPlaylistId(browseId);
+    final key = preferStudioAudio
+        ? 'playlist_tracks_studio_$browseId'
+        : 'playlist_tracks_$browseId';
+    final stampKey = 'auth_$normalizedId';
 
     return _coalesceSongList(
       key,
       () async {
         await _ensureOnline();
-        final songs = await _runInnerTube(
-          () => _innerTubeService.getPlaylistTracks(
+        final cachedStampEntry = _playlistStampCache[stampKey];
+        final result = await _runInnerTube(
+          () => _innerTubeService.fetchPlaylistTracksWithStamp(
             session,
             browseId,
             playlistTitle: playlistTitle,
+            cachedStamp: cachedStampEntry?.stamp,
+            cachedTracks: cachedStampEntry?.tracks,
+            cachedSetVideoIds: cachedStampEntry?.setVideoIds,
+            cachedMusicVideoIds: cachedStampEntry?.musicVideoIds,
           ),
         );
-        _putBoundedTtl(
-          _songListCache,
-          key,
-          songs,
-          _feedTtl,
-          _maxSongListCacheEntries,
+        _recordPlaylistSetVideoIds(browseId, result.setVideoIds);
+        if (result.tracks.isNotEmpty) {
+          _putPlaylistStampEntry(
+            stampKey,
+            _PlaylistStampCacheEntry(
+              stamp: result.stamp,
+              tracks: result.tracks,
+              setVideoIds: result.setVideoIds,
+              musicVideoIds: result.musicVideoIds,
+            ),
+          );
+        }
+        final isPersonal = _isPersonalPlaylist(
+          browseId,
+          hasValidSession: session.isValid,
+          isPersonalPlaylist: isPersonalPlaylist,
+          isEditable: isEditable,
+          hasSetVideoIds: result.setVideoIds.isNotEmpty,
         );
-        return songs;
+        final resolvedTracks = await _maybeResolveCounterparts(
+          playlistId: browseId,
+          tracks: result.tracks,
+          musicVideoIds: result.musicVideoIds,
+          setVideoIds: result.setVideoIds,
+          preferStudioAudio: preferStudioAudio,
+          isPersonal: isPersonal,
+          locallyDownloadedVideoIds: locallyDownloadedVideoIds,
+          allowInTest: allowCounterpartsInTest,
+        );
+        if (resolvedTracks.isNotEmpty) {
+          _putBoundedTtl(
+            _songListCache,
+            key,
+            resolvedTracks,
+            _feedTtl,
+            _maxSongListCacheEntries,
+          );
+        }
+        return resolvedTracks;
       },
       forceRefresh: forceRefresh,
     );
+  }
+
+  Future<List<Song>> getPublicOrAuthPlaylistTracks({
+    YouTubeAccountSession? session,
+    required String browseId,
+    String? playlistTitle,
+    String? fallbackArtworkUrl,
+    String? hl,
+    String? gl,
+    bool forceRefresh = false,
+    bool preferStudioAudio = false,
+    Set<String> locallyDownloadedVideoIds = const {},
+    bool? isPersonalPlaylist,
+    bool isEditable = false,
+    bool? allowCounterpartsInTest,
+  }) async {
+    final activeSession = (session != null && session.isValid) ? session : null;
+    final locale = YouTubeMusicService.resolveLocale(
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final scope = activeSession != null ? 'auth' : 'anon';
+    final normalizedId = YouTubeInnerTubeService.normalizeRawPlaylistId(browseId);
+    final studioTag = preferStudioAudio ? '_studio' : '';
+    final key =
+        'playlist_tracks_$scope${studioTag}_${locale.hl}_${locale.gl}_$browseId';
+    final authStampKey = 'auth_${locale.hl}_${locale.gl}_$normalizedId';
+    final anonStampKey = 'anon_${locale.hl}_${locale.gl}_$normalizedId';
+
+    return _coalesceSongList(
+      key,
+      () async {
+        await _ensureOnline();
+        List<Song> songs = const [];
+        String? resolvedStamp;
+        Map<String, String> resolvedSetVideoIds = const {};
+        Set<String> resolvedMusicVideoIds = const {};
+        var usedStampKey = anonStampKey;
+
+        if (activeSession != null) {
+          try {
+            final cached = _playlistStampCache[authStampKey];
+            final result = await _runInnerTube(
+              () => _innerTubeService.fetchPlaylistTracksWithStamp(
+                activeSession,
+                browseId,
+                playlistTitle: playlistTitle,
+                fallbackArtworkUrl: fallbackArtworkUrl,
+                cachedStamp: cached?.stamp,
+                cachedTracks: cached?.tracks,
+                cachedSetVideoIds: cached?.setVideoIds,
+                cachedMusicVideoIds: cached?.musicVideoIds,
+                hl: locale.hl,
+                gl: locale.gl,
+              ),
+            );
+            songs = result.tracks;
+            resolvedStamp = result.stamp;
+            resolvedSetVideoIds = result.setVideoIds;
+            resolvedMusicVideoIds = result.musicVideoIds;
+            usedStampKey = authStampKey;
+          } on YouTubeInnerTubeException catch (e) {
+            if (e.isAuthExpired) rethrow;
+            // Fallback to public browse for community/chart playlists/albums.
+          } catch (_) {
+            // Fallback to public browse for community/chart playlists/albums.
+          }
+        }
+        if (songs.isEmpty) {
+          final cached = _playlistStampCache[anonStampKey];
+          final result = await _innerTubeService.fetchPlaylistTracksWithStamp(
+            null,
+            browseId,
+            playlistTitle: playlistTitle,
+            fallbackArtworkUrl: fallbackArtworkUrl,
+            cachedStamp: cached?.stamp,
+            cachedTracks: cached?.tracks,
+            cachedSetVideoIds: cached?.setVideoIds,
+            cachedMusicVideoIds: cached?.musicVideoIds,
+            hl: locale.hl,
+            gl: locale.gl,
+            maxPages: 6,
+          );
+          songs = result.tracks;
+          resolvedStamp = result.stamp;
+          resolvedSetVideoIds = result.setVideoIds;
+          resolvedMusicVideoIds = result.musicVideoIds;
+          usedStampKey = anonStampKey;
+        }
+        _recordPlaylistSetVideoIds(browseId, resolvedSetVideoIds);
+        if (songs.isNotEmpty) {
+          _putPlaylistStampEntry(
+            usedStampKey,
+            _PlaylistStampCacheEntry(
+              stamp: resolvedStamp,
+              tracks: songs,
+              setVideoIds: resolvedSetVideoIds,
+              musicVideoIds: resolvedMusicVideoIds,
+            ),
+          );
+        }
+        final isPersonal = _isPersonalPlaylist(
+          browseId,
+          hasValidSession: activeSession != null,
+          isPersonalPlaylist: isPersonalPlaylist,
+          isEditable: isEditable,
+          hasSetVideoIds: resolvedSetVideoIds.isNotEmpty,
+        );
+        final resolvedTracks = await _maybeResolveCounterparts(
+          playlistId: browseId,
+          tracks: songs,
+          musicVideoIds: resolvedMusicVideoIds,
+          setVideoIds: resolvedSetVideoIds,
+          preferStudioAudio: preferStudioAudio,
+          isPersonal: isPersonal,
+          locallyDownloadedVideoIds: locallyDownloadedVideoIds,
+          allowInTest: allowCounterpartsInTest,
+        );
+        if (resolvedTracks.isNotEmpty) {
+          _putBoundedTtl(
+            _songListCache,
+            key,
+            resolvedTracks,
+            _feedTtl,
+            _maxSongListCacheEntries,
+          );
+        }
+        return resolvedTracks;
+      },
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  // ==================== Two-Way Sync, History, Channels & Queue ====================
+
+  Future<YouTubeAccountSession> _requireValidSession(
+    YouTubeAccountSession? session,
+  ) async {
+    final active = await _resolveActiveSession(session);
+    if (active == null || !active.isValid) {
+      throw const YouTubeInnerTubeException(
+        'YouTube Music sign-in is required for this action.',
+        isAuthExpired: true,
+      );
+    }
+    return active;
+  }
+
+  Future<void> setLikeStatus(
+    String videoId,
+    YtmLikeStatus status, {
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    await _runInnerTube(
+      () => _innerTubeService.setLikeStatus(active, videoId, status),
+    );
+    _songListCache.remove('user_liked_songs');
+    _invalidatePlaylistCache('LM');
+  }
+
+  Future<String> createPlaylist(
+    String title, {
+    String description = '',
+    String privacyStatus = 'PRIVATE',
+    List<String> videoIds = const [],
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    final playlistId = await _runInnerTube(
+      () => _innerTubeService.createPlaylist(
+        active,
+        title,
+        description: description,
+        privacyStatus: privacyStatus,
+        videoIds: videoIds,
+      ),
+    );
+    _playlistsCache.clear();
+    return playlistId;
+  }
+
+  Future<void> deletePlaylist(
+    String playlistId, {
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    await _runInnerTube(
+      () => _innerTubeService.deletePlaylist(active, playlistId),
+    );
+    _invalidatePlaylistCache(playlistId);
+  }
+
+  Future<void> addTracksToPlaylist(
+    String playlistId,
+    List<String> videoIds, {
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    await _runInnerTube(
+      () => _innerTubeService.addTracksToPlaylist(active, playlistId, videoIds),
+    );
+    _invalidatePlaylistCache(playlistId);
+  }
+
+  Future<void> removeTrackFromPlaylist(
+    String playlistId,
+    String videoId, {
+    String? setVideoId,
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    final originalVideoId = resolveOriginalVideoId(playlistId, videoId);
+    final resolvedSetVideoId =
+        (setVideoId != null && setVideoId.trim().isNotEmpty)
+            ? (getSetVideoId(playlistId, setVideoId) ?? setVideoId.trim())
+            : (getSetVideoId(playlistId, videoId) ??
+                getSetVideoId(playlistId, originalVideoId));
+    if (resolvedSetVideoId == null || resolvedSetVideoId.isEmpty) {
+      throw YouTubeInnerTubeException(
+        'Missing setVideoId for track $videoId in playlist $playlistId.',
+      );
+    }
+    await _ensureOnline();
+    await _runInnerTube(
+      () => _innerTubeService.removeTrackFromPlaylist(
+        active,
+        playlistId,
+        originalVideoId,
+        resolvedSetVideoId,
+      ),
+    );
+    _invalidatePlaylistCache(playlistId);
+  }
+
+  Future<void> moveTrackInPlaylist(
+    String playlistId,
+    String setVideoId,
+    String? movedBeforeSetVideoId, {
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    final resolvedSetVideoId =
+        getSetVideoId(playlistId, setVideoId) ?? setVideoId.trim();
+    final resolvedBeforeSetVideoId =
+        (movedBeforeSetVideoId != null && movedBeforeSetVideoId.trim().isNotEmpty)
+            ? (getSetVideoId(playlistId, movedBeforeSetVideoId) ??
+                movedBeforeSetVideoId.trim())
+            : movedBeforeSetVideoId;
+    await _ensureOnline();
+    await _runInnerTube(
+      () => _innerTubeService.moveTrackInPlaylist(
+        active,
+        playlistId,
+        resolvedSetVideoId,
+        resolvedBeforeSetVideoId,
+      ),
+    );
+    _invalidatePlaylistCache(playlistId);
+  }
+
+  Future<List<YtmHistorySection>> getHistory({
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    return _runInnerTube(() => _innerTubeService.getHistory(active));
+  }
+
+  Future<List<YtmAccountChannel>> getAccountChannels({
+    YouTubeAccountSession? session,
+  }) async {
+    final active = await _requireValidSession(session);
+    await _ensureOnline();
+    return _runInnerTube(() => _innerTubeService.getAccountChannels(active));
+  }
+
+  /// Fetches the user's cross-device YouTube Music server queue (`POST next`).
+  ///
+  /// Strictly fail-safe (returns `null` on errors) and skips live network calls
+  /// under `FLUTTER_TEST` unless an injected mock `http.Client` or
+  /// `allowInTest: true` is provided.
+  Future<YtmServerQueue?> getServerQueue({
+    YouTubeAccountSession? session,
+    bool? allowInTest,
+  }) async {
+    final effectiveAllow = allowInTest ??
+        (!Platform.environment.containsKey('FLUTTER_TEST') ||
+            _innerTubeService.hasInjectedClient);
+    if (!effectiveAllow) return null;
+
+    try {
+      final active = await _resolveActiveSession(session);
+      if (active == null || !active.isValid) return null;
+      await _ensureOnline();
+      return await _runInnerTube(
+        () => _innerTubeService.getServerQueue(active),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches signed-in `playbackTracking` URLs from `/youtubei/v1/player`
+  /// (`WEB_REMIX`) for watch history and watchtime reporting.
+  ///
+  /// Strictly fail-safe and skips live network calls under `FLUTTER_TEST`
+  /// unless an injected mock `http.Client` or `allowInTest: true` is provided.
+  Future<YouTubePlaybackTracking?> fetchPlaybackTracking(
+    String videoId, {
+    int? signatureTimestamp,
+    YouTubeAccountSession? session,
+    bool? allowInTest,
+  }) async {
+    final effectiveAllow = allowInTest ??
+        (!Platform.environment.containsKey('FLUTTER_TEST') ||
+            _innerTubeService.hasInjectedClient);
+    if (!effectiveAllow) return null;
+
+    try {
+      final active = await _resolveActiveSession(session);
+      if (active == null || !active.isValid) return null;
+      await _ensureOnline();
+      final json = await _runInnerTube(
+        () => _innerTubeService.fetchPlayerResponse(
+          active,
+          videoId,
+          signatureTimestamp: signatureTimestamp,
+        ),
+      );
+      return YouTubePlaybackTracking.fromPlayerResponse(json);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<Song>> searchTracks(
@@ -750,7 +1791,12 @@ class YouTubeBackend {
       _musicService.cleanupOrphanPartFiles(maxAge: maxAge);
 
   void invalidateUserCache() {
+    _resetPremiumCache();
     _playlistsCache.clear();
+    _homePageCache.clear();
+    _playlistSetVideoIds.clear();
+    _playlistStampCache.clear();
+    _editablePlaylistIds.clear();
     _songListCache.removeWhere(
       (key, _) =>
           key.startsWith('home_for_you_') ||
