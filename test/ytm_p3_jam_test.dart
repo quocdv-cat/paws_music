@@ -59,15 +59,20 @@ class _FakeRelay {
         switch (msg['t']) {
           case 'ping':
             pingsSeen.add(msg);
-            ws.add(jsonEncode(
-                <String, dynamic>{'t': 'pong', 'c': msg['c'], 's': _serverNow()}));
+            if (ws.readyState == WebSocket.open) {
+              ws.add(jsonEncode(<String, dynamic>{
+                't': 'pong',
+                'c': msg['c'],
+                's': _serverNow(),
+              }));
+            }
           case 'state':
           case 'tick':
             hostMessages.add(msg);
             final out = Map<String, dynamic>.from(msg)
               ..['sentAtMs'] = _serverNow();
             for (final g in guests) {
-              g.add(jsonEncode(out));
+              if (g.readyState == WebSocket.open) g.add(jsonEncode(out));
             }
         }
       });
@@ -77,7 +82,7 @@ class _FakeRelay {
   void broadcastToGuests(Map<String, dynamic> msg) {
     final encoded = jsonEncode(msg);
     for (final g in guests) {
-      g.add(encoded);
+      if (g.readyState == WebSocket.open) g.add(encoded);
     }
   }
 
