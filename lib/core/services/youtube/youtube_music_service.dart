@@ -14,6 +14,8 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../../models/song.dart';
 import '../diagnostics/app_logger.dart';
 import 'youtube_auth_service.dart';
+import 'youtube_challenge_solver.dart';
+import 'youtube_innertube_service.dart';
 
 enum StreamQuality { low, medium, high }
 
@@ -153,6 +155,14 @@ class _CachedSongListEntry {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
+class _SolverExecutionException implements Exception {
+  const _SolverExecutionException(this.cause);
+  final Object cause;
+
+  @override
+  String toString() => '_SolverExecutionException($cause)';
+}
+
 typedef FallbackManifestFetcher = Future<StreamManifest> Function(
   String videoId,
   List<YoutubeApiClient> clients,
@@ -165,11 +175,17 @@ class YouTubeMusicService {
         localeNameProvider = null,
         _delayFn = _defaultDelay,
         _jitterFn = _defaultJitter,
+        _nowFn = DateTime.now,
         _fallbackClientTimeout = defaultFallbackClientTimeout,
         fallbackManifestFetcher = null,
         downloadsDirectoryProvider = null,
         availableStorageBytesProvider = null,
-        downloadQuotaBytesProvider = null;
+        downloadQuotaBytesProvider = null,
+        challengeSolver = MethodChannelYouTubeChallengeSolver(),
+        isPremiumResolver = null,
+        clientVersionProvider = null,
+        awaitReadyPollInterval = defaultAwaitReadyPollInterval,
+        awaitReadyTimeout = defaultAwaitReadyTimeout;
 
   @visibleForTesting
   YouTubeMusicService.forTesting({
@@ -177,15 +193,22 @@ class YouTubeMusicService {
     this.localeNameProvider,
     Future<void> Function(Duration)? delayFn,
     double Function()? jitterFn,
+    DateTime Function()? nowFn,
     Duration? fallbackClientTimeout,
     this.fallbackManifestFetcher,
     this.downloadsDirectoryProvider,
     this.availableStorageBytesProvider,
     this.downloadQuotaBytesProvider,
+    this.challengeSolver,
+    this.isPremiumResolver,
+    this.clientVersionProvider,
+    this.awaitReadyPollInterval = defaultAwaitReadyPollInterval,
+    this.awaitReadyTimeout = defaultAwaitReadyTimeout,
   })  : _ownsProbeClient = httpClient == null,
         _probeClient = httpClient ?? http.Client(),
         _delayFn = delayFn ?? _defaultDelay,
         _jitterFn = jitterFn ?? _defaultJitter,
+        _nowFn = nowFn ?? DateTime.now,
         _fallbackClientTimeout =
             fallbackClientTimeout ?? defaultFallbackClientTimeout;
 
@@ -200,7 +223,11 @@ class YouTubeMusicService {
   static const Duration streamCacheTtl = Duration(minutes: 15);
   static const Duration defaultStreamExpirySafetyMargin = Duration(seconds: 120);
   static const Duration defaultFallbackClientTimeout = Duration(seconds: 10);
+  static const Duration defaultAwaitReadyPollInterval =
+      Duration(milliseconds: 500);
+  static const Duration defaultAwaitReadyTimeout = Duration(seconds: 10);
   static const Duration maxBackoffDelay = Duration(seconds: 15);
+  static const List<int> premiumItagPriority = [774, 141, 251, 140];
   static const int minFreeDiskSafetyBytes = 50 * 1024 * 1024;
   static const int defaultDownloadQuotaBytes = 2 * 1024 * 1024 * 1024;
   static const String downloadQuotaPrefsKey = 'ytm_offline_download_quota_bytes';
@@ -217,9 +244,51 @@ class YouTubeMusicService {
     [YoutubeApiClient.tv],
   ];
 
+  static const String _visionOsClientName = 'VISIONOS';
+  static const String _visionOsClientNameId = '101';
+  static const String _visionOsClientVersion = '1.02';
+  static const String _visionOsOsName = 'visionOS';
+  static const String _visionOsOsVersion = '26.5.23O471';
+  static const String _visionOsDeviceMake = 'Apple';
+  static const String _visionOsDeviceModel = 'RealityDevice17,1';
   static const String _visionOsUserAgent =
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+
+  static const String _iosProducerClientName = 'IOS_PRODUCER';
+  static const String _iosProducerClientNameId = '92';
+  static const String _iosProducerClientVersion = '0.147.945';
+  static const String _iosProducerOsName = 'iPhone';
+  static const String _iosProducerOsVersion = '18.3.2.22D82';
+  static const String _iosProducerDeviceMake = 'Apple';
+  static const String _iosProducerDeviceModel = 'iPhone16,2';
+  static const String _iosProducerUserAgent =
+      'com.google.ios.youtubeproducer/0.147.945 '
+      '(iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+
+  static const String _webRemixClientName = 'WEB_REMIX';
+  static const String _webRemixClientNameId = '67';
+  static const String _webRemixUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  static const String _tvHtml5ClientName = 'TVHTML5';
+  static const String _tvHtml5ClientNameId = '7';
+  static const String _tvHtml5ClientVersion = '5.20260707';
+  static const String _tvHtml5DeviceMake = 'Samsung';
+  static const String _tvHtml5DeviceModel = 'UKS9800';
+  static const String _tvHtml5OsName = 'Tizen';
+  static const String _tvHtml5OsVersion = '2.4.0';
+  static const String _tvHtml5UserAgent =
+      'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 '
+      '(KHTML, like Gecko) Version/2.4.0 TV Safari/538.1';
+
+  /// Protobuf byte sequence `\x05acont\x12\x08original` inside base64url `xtags`.
+  static const List<int> _originalAudioXtagsMarker = <int>[
+    0x05, 0x61, 0x63, 0x6f, 0x6e, 0x74, // \x05acont
+    0x12, 0x08, // \x12\x08
+    0x6f, 0x72, 0x69, 0x67, 0x69, 0x6e, 0x61, 0x6c, // original
+  ];
 
   YoutubeExplode? _ytClient;
   YoutubeExplode get _yt => _ytClient ??= YoutubeExplode();
@@ -229,6 +298,7 @@ class YouTubeMusicService {
   final String Function()? localeNameProvider;
   final Future<void> Function(Duration) _delayFn;
   final double Function() _jitterFn;
+  final DateTime Function() _nowFn;
   final Duration _fallbackClientTimeout;
   @visibleForTesting
   final FallbackManifestFetcher? fallbackManifestFetcher;
@@ -238,6 +308,11 @@ class YouTubeMusicService {
   final Future<int?> Function(String path)? availableStorageBytesProvider;
   @visibleForTesting
   final Future<int> Function()? downloadQuotaBytesProvider;
+  YouTubeChallengeSolver? challengeSolver;
+  Future<bool> Function(YouTubeAccountSession)? isPremiumResolver;
+  Future<String> Function()? clientVersionProvider;
+  final Duration awaitReadyPollInterval;
+  final Duration awaitReadyTimeout;
 
   String? _visitorData;
   DateTime? _visitorDataExpiresAt;
@@ -366,6 +441,231 @@ class YouTubeMusicService {
     }
 
     return deadline;
+  }
+
+  /// Returns true when base64url-encoded protobuf [xtags] contains the
+  /// `acont=original` marker (`\x05acont\x12\x08original`), distinguishing
+  /// original audio from YouTube Auto-Dub tracks.
+  static bool isOriginalAudioXtags(String? xtags) {
+    if (xtags == null) return false;
+    final stripped = xtags.trim().replaceAll('=', '');
+    if (stripped.isEmpty) return false;
+    final remainder = stripped.length % 4;
+    if (remainder == 1) return false;
+    final normalized = remainder == 0
+        ? stripped
+        : stripped.padRight(stripped.length + (4 - remainder), '=');
+    try {
+      final decoded = base64Url.decode(normalized);
+      return _containsByteSequence(decoded, _originalAudioXtagsMarker);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _containsByteSequence(List<int> haystack, List<int> needle) {
+    if (needle.isEmpty || haystack.length < needle.length) return false;
+    final limit = haystack.length - needle.length;
+    for (var i = 0; i <= limit; i++) {
+      var matched = true;
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return true;
+    }
+    return false;
+  }
+
+  /// Parses an HLS master m3u8 playlist and returns the URI of the
+  /// `#EXT-X-MEDIA:TYPE=AUDIO` rendition with `GROUP-ID="234"` matching
+  /// `YT-EXT-AUDIO-CONTENT-ID="[preferredAudioContentId]"`.
+  ///
+  /// When [preferredAudioContentId] is null/empty, selects the `GROUP-ID="234"`
+  /// rendition with `DEFAULT=YES` (or the first `GROUP-ID="234"` audio entry).
+  /// Returns `null` when no matching rendition is found.
+  static String? selectOriginalHlsAudioUrl(
+    String masterPlaylist, {
+    String? preferredAudioContentId,
+    Uri? baseUri,
+  }) {
+    if (masterPlaylist.trim().isEmpty) return null;
+    final preferredId = preferredAudioContentId?.trim();
+    final hasPreferredId = preferredId != null && preferredId.isNotEmpty;
+
+    String? defaultGroup234Uri;
+    String? firstGroup234Uri;
+
+    for (final rawLine in masterPlaylist.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (!line.startsWith('#EXT-X-MEDIA:')) continue;
+      final attrs = _parseHlsAttributeList(
+        line.substring('#EXT-X-MEDIA:'.length),
+      );
+      if ((attrs['TYPE'] ?? '').toUpperCase() != 'AUDIO') continue;
+      if (attrs['GROUP-ID'] != '234') continue;
+      final rawUri = attrs['URI']?.trim() ?? '';
+      if (rawUri.isEmpty) continue;
+
+      final resolvedUri =
+          baseUri != null ? baseUri.resolve(rawUri).toString() : rawUri;
+
+      if (hasPreferredId) {
+        if (attrs['YT-EXT-AUDIO-CONTENT-ID'] == preferredId) {
+          return resolvedUri;
+        }
+      } else {
+        firstGroup234Uri ??= resolvedUri;
+        if ((attrs['DEFAULT'] ?? '').toUpperCase() == 'YES') {
+          defaultGroup234Uri ??= resolvedUri;
+        }
+      }
+    }
+
+    if (hasPreferredId) return null;
+    return defaultGroup234Uri ?? firstGroup234Uri;
+  }
+
+  static Map<String, String> _parseHlsAttributeList(String raw) {
+    final attrs = <String, String>{};
+    final pattern = RegExp(r'([A-Z0-9-]+)=("([^"]*)"|([^,]*))');
+    for (final match in pattern.allMatches(raw)) {
+      final key = match.group(1);
+      final value = match.group(3) ?? match.group(4);
+      if (key != null && value != null) {
+        attrs[key] = value.trim();
+      }
+    }
+    return attrs;
+  }
+
+  static int? _parseFormatItag(Map<String, dynamic> format) {
+    final raw = format['itag'];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
+  }
+
+  static List<Map<String, dynamic>> _prioritizeOriginalAudio(
+    Iterable<Map<String, dynamic>> formats,
+  ) {
+    final original = <Map<String, dynamic>>[];
+    final defaultTrack = <Map<String, dynamic>>[];
+    final others = <Map<String, dynamic>>[];
+    for (final f in formats) {
+      if (isOriginalAudioXtags(f['xtags'] as String?)) {
+        original.add(f);
+      } else {
+        final audioTrack = f['audioTrack'];
+        if (audioTrack is Map && audioTrack['audioIsDefault'] == true) {
+          defaultTrack.add(f);
+        } else {
+          others.add(f);
+        }
+      }
+    }
+    return [...original, ...defaultTrack, ...others];
+  }
+
+  static String? _extractOriginalAudioContentId(List<dynamic> rawFormats) {
+    String? fallbackDefaultId;
+    for (final entry in rawFormats.whereType<Map<String, dynamic>>()) {
+      final mime = (entry['mimeType'] as String?)?.toLowerCase() ?? '';
+      if (mime.isNotEmpty && !mime.startsWith('audio/')) continue;
+      final audioTrack = entry['audioTrack'];
+      if (audioTrack is! Map) continue;
+      final trackId = (audioTrack['id'] as String?)?.trim() ?? '';
+      if (trackId.isEmpty) continue;
+      if (isOriginalAudioXtags(entry['xtags'] as String?)) {
+        return trackId;
+      }
+      if (fallbackDefaultId == null &&
+          audioTrack['audioIsDefault'] == true &&
+          ((entry['xtags'] as String?)?.trim().isEmpty ?? true)) {
+        fallbackDefaultId = trackId;
+      }
+    }
+    return fallbackDefaultId;
+  }
+
+  /// Orders playable audio entries from `adaptiveFormats` by target itag and
+  /// quality while prioritizing original audio (`isOriginalAudioXtags`) over
+  /// auto-dubbed tracks.
+  static List<Map<String, dynamic>> selectOrderedAudioFormats(
+    List<dynamic> rawFormats, {
+    StreamQuality quality = StreamQuality.high,
+    bool preferAac = false,
+    bool includeCipherFormats = false,
+    List<int>? customItagPriority,
+  }) {
+    final audioMaps = rawFormats
+        .whereType<Map<String, dynamic>>()
+        .where((f) {
+          final mime = (f['mimeType'] as String?)?.toLowerCase() ?? '';
+          if (!mime.startsWith('audio/')) return false;
+          final url = (f['url'] as String?)?.trim() ?? '';
+          if (url.isNotEmpty) return true;
+          if (!includeCipherFormats) return false;
+          final cipher =
+              ((f['signatureCipher'] ?? f['cipher']) as String?)?.trim() ?? '';
+          return cipher.isNotEmpty;
+        })
+        .toList(growable: false);
+
+    if (audioMaps.isEmpty) return const [];
+
+    final targetItags = customItagPriority ??
+        (preferAac
+            ? switch (quality) {
+                StreamQuality.low => const [139, 140, 251],
+                StreamQuality.medium => const [140, 139, 251],
+                StreamQuality.high => const [140, 139, 251],
+              }
+            : switch (quality) {
+                StreamQuality.low => const [139, 140, 251],
+                StreamQuality.medium => const [140, 251, 139],
+                StreamQuality.high => const [251, 140, 139],
+              });
+
+    final ordered = <Map<String, dynamic>>[];
+    final included = Set<Map<String, dynamic>>.identity();
+
+    for (final targetItag in targetItags) {
+      final matches = audioMaps
+          .where((f) => _parseFormatItag(f) == targetItag)
+          .toList(growable: false);
+      if (matches.isEmpty) continue;
+      for (final m in _prioritizeOriginalAudio(matches)) {
+        if (included.add(m)) {
+          ordered.add(m);
+        }
+      }
+    }
+
+    final remaining = audioMaps
+        .where((f) => !included.contains(f))
+        .toList()
+      ..sort((a, b) {
+        final scoreA = computeAudioFormatScore(
+          bitrateBps: (a['bitrate'] as num?)?.toInt() ?? 0,
+          mimeType: (a['mimeType'] as String?) ?? '',
+        );
+        final scoreB = computeAudioFormatScore(
+          bitrateBps: (b['bitrate'] as num?)?.toInt() ?? 0,
+          mimeType: (b['mimeType'] as String?) ?? '',
+        );
+        return scoreA.compareTo(scoreB);
+      });
+
+    if (remaining.isNotEmpty) {
+      final qualityOrdered = _orderListByQuality(remaining, quality);
+      ordered.addAll(_prioritizeOriginalAudio(qualityOrdered));
+    }
+
+    return ordered;
   }
 
   /// Scores audio formats with Opus codec preference over equivalent-bitrate
@@ -519,6 +819,9 @@ class YouTubeMusicService {
     StreamQuality quality = StreamQuality.high,
     bool forceRefresh = false,
     YouTubeAccountSession? session,
+    bool useAuthHeaders = false,
+    bool? isPremiumAccount,
+    YouTubeChallengeSolver? challengeSolver,
     String? hl,
     String? gl,
     YouTubeCancelToken? cancelToken,
@@ -526,12 +829,31 @@ class YouTubeMusicService {
     cancelToken?.throwIfCancelled();
     final activeSession =
         (session != null && session.isValid) ? session : null;
+    final effectiveSolver = challengeSolver ?? this.challengeSolver;
     final locale = resolveLocale(
       localeName: localeNameProvider?.call(),
       hlOverride: hl,
       glOverride: gl,
     );
-    final authScope = activeSession != null ? 'auth' : 'anon';
+
+    var isPremium = false;
+    if (activeSession != null &&
+        quality == StreamQuality.high &&
+        effectiveSolver != null) {
+      if (isPremiumAccount != null) {
+        isPremium = isPremiumAccount;
+      } else if (isPremiumResolver != null) {
+        try {
+          isPremium = await isPremiumResolver!(activeSession);
+        } catch (_) {
+          isPremium = false;
+        }
+      }
+    }
+
+    final authScope = isPremium
+        ? 'premium'
+        : ((useAuthHeaders && activeSession != null) ? 'auth' : 'anon');
     final cacheKey =
         '${videoId}_${quality.name}_${authScope}_${locale.hl}_${locale.gl}';
     if (forceRefresh) {
@@ -547,8 +869,35 @@ class YouTubeMusicService {
     }
 
     final skipProbe = Platform.environment.containsKey('FLUTTER_TEST');
+    YouTubeStreamException? visionUnplayableError;
 
-    if (activeSession != null) {
+    // Path A — YouTube Premium 256 kbps (WEB_REMIX signed-in + JS solver).
+    if (isPremium &&
+        activeSession != null &&
+        quality == StreamQuality.high &&
+        effectiveSolver != null) {
+      cancelToken?.throwIfCancelled();
+      final premiumResolved = await _resolveViaPremiumWebRemix(
+        videoId,
+        quality,
+        skipProbe: skipProbe,
+        session: activeSession,
+        solver: effectiveSolver,
+        hl: locale.hl,
+        gl: locale.gl,
+        cancelToken: cancelToken,
+      );
+      if (premiumResolved != null) {
+        _cacheStream(cacheKey, premiumResolved);
+        return premiumResolved;
+      }
+    }
+
+    // Decouple user account from stream extraction by default: only send
+    // Cookie / SAPISIDHASH on VISIONOS when explicitly requested via
+    // [useAuthHeaders] or as a gated fallback on LOGIN_REQUIRED /
+    // AGE_CHECK_REQUIRED.
+    if (useAuthHeaders && activeSession != null) {
       cancelToken?.throwIfCancelled();
       try {
         final authedResolved = await _resolveViaVisionOs(
@@ -556,6 +905,7 @@ class YouTubeMusicService {
           quality,
           skipProbe: skipProbe,
           session: activeSession,
+          includeAuthHeaders: true,
           hl: locale.hl,
           gl: locale.gl,
           cancelToken: cancelToken,
@@ -565,24 +915,117 @@ class YouTubeMusicService {
           return authedResolved;
         }
       } on YouTubeStreamException catch (e) {
-        if (e.statusCode != 401 && e.statusCode != 403 && e.isFailFast) {
+        if (e.type == YouTubePlayabilityError.unplayable) {
+          visionUnplayableError = e;
+        } else if (e.statusCode != 401 && e.statusCode != 403 && e.isFailFast) {
           rethrow;
         }
       }
     }
 
+    if (visionUnplayableError == null) {
+      cancelToken?.throwIfCancelled();
+      try {
+        final visionResolved = await _resolveViaVisionOs(
+          videoId,
+          quality,
+          skipProbe: skipProbe,
+          includeAuthHeaders: false,
+          hl: locale.hl,
+          gl: locale.gl,
+          cancelToken: cancelToken,
+        );
+        if (visionResolved != null) {
+          _cacheStream(cacheKey, visionResolved);
+          return visionResolved;
+        }
+      } on YouTubeStreamException catch (e) {
+        final canTryAuthFallback =
+            shouldTryTvHtml5Fallback(e) && !useAuthHeaders && activeSession != null;
+        if (canTryAuthFallback) {
+          // Path B — TVHTML5 Samsung UKS9800 fallback when signed in + solver supported.
+          if (effectiveSolver != null) {
+            cancelToken?.throwIfCancelled();
+            final tvResolved = await _resolveViaTvHtml5(
+              videoId,
+              quality,
+              session: activeSession,
+              solver: effectiveSolver,
+              hl: locale.hl,
+              gl: locale.gl,
+              cancelToken: cancelToken,
+            );
+            if (tvResolved != null) {
+              _cacheStream(cacheKey, tvResolved);
+              return tvResolved;
+            }
+          }
+
+          if (e.type == YouTubePlayabilityError.loginRequired ||
+              e.type == YouTubePlayabilityError.ageRestricted) {
+            cancelToken?.throwIfCancelled();
+            try {
+              final authedFallback = await _resolveViaVisionOs(
+                videoId,
+                quality,
+                skipProbe: skipProbe,
+                session: activeSession,
+                includeAuthHeaders: true,
+                hl: locale.hl,
+                gl: locale.gl,
+                cancelToken: cancelToken,
+              );
+              if (authedFallback != null) {
+                _cacheStream(cacheKey, authedFallback);
+                return authedFallback;
+              }
+            } on YouTubeStreamException catch (authErr) {
+              if (authErr.type == YouTubePlayabilityError.unplayable) {
+                visionUnplayableError = authErr;
+              } else {
+                rethrow;
+              }
+            }
+            if (visionUnplayableError == null) {
+              rethrow;
+            }
+          } else if (e.type == YouTubePlayabilityError.unplayable) {
+            visionUnplayableError = e;
+          } else if (e.isFailFast) {
+            rethrow;
+          }
+        } else if (e.type == YouTubePlayabilityError.unplayable) {
+          visionUnplayableError = e;
+        } else if (e.isFailFast) {
+          rethrow;
+        }
+      }
+    }
+
+    // Made-for-Kids / VISIONOS UNPLAYABLE or missing stream fallback:
+    // query IOS_PRODUCER preferring AAC (140/139) before youtube_explode_dart.
     cancelToken?.throwIfCancelled();
-    final visionResolved = await _resolveViaVisionOs(
-      videoId,
-      quality,
-      skipProbe: skipProbe,
-      hl: locale.hl,
-      gl: locale.gl,
-      cancelToken: cancelToken,
-    );
-    if (visionResolved != null) {
-      _cacheStream(cacheKey, visionResolved);
-      return visionResolved;
+    try {
+      final iosProducerResolved = await _resolveViaIosProducer(
+        videoId,
+        quality,
+        skipProbe: skipProbe,
+        hl: locale.hl,
+        gl: locale.gl,
+        cancelToken: cancelToken,
+      );
+      if (iosProducerResolved != null) {
+        _cacheStream(cacheKey, iosProducerResolved);
+        return iosProducerResolved;
+      }
+    } on YouTubeStreamException catch (e) {
+      if (e.isFailFast) {
+        rethrow;
+      }
+    }
+
+    if (visionUnplayableError != null) {
+      throw visionUnplayableError;
     }
 
     Object? lastError;
@@ -773,6 +1216,555 @@ class YouTubeMusicService {
     );
   }
 
+  /// Returns true when a playability error indicates a YouTube bot-check prompt
+  /// (e.g. `Sign in to confirm you're not a bot`).
+  static bool isBotCheckPlayability(YouTubeStreamException error) {
+    final normalized =
+        '${error.reason ?? ''} ${error.message}'.toLowerCase().replaceAll('\u2019', "'");
+    return normalized.contains("confirm you're not a bot") ||
+        normalized.contains('not a bot');
+  }
+
+  /// Returns true when [error] should trigger the signed-in `TVHTML5` fallback.
+  static bool shouldTryTvHtml5Fallback(YouTubeStreamException error) {
+    return error.type == YouTubePlayabilityError.loginRequired ||
+        error.type == YouTubePlayabilityError.ageRestricted ||
+        error.playabilityStatus == 'LOGIN_REQUIRED' ||
+        error.playabilityStatus == 'AGE_CHECK_REQUIRED' ||
+        isBotCheckPlayability(error);
+  }
+
+  Future<void> _cancellableDelay(
+    Duration duration,
+    YouTubeCancelToken? cancelToken,
+  ) async {
+    cancelToken?.throwIfCancelled();
+    if (duration <= Duration.zero) return;
+    if (cancelToken == null) {
+      await _delayFn(duration);
+      return;
+    }
+    final completer = Completer<void>();
+    cancelToken.addListener(() {
+      if (!completer.isCompleted) {
+        completer.completeError(const YouTubeCancelledException());
+      }
+    });
+    unawaited(
+      _delayFn(duration).then(
+        (_) {
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        },
+        onError: (Object err, StackTrace st) {
+          if (!completer.isCompleted) {
+            completer.completeError(err, st);
+          }
+        },
+      ),
+    );
+    await completer.future;
+    cancelToken.throwIfCancelled();
+  }
+
+  /// Polls a newly deciphered `TVHTML5` stream URL with `Range: bytes=0-1`
+  /// every [awaitReadyPollInterval] (default 500ms) for up to
+  /// [awaitReadyTimeout] (default 10s) from [startedAt] until HTTP status !=
+  /// 403 or [cancelToken] is cancelled.
+  Future<bool> awaitReady(
+    String url,
+    YouTubeCancelToken? cancelToken, {
+    DateTime? startedAt,
+    Map<String, String> headers = const {},
+  }) async {
+    cancelToken?.throwIfCancelled();
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
+      return false;
+    }
+
+    final originTime = startedAt ?? _nowFn();
+    var accumulatedDelay = Duration.zero;
+
+    while (true) {
+      cancelToken?.throwIfCancelled();
+      int? statusCode;
+      try {
+        final req = http.Request('GET', uri);
+        req.headers.addAll(headers);
+        req.headers['Range'] = 'bytes=0-1';
+        final resp = await _probeClient
+            .send(req)
+            .timeout(const Duration(seconds: 6));
+        statusCode = resp.statusCode;
+        await resp.stream.drain<void>().catchError((_) {});
+      } on YouTubeCancelledException {
+        rethrow;
+      } catch (_) {
+        statusCode = null;
+      }
+
+      cancelToken?.throwIfCancelled();
+      if (statusCode != null && statusCode != 403) {
+        return true;
+      }
+
+      final wallElapsed = _nowFn().difference(originTime);
+      final elapsed =
+          wallElapsed > accumulatedDelay ? wallElapsed : accumulatedDelay;
+      if (elapsed >= awaitReadyTimeout) {
+        return false;
+      }
+
+      final remaining = awaitReadyTimeout - elapsed;
+      final wait = remaining < awaitReadyPollInterval
+          ? remaining
+          : awaitReadyPollInterval;
+      if (wait <= Duration.zero) {
+        return false;
+      }
+      await _cancellableDelay(wait, cancelToken);
+      accumulatedDelay += wait;
+    }
+  }
+
+  Future<String> _resolveWebRemixClientVersion() async {
+    final provider = clientVersionProvider;
+    if (provider != null) {
+      try {
+        final v = (await provider()).trim();
+        if (v.isNotEmpty) return v;
+      } catch (_) {}
+    }
+    return YouTubeInnerTubeService.fallbackClientVersion;
+  }
+
+  Future<String?> _solveFormatUrl(
+    Map<String, dynamic> format,
+    YouTubeChallengeSolver solver,
+  ) async {
+    final directUrl = (format['url'] as String?)?.trim() ?? '';
+    String baseUrl;
+    String? sigChallenge;
+    var sigParam = 'signature';
+
+    if (directUrl.isNotEmpty) {
+      baseUrl = directUrl;
+    } else {
+      final rawCipher = (format['signatureCipher'] ?? format['cipher']) as String?;
+      final parsed = parseSignatureCipher(rawCipher);
+      if (parsed == null) {
+        return null;
+      }
+      baseUrl = parsed.url;
+      sigChallenge = parsed.signature;
+      sigParam = parsed.signatureParam;
+    }
+
+    final nChallenge = extractNParam(baseUrl);
+    if (sigChallenge == null && nChallenge == null) {
+      return baseUrl;
+    }
+
+    final YouTubeChallengeSolution? solution;
+    try {
+      solution = await solver.solve(
+        n: nChallenge != null ? <String>[nChallenge] : const <String>[],
+        sig: sigChallenge != null ? <String>[sigChallenge] : const <String>[],
+      );
+    } on YouTubeCancelledException {
+      rethrow;
+    } catch (e) {
+      throw _SolverExecutionException(e);
+    }
+    if (solution == null) {
+      throw _SolverExecutionException(
+        StateError('Challenge solver returned null solution'),
+      );
+    }
+
+    String? solvedSig;
+    if (sigChallenge != null) {
+      solvedSig = solution.sig[sigChallenge];
+      if (solvedSig == null || solvedSig.isEmpty) {
+        throw _SolverExecutionException(
+          StateError('Challenge solver omitted solved signature'),
+        );
+      }
+    }
+
+    String? solvedN;
+    if (nChallenge != null) {
+      solvedN = solution.n[nChallenge];
+      if (solvedN == null || solvedN.isEmpty) {
+        throw _SolverExecutionException(
+          StateError('Challenge solver omitted solved n parameter'),
+        );
+      }
+    }
+
+    return applySolvedUrlParams(
+      baseUrl,
+      solvedSig: solvedSig,
+      sigParam: sigParam,
+      solvedN: solvedN,
+    );
+  }
+
+  Future<ResolvedAudioStream?> _resolveViaPremiumWebRemix(
+    String videoId,
+    StreamQuality quality, {
+    required bool skipProbe,
+    required YouTubeAccountSession session,
+    required YouTubeChallengeSolver solver,
+    String hl = 'en',
+    String gl = 'US',
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    try {
+      if (!await solver.isSupported()) {
+        return null;
+      }
+    } catch (_) {
+      unawaited(solver.reset());
+      return null;
+    }
+
+    try {
+      cancelToken?.throwIfCancelled();
+      final prepared = await solver.preparePlayer();
+      if (prepared == null) {
+        unawaited(solver.reset());
+        return null;
+      }
+      cancelToken?.throwIfCancelled();
+
+      final clientVersion = await _resolveWebRemixClientVersion();
+      final visitorData = session.visitorData.trim();
+      final headers = YouTubeAuthService.buildAuthHeaders(
+        session,
+        origin: YouTubeAuthService.ytmOrigin,
+      );
+      headers['User-Agent'] = _webRemixUserAgent;
+      headers['X-Youtube-Client-Name'] = _webRemixClientNameId;
+      headers['X-Youtube-Client-Version'] = clientVersion;
+
+      final resp = await _postWithBackoff(
+        Uri.parse(
+          'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+        ),
+        headers: headers,
+        body: jsonEncode({
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+          'context': {
+            'client': {
+              'clientName': _webRemixClientName,
+              'clientVersion': clientVersion,
+              'hl': hl,
+              'gl': gl,
+              if (visitorData.isNotEmpty) 'visitorData': visitorData,
+            },
+            'user': {
+              'lockedSafetyMode': false,
+            },
+          },
+          'playbackContext': {
+            'contentPlaybackContext': {
+              'signatureTimestamp': prepared.signatureTimestamp,
+              'html5Preference': 'HTML5_PREF_WANTS',
+            },
+          },
+        }),
+        timeout: const Duration(seconds: 10),
+        cancelToken: cancelToken,
+      );
+
+      if (resp.statusCode != 200) {
+        _logStreamDiag('WEB_REMIX Premium $videoId HTTP ${resp.statusCode}');
+        return null;
+      }
+
+      final json = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true))
+          as Map<String, dynamic>;
+      final playabilityError = _parsePlayabilityError(json);
+      if (playabilityError != null) {
+        _logStreamDiag(
+          'WEB_REMIX Premium $videoId playability: ${playabilityError.playabilityStatus}',
+        );
+        return null;
+      }
+
+      final loudnessDb = extractLoudnessDb(json);
+      final streamingData = json['streamingData'] as Map<String, dynamic>?;
+      if (streamingData == null) {
+        return null;
+      }
+      final expiresInSeconds =
+          int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
+      final rawFormats =
+          (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
+      final orderedCandidates = selectOrderedAudioFormats(
+        rawFormats,
+        quality: quality,
+        includeCipherFormats: true,
+        customItagPriority: premiumItagPriority,
+      );
+      if (orderedCandidates.isEmpty) {
+        return null;
+      }
+
+      const cdnHeaders = {
+        'User-Agent': _webRemixUserAgent,
+        'Accept-Encoding': 'identity',
+      };
+
+      var solvedAny = false;
+      var sawProbe403 = false;
+      for (final f in orderedCandidates) {
+        cancelToken?.throwIfCancelled();
+        final resolvedUrl = await _solveFormatUrl(f, solver);
+        if (resolvedUrl == null || resolvedUrl.isEmpty) continue;
+        solvedAny = true;
+
+        final uri = Uri.tryParse(resolvedUrl);
+        if (uri == null || !uri.hasAuthority || uri.host.isEmpty) continue;
+
+        final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+        final bitrate = (f['bitrate'] as num?)?.toInt() ?? 256000;
+        final mimeBase = ((f['mimeType'] as String?) ?? 'audio/webm')
+            .split(';')
+            .first
+            .trim()
+            .toLowerCase();
+        final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
+
+        if (!skipProbe) {
+          final headProbe = await _probeStreamDetail(uri, headers: cdnHeaders);
+          if (!headProbe.ok) {
+            if (headProbe.detail == 'HTTP_403') sawProbe403 = true;
+            continue;
+          }
+          if (contentLength > 2048) {
+            final tailProbe = await _probeStreamDetail(
+              uri,
+              headers: cdnHeaders,
+              rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
+            );
+            if (!tailProbe.ok) {
+              if (tailProbe.detail == 'HTTP_403') sawProbe403 = true;
+              continue;
+            }
+          }
+        }
+
+        return ResolvedAudioStream(
+          url: resolvedUrl,
+          format: format,
+          bitrateKbps: (bitrate / 1000).round(),
+          headers: cdnHeaders,
+          contentLength: contentLength,
+          mimeType: mimeBase,
+          requiresProxy: true,
+          loudnessDb: loudnessDb,
+          expiresAt: computeEffectiveStreamExpiry(
+            resolvedUrl,
+            expiresInSeconds: expiresInSeconds,
+          ),
+        );
+      }
+
+      if (solvedAny && sawProbe403) {
+        unawaited(solver.reset());
+      }
+      return null;
+    } on YouTubeCancelledException {
+      rethrow;
+    } on _SolverExecutionException catch (e) {
+      _logStreamDiag('WEB_REMIX Premium $videoId solver error: ${e.cause}');
+      unawaited(solver.reset());
+      return null;
+    } catch (e) {
+      _logStreamDiag('WEB_REMIX Premium $videoId error: ${e.runtimeType}: $e');
+      return null;
+    }
+  }
+
+  Future<ResolvedAudioStream?> _resolveViaTvHtml5(
+    String videoId,
+    StreamQuality quality, {
+    required YouTubeAccountSession session,
+    required YouTubeChallengeSolver solver,
+    String hl = 'en',
+    String gl = 'US',
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    try {
+      if (!await solver.isSupported()) {
+        return null;
+      }
+    } catch (_) {
+      unawaited(solver.reset());
+      return null;
+    }
+
+    try {
+      cancelToken?.throwIfCancelled();
+      final prepared = await solver.preparePlayer();
+      if (prepared == null) {
+        unawaited(solver.reset());
+        return null;
+      }
+      cancelToken?.throwIfCancelled();
+
+      final visitorData = session.visitorData.trim();
+      final headers = YouTubeAuthService.buildAuthHeaders(
+        session,
+        origin: _youtubeOrigin,
+      );
+      headers['Origin'] = _youtubeOrigin;
+      headers['X-Origin'] = _youtubeOrigin;
+      headers['User-Agent'] = _tvHtml5UserAgent;
+      headers['X-Youtube-Client-Name'] = _tvHtml5ClientNameId;
+      headers['X-Youtube-Client-Version'] = _tvHtml5ClientVersion;
+      if (visitorData.isNotEmpty) {
+        headers['X-Goog-Visitor-Id'] = visitorData;
+      }
+
+      final resp = await _postWithBackoff(
+        Uri.parse(
+          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        ),
+        headers: headers,
+        body: jsonEncode({
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+          'context': {
+            'client': {
+              'clientName': _tvHtml5ClientName,
+              'clientVersion': _tvHtml5ClientVersion,
+              'deviceMake': _tvHtml5DeviceMake,
+              'deviceModel': _tvHtml5DeviceModel,
+              'osName': _tvHtml5OsName,
+              'osVersion': _tvHtml5OsVersion,
+              if (visitorData.isNotEmpty) 'visitorData': visitorData,
+              'hl': hl,
+              'gl': gl,
+            },
+          },
+          'playbackContext': {
+            'contentPlaybackContext': {
+              'signatureTimestamp': prepared.signatureTimestamp,
+            },
+          },
+        }),
+        timeout: const Duration(seconds: 10),
+        cancelToken: cancelToken,
+      );
+
+      final playerResponseReceivedAt = _nowFn();
+      if (resp.statusCode != 200) {
+        _logStreamDiag('TVHTML5 $videoId HTTP ${resp.statusCode}');
+        return null;
+      }
+
+      final json = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true))
+          as Map<String, dynamic>;
+      final playabilityError = _parsePlayabilityError(json);
+      if (playabilityError != null) {
+        _logStreamDiag(
+          'TVHTML5 $videoId playability: ${playabilityError.playabilityStatus}',
+        );
+        return null;
+      }
+
+      final loudnessDb = extractLoudnessDb(json);
+      final streamingData = json['streamingData'] as Map<String, dynamic>?;
+      if (streamingData == null) {
+        return null;
+      }
+      final expiresInSeconds =
+          int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
+      final rawFormats =
+          (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
+      final orderedCandidates = selectOrderedAudioFormats(
+        rawFormats,
+        quality: quality,
+        includeCipherFormats: true,
+      );
+      if (orderedCandidates.isEmpty) {
+        return null;
+      }
+
+      const cdnHeaders = {
+        'User-Agent': _tvHtml5UserAgent,
+        'Accept-Encoding': 'identity',
+      };
+
+      var solvedAny = false;
+      for (final f in orderedCandidates) {
+        cancelToken?.throwIfCancelled();
+        final resolvedUrl = await _solveFormatUrl(f, solver);
+        if (resolvedUrl == null || resolvedUrl.isEmpty) continue;
+        solvedAny = true;
+
+        final uri = Uri.tryParse(resolvedUrl);
+        if (uri == null || !uri.hasAuthority || uri.host.isEmpty) continue;
+
+        final ready = await awaitReady(
+          resolvedUrl,
+          cancelToken,
+          startedAt: playerResponseReceivedAt,
+          headers: cdnHeaders,
+        );
+        if (!ready) continue;
+
+        final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+        final bitrate = (f['bitrate'] as num?)?.toInt() ?? 128000;
+        final mimeBase = ((f['mimeType'] as String?) ?? 'audio/mp4')
+            .split(';')
+            .first
+            .trim()
+            .toLowerCase();
+        final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
+
+        return ResolvedAudioStream(
+          url: resolvedUrl,
+          format: format,
+          bitrateKbps: (bitrate / 1000).round(),
+          headers: cdnHeaders,
+          contentLength: contentLength,
+          mimeType: mimeBase,
+          requiresProxy: true,
+          loudnessDb: loudnessDb,
+          expiresAt: computeEffectiveStreamExpiry(
+            resolvedUrl,
+            expiresInSeconds: expiresInSeconds,
+          ),
+        );
+      }
+
+      if (solvedAny) {
+        unawaited(solver.reset());
+      }
+      return null;
+    } on YouTubeCancelledException {
+      rethrow;
+    } on _SolverExecutionException catch (e) {
+      _logStreamDiag('TVHTML5 $videoId solver error: ${e.cause}');
+      unawaited(solver.reset());
+      return null;
+    } catch (e) {
+      _logStreamDiag('TVHTML5 $videoId error: ${e.runtimeType}: $e');
+      return null;
+    }
+  }
+
   void _logStreamDiag(String message) {
     if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     unawaited(AppLogger.w(message, tag: 'YTM-Stream'));
@@ -834,30 +1826,31 @@ class YouTubeMusicService {
     StreamQuality quality, {
     required bool skipProbe,
     YouTubeAccountSession? session,
+    bool includeAuthHeaders = false,
     String hl = 'en',
     String gl = 'US',
     YouTubeCancelToken? cancelToken,
   }) async {
     try {
       cancelToken?.throwIfCancelled();
-      String visitorData = session?.visitorData.trim() ?? '';
+      final sendAuth = includeAuthHeaders && session != null && session.isValid;
+      String visitorData = sendAuth ? session.visitorData.trim() : '';
       if (visitorData.isEmpty) {
         visitorData = (await _getVisitorData()) ?? '';
-      }
-      if (visitorData.isEmpty && session == null) {
-        _logStreamDiag('VisionOS $videoId skipped: empty visitorData');
-        return null;
       }
       cancelToken?.throwIfCancelled();
 
       final headers = <String, String>{
-        if (session != null && session.isValid)
+        if (sendAuth)
           ...YouTubeAuthService.buildAuthHeaders(
             session,
             origin: _youtubeOrigin,
           ),
         'Content-Type': 'application/json',
+        'Origin': _youtubeOrigin,
         'User-Agent': _visionOsUserAgent,
+        'X-YouTube-Client-Name': _visionOsClientNameId,
+        'X-YouTube-Client-Version': _visionOsClientVersion,
         if (visitorData.isNotEmpty) 'X-Goog-Visitor-Id': visitorData,
       };
 
@@ -872,12 +1865,12 @@ class YouTubeMusicService {
           'racyCheckOk': true,
           'context': {
             'client': {
-              'clientName': 'VISIONOS',
-              'clientVersion': '0.1',
-              'osName': 'visionOS',
-              'osVersion': '1.3.21O771',
-              'deviceMake': 'Apple',
-              'deviceModel': 'RealityDevice14,1',
+              'clientName': _visionOsClientName,
+              'clientVersion': _visionOsClientVersion,
+              'osName': _visionOsOsName,
+              'osVersion': _visionOsOsVersion,
+              'deviceMake': _visionOsDeviceMake,
+              'deviceModel': _visionOsDeviceModel,
               if (visitorData.isNotEmpty) 'visitorData': visitorData,
               'hl': hl,
               'gl': gl,
@@ -888,7 +1881,7 @@ class YouTubeMusicService {
         cancelToken: cancelToken,
       );
 
-      if (session != null && (resp.statusCode == 401 || resp.statusCode == 403)) {
+      if (sendAuth && (resp.statusCode == 401 || resp.statusCode == 403)) {
         throw YouTubeStreamException(
           type: YouTubePlayabilityError.loginRequired,
           statusCode: resp.statusCode,
@@ -901,146 +1894,22 @@ class YouTubeMusicService {
         return null;
       }
 
-      final json = jsonDecode(resp.body) as Map<String, dynamic>;
-      final playabilityError = _parsePlayabilityError(json);
-      if (playabilityError != null) {
-        throw playabilityError;
-      }
-
-      final loudnessDb = extractLoudnessDb(json);
-
-      final streamingData = json['streamingData'] as Map<String, dynamic>?;
-      if (streamingData == null) {
-        _logStreamDiag('VisionOS $videoId streamingData is null');
-        return null;
-      }
-      final expiresInSeconds =
-          int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
-
-      final rawFormats =
-          (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
-      final audioMaps = rawFormats
-          .whereType<Map<String, dynamic>>()
-          .where((f) {
-            final mime = (f['mimeType'] as String?)?.toLowerCase() ?? '';
-            final url = (f['url'] as String?) ?? '';
-            return mime.startsWith('audio/') && url.isNotEmpty;
-          })
-          .toList()
-        ..sort((a, b) {
-          final scoreA = computeAudioFormatScore(
-            bitrateBps: (a['bitrate'] as num?)?.toInt() ?? 0,
-            mimeType: (a['mimeType'] as String?) ?? '',
-          );
-          final scoreB = computeAudioFormatScore(
-            bitrateBps: (b['bitrate'] as num?)?.toInt() ?? 0,
-            mimeType: (b['mimeType'] as String?) ?? '',
-          );
-          return scoreA.compareTo(scoreB);
-        });
-
-      if (audioMaps.isEmpty) {
-        _logStreamDiag(
-          'VisionOS $videoId audioMaps empty (rawFormats=${rawFormats.length})',
-        );
-      }
-
+      final json = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true))
+          as Map<String, dynamic>;
       const cdnHeaders = {
         'User-Agent': _visionOsUserAgent,
         'Accept-Encoding': 'identity',
       };
-      var lastProbeFail = 'none';
-      for (final f in _orderByQuality(audioMaps, quality)) {
-        cancelToken?.throwIfCancelled();
-        final rawUrl = f['url'] as String;
-        final uri = Uri.tryParse(rawUrl);
-        if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
-          lastProbeFail = 'invalid_uri';
-          continue;
-        }
-
-        final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
-        final bitrate = (f['bitrate'] as num?)?.toInt() ?? 128000;
-        final mimeBase = ((f['mimeType'] as String?) ?? 'audio/mp4')
-            .split(';')
-            .first
-            .trim()
-            .toLowerCase();
-        final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
-
-        if (!skipProbe) {
-          final headProbe = await _probeStreamDetail(uri, headers: cdnHeaders);
-          if (!headProbe.ok) {
-            lastProbeFail = 'head:${headProbe.detail}';
-            continue;
-          }
-          if (contentLength > 2048) {
-            final tailProbe = await _probeStreamDetail(
-              uri,
-              headers: cdnHeaders,
-              rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
-            );
-            if (!tailProbe.ok) {
-              lastProbeFail = 'tail:${tailProbe.detail}';
-              continue;
-            }
-          }
-        }
-
-        return ResolvedAudioStream(
-          url: rawUrl,
-          format: format,
-          bitrateKbps: (bitrate / 1000).round(),
-          headers: cdnHeaders,
-          contentLength: contentLength,
-          mimeType: mimeBase,
-          requiresProxy: false,
-          loudnessDb: loudnessDb,
-          expiresAt: computeEffectiveStreamExpiry(
-            rawUrl,
-            expiresInSeconds: expiresInSeconds,
-          ),
-        );
-      }
-
-      final hlsUrl = streamingData['hlsManifestUrl'] as String?;
-      var hlsFail = 'absent';
-      if (hlsUrl != null && hlsUrl.isNotEmpty) {
-        cancelToken?.throwIfCancelled();
-        final hlsUri = Uri.tryParse(hlsUrl);
-        if (hlsUri != null && hlsUri.hasAuthority && hlsUri.host.isNotEmpty) {
-          final hlsProbe = skipProbe
-              ? (ok: true, detail: 'skip')
-              : await _probeStreamDetail(
-                  hlsUri,
-                  headers: cdnHeaders,
-                  rangeHeader: null,
-                );
-          if (hlsProbe.ok) {
-            return ResolvedAudioStream(
-              url: hlsUrl,
-              format: 'HLS',
-              bitrateKbps: 128,
-              headers: cdnHeaders,
-              contentLength: 0,
-              mimeType: 'application/x-mpegURL',
-              requiresProxy: false,
-              loudnessDb: loudnessDb,
-              expiresAt: computeEffectiveStreamExpiry(
-                hlsUrl,
-                expiresInSeconds: expiresInSeconds,
-              ),
-            );
-          }
-          hlsFail = hlsProbe.detail;
-        } else {
-          hlsFail = 'invalid_uri';
-        }
-      }
-      _logStreamDiag(
-        'VisionOS $videoId returned null: tried=${audioMaps.length} probe=$lastProbeFail hls=$hlsFail',
+      return await _extractStreamFromPlayerJson(
+        videoId,
+        json,
+        quality: quality,
+        skipProbe: skipProbe,
+        cdnHeaders: cdnHeaders,
+        preferAac: false,
+        clientTag: 'VisionOS',
+        cancelToken: cancelToken,
       );
-      return null;
     } on YouTubeCancelledException {
       rethrow;
     } on YouTubeStreamException {
@@ -1051,7 +1920,242 @@ class YouTubeMusicService {
     }
   }
 
-  List<T> _orderByQuality<T>(
+  Future<ResolvedAudioStream?> _resolveViaIosProducer(
+    String videoId,
+    StreamQuality quality, {
+    required bool skipProbe,
+    String hl = 'en',
+    String gl = 'US',
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    try {
+      cancelToken?.throwIfCancelled();
+      final visitorData = (await _getVisitorData()) ?? '';
+      cancelToken?.throwIfCancelled();
+
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        'Origin': _youtubeOrigin,
+        'User-Agent': _iosProducerUserAgent,
+        'X-YouTube-Client-Name': _iosProducerClientNameId,
+        'X-YouTube-Client-Version': _iosProducerClientVersion,
+        if (visitorData.isNotEmpty) 'X-Goog-Visitor-Id': visitorData,
+      };
+
+      final resp = await _postWithBackoff(
+        Uri.parse(
+          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        ),
+        headers: headers,
+        body: jsonEncode({
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+          'context': {
+            'client': {
+              'clientName': _iosProducerClientName,
+              'clientVersion': _iosProducerClientVersion,
+              'deviceMake': _iosProducerDeviceMake,
+              'deviceModel': _iosProducerDeviceModel,
+              'osName': _iosProducerOsName,
+              'osVersion': _iosProducerOsVersion,
+              if (visitorData.isNotEmpty) 'visitorData': visitorData,
+              'hl': hl,
+              'gl': gl,
+            },
+          },
+        }),
+        timeout: const Duration(seconds: 10),
+        cancelToken: cancelToken,
+      );
+
+      if (resp.statusCode != 200) {
+        _logStreamDiag('IOS_PRODUCER $videoId player HTTP ${resp.statusCode}');
+        return null;
+      }
+
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
+      const cdnHeaders = {
+        'User-Agent': _iosProducerUserAgent,
+        'Accept-Encoding': 'identity',
+      };
+      return await _extractStreamFromPlayerJson(
+        videoId,
+        json,
+        quality: quality,
+        skipProbe: skipProbe,
+        cdnHeaders: cdnHeaders,
+        preferAac: true,
+        clientTag: 'IOS_PRODUCER',
+        cancelToken: cancelToken,
+      );
+    } on YouTubeCancelledException {
+      rethrow;
+    } on YouTubeStreamException {
+      rethrow;
+    } catch (e) {
+      _logStreamDiag('IOS_PRODUCER $videoId exception: ${e.runtimeType}: $e');
+      return null;
+    }
+  }
+
+  Future<ResolvedAudioStream?> _extractStreamFromPlayerJson(
+    String videoId,
+    Map<String, dynamic> json, {
+    required StreamQuality quality,
+    required bool skipProbe,
+    required Map<String, String> cdnHeaders,
+    required bool preferAac,
+    required String clientTag,
+    YouTubeCancelToken? cancelToken,
+  }) async {
+    final playabilityError = _parsePlayabilityError(json);
+    if (playabilityError != null) {
+      throw playabilityError;
+    }
+
+    final loudnessDb = extractLoudnessDb(json);
+
+    final streamingData = json['streamingData'] as Map<String, dynamic>?;
+    if (streamingData == null) {
+      _logStreamDiag('$clientTag $videoId streamingData is null');
+      return null;
+    }
+    final expiresInSeconds =
+        int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
+
+    final rawFormats =
+        (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
+    final orderedCandidates = selectOrderedAudioFormats(
+      rawFormats,
+      quality: quality,
+      preferAac: preferAac,
+    );
+
+    if (orderedCandidates.isEmpty) {
+      _logStreamDiag(
+        '$clientTag $videoId audioMaps empty (rawFormats=${rawFormats.length})',
+      );
+    }
+
+    var lastProbeFail = 'none';
+    for (final f in orderedCandidates) {
+      cancelToken?.throwIfCancelled();
+      final rawUrl = f['url'] as String;
+      final uri = Uri.tryParse(rawUrl);
+      if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
+        lastProbeFail = 'invalid_uri';
+        continue;
+      }
+
+      final contentLength = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+      final bitrate = (f['bitrate'] as num?)?.toInt() ?? 128000;
+      final mimeBase = ((f['mimeType'] as String?) ?? 'audio/mp4')
+          .split(';')
+          .first
+          .trim()
+          .toLowerCase();
+      final format = mimeBase.contains('webm') ? 'WEBM' : 'MP4';
+
+      if (!skipProbe) {
+        final headProbe = await _probeStreamDetail(uri, headers: cdnHeaders);
+        if (!headProbe.ok) {
+          lastProbeFail = 'head:${headProbe.detail}';
+          continue;
+        }
+        if (contentLength > 2048) {
+          final tailProbe = await _probeStreamDetail(
+            uri,
+            headers: cdnHeaders,
+            rangeHeader: 'bytes=${contentLength - 1024}-${contentLength - 1}',
+          );
+          if (!tailProbe.ok) {
+            lastProbeFail = 'tail:${tailProbe.detail}';
+            continue;
+          }
+        }
+      }
+
+      return ResolvedAudioStream(
+        url: rawUrl,
+        format: format,
+        bitrateKbps: (bitrate / 1000).round(),
+        headers: cdnHeaders,
+        contentLength: contentLength,
+        mimeType: mimeBase,
+        requiresProxy: true,
+        loudnessDb: loudnessDb,
+        expiresAt: computeEffectiveStreamExpiry(
+          rawUrl,
+          expiresInSeconds: expiresInSeconds,
+        ),
+      );
+    }
+
+    final hlsUrl = streamingData['hlsManifestUrl'] as String?;
+    var hlsFail = 'absent';
+    if (hlsUrl != null && hlsUrl.isNotEmpty) {
+      cancelToken?.throwIfCancelled();
+      final hlsUri = Uri.tryParse(hlsUrl);
+      if (hlsUri != null && hlsUri.hasAuthority && hlsUri.host.isNotEmpty) {
+        final preferredAudioContentId =
+            _extractOriginalAudioContentId(rawFormats);
+        var resolvedHlsUrl = hlsUrl;
+        var hlsReachable = skipProbe;
+
+        try {
+          final manifestResp = await _probeClient
+              .get(hlsUri, headers: cdnHeaders)
+              .timeout(const Duration(seconds: 8));
+          cancelToken?.throwIfCancelled();
+          if (manifestResp.statusCode == 200) {
+            hlsReachable = true;
+            if (manifestResp.body.isNotEmpty) {
+              final selectedAudioUri = selectOriginalHlsAudioUrl(
+                manifestResp.body,
+                preferredAudioContentId: preferredAudioContentId,
+                baseUri: hlsUri,
+              );
+              if (selectedAudioUri != null && selectedAudioUri.isNotEmpty) {
+                resolvedHlsUrl = selectedAudioUri;
+              }
+            }
+          } else {
+            hlsFail = 'HTTP_${manifestResp.statusCode}';
+          }
+        } on YouTubeCancelledException {
+          rethrow;
+        } catch (e) {
+          hlsFail = '${e.runtimeType}';
+        }
+
+        if (hlsReachable) {
+          return ResolvedAudioStream(
+            url: resolvedHlsUrl,
+            format: 'HLS',
+            bitrateKbps: 128,
+            headers: cdnHeaders,
+            contentLength: 0,
+            mimeType: 'application/x-mpegURL',
+            requiresProxy: false,
+            loudnessDb: loudnessDb,
+            expiresAt: computeEffectiveStreamExpiry(
+              resolvedHlsUrl,
+              expiresInSeconds: expiresInSeconds,
+            ),
+          );
+        }
+      } else {
+        hlsFail = 'invalid_uri';
+      }
+    }
+    _logStreamDiag(
+      '$clientTag $videoId returned null: tried=${orderedCandidates.length} probe=$lastProbeFail hls=$hlsFail',
+    );
+    return null;
+  }
+
+  static List<T> _orderListByQuality<T>(
     List<T> sortedAscending,
     StreamQuality quality,
   ) {
@@ -1067,6 +2171,12 @@ class YouTubeMusicService {
         ],
     };
   }
+
+  List<T> _orderByQuality<T>(
+    List<T> sortedAscending,
+    StreamQuality quality,
+  ) =>
+      _orderListByQuality(sortedAscending, quality);
 
   Future<({bool ok, String detail})> _probeStreamDetail(
     Uri url, {
@@ -1350,7 +2460,7 @@ class YouTubeMusicService {
         session: session,
         cancelToken: cancelToken,
       );
-      if (!resolved.requiresProxy && resolved.format != 'HLS') {
+      if (resolved.format != 'HLS') {
         cancelToken?.throwIfCancelled();
         final ext = resolved.format.toLowerCase() == 'webm' ? 'webm' : 'm4a';
         final filePath = p.join(downloadsDir.path, '$videoId.$ext');

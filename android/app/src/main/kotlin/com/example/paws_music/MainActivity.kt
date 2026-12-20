@@ -41,6 +41,7 @@ class MainActivity : AudioServiceActivity() {
     private val mediaScanExecutor = Executors.newSingleThreadExecutor()
     private var audioEffectsManager: AudioEffectsManager? = null
     private var mediaArtworkHelper: MediaArtworkHelper? = null
+    private var youTubeChallengeSolver: YouTubeChallengeSolver? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -48,6 +49,9 @@ class MainActivity : AudioServiceActivity() {
         SecureSessionStore(applicationContext).register(flutterEngine)
         audioEffectsManager = AudioEffectsManager().also { it.register(flutterEngine) }
         mediaArtworkHelper = MediaArtworkHelper(applicationContext).also { it.register(flutterEngine) }
+        youTubeChallengeSolver = YouTubeChallengeSolver(applicationContext).also {
+            it.register(flutterEngine)
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -231,11 +235,15 @@ class MainActivity : AudioServiceActivity() {
                     val cookie = data.getStringExtra(YouTubeLoginActivity.EXTRA_COOKIE) ?: ""
                     val visitorData = data.getStringExtra(YouTubeLoginActivity.EXTRA_VISITOR_DATA) ?: ""
                     val dataSyncId = data.getStringExtra(YouTubeLoginActivity.EXTRA_DATA_SYNC_ID) ?: ""
+                    val authUser = YouTubeLoginActivity.normalizeAuthUser(
+                        data.getStringExtra(YouTubeLoginActivity.EXTRA_AUTH_USER)
+                    )
                     pending.success(
                         mapOf(
                             "cookie" to cookie,
                             "visitorData" to visitorData,
-                            "dataSyncId" to dataSyncId
+                            "dataSyncId" to dataSyncId,
+                            "authUser" to authUser
                         )
                     )
                 } else {
@@ -569,6 +577,8 @@ class MainActivity : AudioServiceActivity() {
         audioEffectsManager = null
         mediaArtworkHelper?.release()
         mediaArtworkHelper = null
+        youTubeChallengeSolver?.dispose()
+        youTubeChallengeSolver = null
         mediaScanExecutor.shutdownNow()
         super.onDestroy()
     }
