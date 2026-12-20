@@ -8,9 +8,37 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+---
+
+## [1.8.7+19] — 2026-12-20
+
+### Added
+- **Home Feed & Shell Navigation:**
+  - Redesigned YouTube Music Home Feed with mood chips, straplines, 4-row quick picks, horizontal carousels, continuation pagination with `visitorData`, and a compact floating dock on scroll (`home_screen.dart`, `app_router.dart`, `online_music_provider.dart`).
+- **YouTube Music P1 Two-Way Sync & Cross-Device Handoff:**
+  - Added `YouTubeWatchtimeReporter` (`playbackTracking` flush schedule), liked-status synchronization (`YtmLikedStateNotifier`), `YtmLibraryActions`, YouTube Music history view (`history_screen.dart`), YTM playlists section (`playlists_screen.dart`), and playlist detail sync/reordering (`playlist_detail_screen.dart`).
+  - Added cross-device `ServerQueue` handoff (`ServerQueueHandoffGuard`, paused preload via `loadQueuePaused`, 60s cooldown and anti-self-pull guard) with toggle in Settings.
+- **YouTube Music P2 Native JS Challenge Solver & High-Bitrate Streaming:**
+  - Bundled `yt.solver.core.min.js` and `yt.solver.lib.min.js` under `android/app/src/main/assets/ejs/` with native `YouTubeChallengeSolver.kt` (`androidx.javascriptengine:javascriptengine:1.1.1`) and Dart bridge `youtube_challenge_solver.dart` for `n` and `signatureCipher` solving.
+  - Extended InnerTube client cascade with TVHTML5 and Premium 256kbps stream support.
+- **YouTube Music P3 Studio Counterparts, Scrobbling & Real-Time Jam:**
+  - Added `YouTubeSongCounterpartsService` to swap Music Video items in personal playlists for studio audio (`ATV`) equivalents with persistent TTL cache and reverse ID mapping.
+  - Added `ScrobbleService` for Last.fm and ListenBrainz (credentials stored strictly in `SecureSessionStore`, enable flags in `SharedPreferences`) with Settings UI.
+  - Added real-time Jam listening sessions (`JamClient`, `jam_provider.dart`, `jam_session_sheet.dart`) and Cloudflare Workers/Durable Objects relay server source under `jam_relay/`.
+- **Regression Coverage:**
+  - Added `ytm_p0_resilience_test.dart`, `ytm_p1_sync_test.dart`, `ytm_p2_solver_and_premium_test.dart`, `ytm_p3_counterparts_test.dart`, `ytm_p3_scrobble_test.dart`, `ytm_p3_jam_test.dart`, and `YouTubeChallengeSolverTest.kt`.
+
 ### Changed
+- **Android `minSdk` & R8 Rules (`v1.8.7+19`):**
+  - Raised `minSdk` to `26` (`maxOf(flutter.minSdkVersion, 26)`) to support `androidx.javascriptengine:javascriptengine:1.1.1` and documented the decision in [`ADR-002`](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md).
+  - Added `-keep class androidx.javascriptengine.** { *; }` to `android/app/proguard-rules.pro`.
 - Removed all non-production, audit, remediation, and readiness report artifacts (`docs/audits/`, `docs/production-readiness/`) and reconciled all six Production Documentation files (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/IN_APP_UPDATE_GUIDE.md`, `ADR-001`, `ADR-002`) against published release `v1.8.6+18`.
 - Enforced a strict Production Documentation allowlist across `.gitignore`, `.githooks/` (`pre-commit`, `pre-push`), `scripts/ci/check_docs_policy.py`, `.github/workflows/android-ci.yml`, and `.github/workflows/docs-policy.yml`.
+
+### Fixed & Hardened
+- **YouTube Music P0 Auth, Stream & Proxy Resilience:**
+  - Hardened `YouTubeLoginActivity.kt` with cookie merging (`mergeCookieHeaders`), `normalizeAuthUser`, regional Google auth host support, console/HTTP error handling, and lifecycle hooks with updated JUnit tests.
+  - Decoupled `VISIONOS` requests from user auth headers by default to prevent auth leakage into `ResolvedAudioStream.headers`, and hardened `youtube_auth_service.dart`, `youtube_backend.dart`, `youtube_innertube_service.dart`, `youtube_music_service.dart`, and `youtube_stream_proxy.dart`.
 
 ---
 

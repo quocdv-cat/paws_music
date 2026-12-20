@@ -79,3 +79,7 @@ ota-private-key*
 /remediation/
 /.agents/
 /graphify-out/
+
+# Jam relay local dependencies & Wrangler state
+jam_relay/node_modules/
+jam_relay/.wrangler/

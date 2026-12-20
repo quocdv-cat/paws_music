@@ -35,6 +35,9 @@
 -keep class androidx.core.content.FileProvider { *; }
 -keep class android.media.audiofx.** { *; }
 
+# AndroidX JavaScriptEngine (YouTube challenge solver sandbox)
+-keep class androidx.javascriptengine.** { *; }
+
 # Optional compile-time & Flutter Play Store deferred-components references
 -dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication
 -dontwarn com.google.android.play.core.splitinstall.SplitInstallException
