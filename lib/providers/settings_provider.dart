@@ -200,6 +200,145 @@ final playbackSettingsProvider =
   PlaybackSettingsNotifier.new,
 );
 
+// ==================== YouTube Music Sync Notifiers ====================
+
+class YtmSyncHistoryNotifier extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() async {
+    final repo = ref.watch(settingsRepositoryProvider);
+    return repo.getYtmSyncHistory();
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = AsyncValue.data(enabled);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setYtmSyncHistory(enabled);
+  }
+
+  Future<void> toggle() async {
+    final current = state.value ?? true;
+    await setEnabled(!current);
+  }
+}
+
+final ytmSyncHistoryProvider =
+    AsyncNotifierProvider<YtmSyncHistoryNotifier, bool>(
+  YtmSyncHistoryNotifier.new,
+);
+
+class YtmPreferStudioAudioNotifier extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() async {
+    final repo = ref.watch(settingsRepositoryProvider);
+    return repo.getYtmPreferStudioAudio();
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = AsyncValue.data(enabled);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setYtmPreferStudioAudio(enabled);
+  }
+}
+
+final ytmPreferStudioAudioProvider =
+    AsyncNotifierProvider<YtmPreferStudioAudioNotifier, bool>(
+  YtmPreferStudioAudioNotifier.new,
+);
+
+class LastFmEnabledNotifier extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() async =>
+      ref.watch(settingsRepositoryProvider).getLastFmEnabled();
+
+  Future<void> setEnabled(bool enabled) async {
+    state = AsyncValue.data(enabled);
+    await ref.read(settingsRepositoryProvider).setLastFmEnabled(enabled);
+  }
+}
+
+final lastFmEnabledProvider =
+    AsyncNotifierProvider<LastFmEnabledNotifier, bool>(
+  LastFmEnabledNotifier.new,
+);
+
+class LastFmUsernameNotifier extends AsyncNotifier<String?> {
+  @override
+  Future<String?> build() async =>
+      ref.watch(settingsRepositoryProvider).getLastFmUsername();
+
+  Future<void> setUsername(String? username) async {
+    final v = username?.trim();
+    state = AsyncValue.data((v == null || v.isEmpty) ? null : v);
+    await ref.read(settingsRepositoryProvider).setLastFmUsername(username);
+  }
+}
+
+final lastFmUsernameProvider =
+    AsyncNotifierProvider<LastFmUsernameNotifier, String?>(
+  LastFmUsernameNotifier.new,
+);
+
+class ListenBrainzEnabledNotifier extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() async =>
+      ref.watch(settingsRepositoryProvider).getListenBrainzEnabled();
+
+  Future<void> setEnabled(bool enabled) async {
+    state = AsyncValue.data(enabled);
+    await ref.read(settingsRepositoryProvider).setListenBrainzEnabled(enabled);
+  }
+}
+
+final listenBrainzEnabledProvider =
+    AsyncNotifierProvider<ListenBrainzEnabledNotifier, bool>(
+  ListenBrainzEnabledNotifier.new,
+);
+
+class YtmServerQueueHandoffNotifier extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() async {
+    final repo = ref.watch(settingsRepositoryProvider);
+    return repo.getYtmServerQueueHandoff();
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = AsyncValue.data(enabled);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setYtmServerQueueHandoff(enabled);
+  }
+
+  Future<void> toggle() async {
+    final current = state.value ?? true;
+    await setEnabled(!current);
+  }
+}
+
+final ytmServerQueueHandoffProvider =
+    AsyncNotifierProvider<YtmServerQueueHandoffNotifier, bool>(
+  YtmServerQueueHandoffNotifier.new,
+);
+
+class JamRelayUrlNotifier extends AsyncNotifier<String> {
+  @override
+  Future<String> build() async =>
+      ref.watch(settingsRepositoryProvider).getJamRelayUrl();
+
+  Future<void> setUrl(String url) async {
+    final trimmed = url.trim();
+    final next =
+        trimmed.isEmpty ? SettingsRepository.defaultJamRelayUrl : trimmed;
+    state = AsyncValue.data(next);
+    await ref.read(settingsRepositoryProvider).setJamRelayUrl(trimmed);
+  }
+
+  Future<void> reset() => setUrl('');
+}
+
+final jamRelayUrlProvider =
+    AsyncNotifierProvider<JamRelayUrlNotifier, String>(
+  JamRelayUrlNotifier.new,
+);
+
 // ==================== Sleep Timer Providers ====================
 
 final sleepTimerServiceProvider = Provider<SleepTimerService>((ref) {

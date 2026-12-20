@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/audio/audio_player_service.dart';
 import '../core/services/audio/playback_tracker.dart';
+import '../core/services/scrobble/scrobble_service.dart';
+import '../core/services/youtube/youtube_watchtime_reporter.dart';
 import '../repositories/favorites_repository.dart';
 import '../repositories/history_repository.dart';
 import '../repositories/playback_position_repository.dart';
@@ -10,6 +12,8 @@ import '../repositories/playlist_repository.dart';
 import '../repositories/smart_playlist_repository.dart';
 import '../models/song.dart';
 import 'database_provider.dart';
+import 'online_music_provider.dart';
+import 'settings_provider.dart';
 
 // ==================== Favorites Providers ====================
 
@@ -186,15 +190,44 @@ final homeScreenDataProvider = FutureProvider<HomeScreenData>((ref) async {
 
 // ==================== Playback Tracker Provider ====================
 
+/// Real-time scrobbling (Last.fm / ListenBrainz). Credentials live ONLY in
+/// SecureSessionStore; enable flags are non-secret SharedPreferences booleans.
+final scrobbleServiceProvider = Provider<ScrobbleService>((ref) {
+  final settings = ref.read(settingsRepositoryProvider);
+  final service = ScrobbleService(
+    isLastFmEnabled: settings.getLastFmEnabled,
+    isListenBrainzEnabled: settings.getListenBrainzEnabled,
+  );
+  service.startAutoFlush();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
 final playbackTrackerProvider = Provider<PlaybackTracker>((ref) {
+  final backend = ref.watch(youtubeBackendProvider);
+  // Keep ytmSyncHistoryProvider hydrated without recreating PlaybackTracker
+  // whenever the user toggles the setting.
+  ref.listen<AsyncValue<bool>>(ytmSyncHistoryProvider, (_, _) {});
+  final watchtimeReporter = YouTubeWatchtimeReporter.fromBackend(
+    backend,
+    isEnabledProvider: () => ref.read(ytmSyncHistoryProvider).value ?? true,
+  );
+  final epochSub = backend.sessionEpochStream.listen((_) {
+    watchtimeReporter.onSessionEpochChanged();
+  });
   final tracker = PlaybackTracker(
     playerService: AudioPlayerService.instance,
     historyRepository: ref.watch(historyRepositoryProvider),
     playbackPositionRepository: ref.watch(playbackPositionRepositoryProvider),
     database: ref.watch(appDatabaseProvider),
+    watchtimeReporter: watchtimeReporter,
+    scrobbleService: ref.watch(scrobbleServiceProvider),
   );
   tracker.start();
-  ref.onDispose(tracker.dispose);
+  ref.onDispose(() {
+    epochSub.cancel();
+    tracker.dispose();
+  });
   return tracker;
 });
 

@@ -15,11 +15,14 @@ import '../../core/services/backup/backup_service.dart';
 import '../../core/services/diagnostics/app_logger.dart';
 import '../../core/services/diagnostics/crash_reporter.dart';
 import '../../core/services/music/music_library_service.dart';
+import '../../core/services/scrobble/scrobble_service.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
+import '../../providers/jam_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
@@ -28,6 +31,7 @@ import '../../providers/settings_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
 import '../../widgets/duplicate_songs_sheet.dart';
+import '../../widgets/jam_session_sheet.dart';
 import '../../widgets/update_dialog.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -53,6 +57,21 @@ class SettingsScreen extends ConsumerWidget {
       UpdateStatus.idle => strings.checkForUpdates,
       _ => _formatUpdateStatusSubtitle(updateState, strings),
     };
+    final isVi = strings.language == AppLanguage.vi;
+    final jamSummary = ref.watch(
+      jamProvider.select(
+        (s) => (
+          isActive: s.isActive,
+          code: s.displayRoomCode,
+          count: s.participantCount,
+        ),
+      ),
+    );
+    final jamSubtitle = jamSummary.isActive && jamSummary.code != null
+        ? (isVi
+            ? '${jamSummary.code} · ${jamSummary.count} người nghe'
+            : '${jamSummary.code} · ${jamSummary.count} listeners')
+        : (isVi ? 'Nghe nhạc cùng bạn bè' : 'Jam session with friends');
 
     final bentoItems = <_BentoItem>[
       _BentoItem(
@@ -84,6 +103,19 @@ class SettingsScreen extends ConsumerWidget {
         title: strings.settingsAppTitle,
         subtitle: strings.settingsAppSub,
         onTap: () => _openAppPage(context),
+      ),
+      _BentoItem(
+        icon: Icons.podcasts_rounded,
+        title: 'Scrobbling',
+        subtitle: 'Last.fm & ListenBrainz',
+        onTap: () => _openScrobblingPage(context),
+      ),
+      _BentoItem(
+        icon: Icons.group_rounded,
+        title: isVi ? 'Nghe cùng nhau' : 'Listen Together',
+        subtitle: jamSubtitle,
+        highlightBadge: jamSummary.isActive,
+        onTap: () => showJamSessionSheet(context),
       ),
       _BentoItem(
         icon: Icons.info_outline_rounded,
@@ -198,6 +230,14 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
+  void _openScrobblingPage(BuildContext context) {
+    _pushSubPage(
+      context,
+      title: 'Scrobbling',
+      builder: (ctx, ref, strings) => const [_ScrobblingSettings()],
+    );
+  }
+
   void _openAccountPage(BuildContext context) {
     _pushSubPage(
       context,
@@ -206,6 +246,16 @@ class SettingsScreen extends ConsumerWidget {
         final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
         final theme = Theme.of(ctx);
         if (ytmAccount != null && ytmAccount.isValid) {
+          final channels =
+              ref.watch(ytmAccountChannelsProvider).asData?.value ??
+                  const <YtmAccountChannel>[];
+          final syncHistory =
+              ref.watch(ytmSyncHistoryProvider).asData?.value ?? true;
+          final serverQueueHandoff =
+              ref.watch(ytmServerQueueHandoffProvider).asData?.value ?? true;
+          final preferStudioAudio =
+              ref.watch(ytmPreferStudioAudioProvider).asData?.value ?? true;
+
           return [
             Card(
               child: ListTile(
@@ -223,6 +273,20 @@ class SettingsScreen extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 12),
+            if (channels.length > 1)
+              ListTile(
+                leading: const Icon(Icons.switch_account_rounded),
+                title: const Text('Switch Channel'),
+                subtitle: Text(
+                  ytmAccount.accountHandle ??
+                      ytmAccount.accountName ??
+                      '${channels.length} channels available',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _showChannelPickerSheet(ctx, ref, channels),
+              ),
             ListTile(
               leading: const Icon(Icons.library_music_outlined),
               title: Text(strings.tabYtmLibrary),
@@ -237,6 +301,40 @@ class SettingsScreen extends ConsumerWidget {
               title: const Text('Refresh Profile'),
               onTap: () => ref.read(ytmAccountProvider.notifier).refreshProfile(),
             ),
+            const Divider(),
+            SwitchListTile(
+              secondary: const Icon(Icons.history_rounded),
+              title: const Text('Sync listening history to YouTube Music'),
+              subtitle: const Text(
+                'Report playback history and watchtime to your YouTube Music account',
+              ),
+              value: syncHistory,
+              onChanged: (value) =>
+                  ref.read(ytmSyncHistoryProvider.notifier).setEnabled(value),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.devices_rounded),
+              title: const Text('Pick up queue from other devices'),
+              subtitle: const Text(
+                'Offer to resume a recent YouTube Music queue from another device',
+              ),
+              value: serverQueueHandoff,
+              onChanged: (value) => ref
+                  .read(ytmServerQueueHandoffProvider.notifier)
+                  .setEnabled(value),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.album_rounded),
+              title: const Text('Prefer studio audio over music videos'),
+              subtitle: const Text(
+                'Swap music-video tracks in playlists for the studio version when available',
+              ),
+              value: preferStudioAudio,
+              onChanged: (value) => ref
+                  .read(ytmPreferStudioAudioProvider.notifier)
+                  .setEnabled(value),
+            ),
+            const Divider(),
             ListTile(
               leading: Icon(Icons.logout_rounded, color: theme.colorScheme.error),
               title: Text(
@@ -319,6 +417,129 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
         ];
+      },
+    );
+  }
+
+  Future<void> _showChannelPickerSheet(
+    BuildContext ctx,
+    WidgetRef ref,
+    List<YtmAccountChannel> channels,
+  ) async {
+    int? switchingIndex;
+    await showModalBottomSheet<void>(
+      context: ctx,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        final theme = Theme.of(sheetCtx);
+        final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.7;
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                      child: Text(
+                        'Switch Channel',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: channels.length,
+                        itemBuilder: (_, index) {
+                          final channel = channels[index];
+                          final isSwitching = switchingIndex == index;
+                          return ListTile(
+                            enabled: switchingIndex == null,
+                            leading: _AccountCircleAvatar(
+                              avatarUrl: channel.avatarUrl,
+                              initials: _initialsFromName(channel.name),
+                              size: 40,
+                            ),
+                            title: Text(
+                              channel.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: (channel.handle ?? '').isNotEmpty
+                                ? Text(
+                                    channel.handle!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  )
+                                : null,
+                            trailing: isSwitching
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : channel.isSelected
+                                    ? Icon(
+                                        Icons.check_circle_rounded,
+                                        color: theme.colorScheme.primary,
+                                      )
+                                    : null,
+                            onTap: () async {
+                              if (channel.isSelected) {
+                                Navigator.of(sheetCtx).pop();
+                                return;
+                              }
+                              setSheetState(() => switchingIndex = index);
+                              try {
+                                await ref
+                                    .read(ytmAccountProvider.notifier)
+                                    .switchChannel(channel);
+                                if (sheetCtx.mounted) {
+                                  Navigator.of(sheetCtx).pop();
+                                }
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Switched to ${channel.name}',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() => switchingIndex = null);
+                                }
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Failed to switch channel: $e',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
       },
     );
   }
@@ -2011,6 +2232,262 @@ class _SettingsSubPage extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Last.fm & ListenBrainz configuration. Secrets are written exclusively via
+/// [ScrobbleService] -> SecureSessionStore; only non-secret flags are kept in
+/// SharedPreferences. Secret fields are never pre-filled or logged.
+class _ScrobblingSettings extends ConsumerStatefulWidget {
+  const _ScrobblingSettings();
+
+  @override
+  ConsumerState<_ScrobblingSettings> createState() =>
+      _ScrobblingSettingsState();
+}
+
+class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
+  final _apiKey = TextEditingController();
+  final _apiSecret = TextEditingController();
+  final _sessionKey = TextEditingController();
+  final _username = TextEditingController();
+  final _lbToken = TextEditingController();
+
+  bool _hasLastFm = false;
+  bool _hasListenBrainz = false;
+  int _pending = 0;
+  bool _flushing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _apiKey.dispose();
+    _apiSecret.dispose();
+    _sessionKey.dispose();
+    _username.dispose();
+    _lbToken.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final service = ref.read(scrobbleServiceProvider);
+    final creds = await service.loadCredentials();
+    final pending = await service.pendingCount();
+    if (!mounted) return;
+    setState(() {
+      _hasLastFm = creds.hasLastFm;
+      _hasListenBrainz = creds.hasListenBrainz;
+      _pending = pending;
+      if (_username.text.isEmpty) _username.text = creds.username;
+    });
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _saveLastFm() async {
+    final service = ref.read(scrobbleServiceProvider);
+    final apiKey = _apiKey.text.trim();
+    final apiSecret = _apiSecret.text.trim();
+    final sessionKey = _sessionKey.text.trim();
+    if (apiKey.isEmpty || apiSecret.isEmpty || sessionKey.isEmpty) {
+      _toast('API key, API secret and session key are required');
+      return;
+    }
+    try {
+      await service.saveLastFmCredentials(
+        apiKey: apiKey,
+        apiSecret: apiSecret,
+        sessionKey: sessionKey,
+        username: _username.text,
+      );
+      await ref
+          .read(lastFmUsernameProvider.notifier)
+          .setUsername(_username.text);
+      _apiKey.clear();
+      _apiSecret.clear();
+      _sessionKey.clear();
+      await _refresh();
+      _toast('Last.fm credentials saved securely');
+    } catch (_) {
+      _toast('Could not save Last.fm credentials');
+    }
+  }
+
+  Future<void> _clearLastFm() async {
+    try {
+      await ref.read(scrobbleServiceProvider).clearLastFmCredentials();
+      await ref.read(lastFmUsernameProvider.notifier).setUsername(null);
+      await ref.read(lastFmEnabledProvider.notifier).setEnabled(false);
+      _username.clear();
+      await _refresh();
+      _toast('Last.fm credentials cleared');
+    } catch (_) {
+      _toast('Could not clear Last.fm credentials');
+    }
+  }
+
+  Future<void> _saveListenBrainz() async {
+    final token = _lbToken.text.trim();
+    if (token.isEmpty) {
+      _toast('ListenBrainz token is required');
+      return;
+    }
+    try {
+      await ref.read(scrobbleServiceProvider).saveListenBrainzToken(token);
+      _lbToken.clear();
+      await _refresh();
+      _toast('ListenBrainz token saved securely');
+    } catch (_) {
+      _toast('Could not save ListenBrainz token');
+    }
+  }
+
+  Future<void> _clearListenBrainz() async {
+    try {
+      await ref.read(scrobbleServiceProvider).clearListenBrainzToken();
+      await ref.read(listenBrainzEnabledProvider.notifier).setEnabled(false);
+      await _refresh();
+      _toast('ListenBrainz token cleared');
+    } catch (_) {
+      _toast('Could not clear ListenBrainz token');
+    }
+  }
+
+  Future<void> _flush() async {
+    if (_flushing) return;
+    setState(() => _flushing = true);
+    final sent = await ref.read(scrobbleServiceProvider).flushOfflineQueue();
+    await _refresh();
+    if (!mounted) return;
+    setState(() => _flushing = false);
+    _toast('Submitted $sent pending scrobble${sent == 1 ? '' : 's'}');
+  }
+
+  Widget _secretField(
+    TextEditingController controller,
+    String label,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: TextField(
+        controller: controller,
+        obscureText: true,
+        enableSuggestions: false,
+        autocorrect: false,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lastFmEnabled = ref.watch(lastFmEnabledProvider).asData?.value ?? false;
+    final lbEnabled =
+        ref.watch(listenBrainzEnabledProvider).asData?.value ?? false;
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Last.fm', style: theme.textTheme.titleMedium),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Enable Last.fm scrobbling'),
+          subtitle: Text(
+            _hasLastFm ? 'Credentials stored securely' : 'No credentials saved',
+          ),
+          value: lastFmEnabled,
+          onChanged: (v) =>
+              ref.read(lastFmEnabledProvider.notifier).setEnabled(v),
+        ),
+        _secretField(_apiKey, 'API key'),
+        _secretField(_apiSecret, 'API secret'),
+        _secretField(_sessionKey, 'Session key'),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: TextField(
+            controller: _username,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Username (optional)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: _saveLastFm,
+                child: const Text('Save Last.fm'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _hasLastFm ? _clearLastFm : null,
+                child: const Text('Clear'),
+              ),
+            ),
+          ],
+        ),
+        const Divider(height: 32),
+        Text('ListenBrainz', style: theme.textTheme.titleMedium),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Enable ListenBrainz scrobbling'),
+          subtitle: Text(
+            _hasListenBrainz ? 'Token stored securely' : 'No token saved',
+          ),
+          value: lbEnabled,
+          onChanged: (v) =>
+              ref.read(listenBrainzEnabledProvider.notifier).setEnabled(v),
+        ),
+        _secretField(_lbToken, 'User token'),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: _saveListenBrainz,
+                child: const Text('Save token'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _hasListenBrainz ? _clearListenBrainz : null,
+                child: const Text('Clear'),
+              ),
+            ),
+          ],
+        ),
+        const Divider(height: 32),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.queue_music_rounded),
+          title: const Text('Pending offline scrobbles'),
+          trailing: Text('$_pending', style: theme.textTheme.titleMedium),
+        ),
+        OutlinedButton.icon(
+          onPressed: _flushing ? null : _flush,
+          icon: const Icon(Icons.sync_rounded),
+          label: const Text('Flush Offline Queue'),
+        ),
+      ],
     );
   }
 }

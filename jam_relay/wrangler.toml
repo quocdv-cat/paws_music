@@ -1,0 +1,29 @@
+# Paws Music Jam relay (Cloudflare Worker + Durable Object).
+#
+# Deploy / usage notes (kept here as comments on purpose - no separate docs files):
+#   1. cd jam_relay ; npm install
+#   2. npx wrangler login            (one time)
+#   3. npx wrangler dev              (local test at http://127.0.0.1:8787)
+#   4. npx wrangler deploy           (publishes to https://paws-jam-relay.<account>.workers.dev)
+#   5. In the app, use the relay base URL (https://... or wss://...) when hosting/joining a Jam.
+#
+# Endpoints:
+#   GET  /health                    -> 200 {"ok":true}
+#   POST /rooms                     -> 201 {"roomCode":"JMXXXXXX","code":"XXXXXX"}
+#   GET  /ws/<roomCode>?role=host   -> WebSocket upgrade (role=guest is the default)
+#
+# The relay only forwards tiny JSON control messages (state / tick / ping / pong).
+# It NEVER carries audio: every guest streams the track itself from its own source.
+
+name = "paws-jam-relay"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[[durable_objects.bindings]]
+name = "JAM_ROOMS"
+class_name = "JamRoom"
+
+[[migrations]]
+tag = "v1"
+# SQLite-backed Durable Object (also works on the Workers Free plan).
+new_sqlite_classes = ["JamRoom"]

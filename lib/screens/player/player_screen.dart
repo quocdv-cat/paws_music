@@ -15,6 +15,7 @@ import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/dynamic_artwork_palette.dart';
 import '../../models/song.dart';
+import '../../providers/jam_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
@@ -23,6 +24,7 @@ import '../../repositories/settings_repository.dart';
 import '../../widgets/animated_play_pause_button.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
+import '../../widgets/jam_session_sheet.dart';
 import 'tabs/player_credits_tab.dart';
 import 'tabs/player_effects_tab.dart';
 import 'tabs/player_lyrics_tab.dart';
@@ -870,6 +872,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
           ),
           const SizedBox(width: 12),
+          Consumer(
+            builder: (ctx, jamRef, _) {
+              final isJamActive = jamRef.watch(
+                jamProvider.select((s) => s.isActive),
+              );
+              return _ImmersiveCircleButton(
+                icon: Icons.group_rounded,
+                tooltip: 'Jam',
+                fillColor: isJamActive
+                    ? accentColor.withValues(alpha: 0.34)
+                    : Colors.black.withValues(alpha: 0.24),
+                borderColor: isJamActive
+                    ? accentColor.withValues(alpha: 0.85)
+                    : Colors.white.withValues(alpha: 0.22),
+                onPressed: () => showJamSessionSheet(context),
+              );
+            },
+          ),
+          const SizedBox(width: 8),
           _ImmersiveCircleButton(
             icon: Icons.smart_display_outlined,
             tooltip: 'More options',
@@ -972,8 +993,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             const SizedBox(width: 8),
             Consumer(
               builder: (context, ref, _) {
-                final isFavorite =
-                    ref.watch(isSongFavoriteProvider(song.id)).value ?? false;
+                final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
+                final isYtmSignedIn =
+                    isYtm && ytmSession != null && ytmSession.isValid;
+                final bool isFavorite;
+                if (isYtmSignedIn) {
+                  final videoId = YtmLikedStateNotifier.videoIdForSong(song);
+                  isFavorite = videoId != null &&
+                      ref.watch(ytmLikedStatusProvider).contains(videoId);
+                } else {
+                  isFavorite =
+                      ref.watch(isSongFavoriteProvider(song.id)).value ?? false;
+                }
                 return _ImmersiveCircleButton(
                   icon: isFavorite ? Icons.check_rounded : Icons.add_rounded,
                   tooltip: strings.favorites,
@@ -1287,6 +1318,48 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   },
                 ),
               ],
+              Consumer(
+                builder: (_, jamRef, _) {
+                  final jamSummary = jamRef.watch(
+                    jamProvider.select(
+                      (s) => (
+                        isActive: s.isActive,
+                        code: s.displayRoomCode,
+                        count: s.participantCount,
+                      ),
+                    ),
+                  );
+                  final isVi = strings.language == AppLanguage.vi;
+                  return ListTile(
+                    leading: Icon(
+                      Icons.group_rounded,
+                      color: jamSummary.isActive ? accentColor : null,
+                    ),
+                    title: Text(
+                      isVi ? 'Nghe cùng nhau (Jam)' : 'Listen Together (Jam)',
+                    ),
+                    subtitle: jamSummary.isActive && jamSummary.code != null
+                        ? Text(
+                            isVi
+                                ? 'Phòng ${jamSummary.code} · ${jamSummary.count} người nghe'
+                                : 'Room ${jamSummary.code} · ${jamSummary.count} listeners',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : Text(
+                            isVi
+                                ? 'Đồng bộ phát nhạc theo thời gian thực'
+                                : 'Sync playback in real time',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      showJamSessionSheet(context);
+                    },
+                  );
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('Song Details'),
@@ -1367,6 +1440,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _toggleFavorite(Song song) async {
     HapticFeedback.lightImpact();
+    final isYtm = YouTubeMusicService.isYouTubeSong(song);
+    final ytmSession = ref.read(ytmAccountProvider).asData?.value;
+    if (isYtm && ytmSession != null && ytmSession.isValid) {
+      try {
+        final liked =
+            await ref.read(ytmLikedStatusProvider.notifier).toggleLike(song);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                liked
+                    ? 'Added "${song.title}" to Liked Music'
+                    : 'Removed "${song.title}" from Liked Music',
+              ),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to update YouTube Music like: $e'),
+            ),
+          );
+        }
+      }
+      return;
+    }
+
     await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
     ref.invalidate(isSongFavoriteProvider(song.id));
     ref.invalidate(favoriteSongsProvider);
@@ -1611,78 +1713,453 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     WidgetRef ref,
     Song song,
   ) {
+    final rootContext = context;
+    final isYtm = YouTubeMusicService.isYouTubeSong(song);
+    final videoId = isYtm ? YtmLikedStateNotifier.videoIdForSong(song) : null;
+
     showModalBottomSheet<void>(
       context: context,
-      builder: (context) {
+      isScrollControlled: true,
+      builder: (sheetContext) {
         return Consumer(
-          builder: (context, ref, child) {
+          builder: (sheetContext, ref, child) {
             final playlistsAsync = ref.watch(playlistsProvider);
-            return playlistsAsync.when(
-              data: (playlists) {
-                if (playlists.isEmpty) {
-                  return const SizedBox(
-                    height: 200,
-                    child: Center(child: Text('No playlists found.')),
+            final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
+            final showYtmSection = isYtm &&
+                videoId != null &&
+                ytmSession != null &&
+                ytmSession.isValid;
+
+            if (!showYtmSection) {
+              return playlistsAsync.when(
+                data: (playlists) {
+                  if (playlists.isEmpty) {
+                    return const SizedBox(
+                      height: 200,
+                      child: Center(child: Text('No playlists found.')),
+                    );
+                  }
+                  return SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.all(16.0),
+                          child: Text(
+                            'Add to Playlist',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Flexible(
+                          child: ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: playlists.length,
+                            itemBuilder: (ctx, index) {
+                              final playlist = playlists[index];
+                              return ListTile(
+                                leading: const Icon(Icons.playlist_play),
+                                title: Text(
+                                  playlist.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () async {
+                                  await ref
+                                      .read(playlistRepositoryProvider)
+                                      .addSongToPlaylist(playlist.id, song.id);
+                                  ref.invalidate(
+                                    playlistWithSongsProvider(playlist.id),
+                                  );
+                                  if (sheetContext.mounted) {
+                                    Navigator.of(sheetContext).pop();
+                                  }
+                                  if (rootContext.mounted) {
+                                    ScaffoldMessenger.of(rootContext)
+                                        .showSnackBar(
+                                      SnackBar(
+                                        content:
+                                            Text('Added to ${playlist.name}'),
+                                      ),
+                                    );
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
                   );
-                }
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.all(16.0),
-                      child: Text(
-                        'Add to Playlist',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
+                },
+                loading: () => const SizedBox(
+                  height: 200,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+                error: (e, st) => SizedBox(
+                  height: 200,
+                  child: Center(child: Text('Error: $e')),
+                ),
+              );
+            }
+
+            final ytmPlaylistsAsync = ref.watch(ytmUserPlaylistsProvider);
+            final theme = Theme.of(sheetContext);
+            final maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.75;
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                        child: Text(
+                          'Add to Playlist',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    ),
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: playlists.length,
-                        itemBuilder: (context, index) {
-                          final playlist = playlists[index];
-                          return ListTile(
-                            leading: const Icon(Icons.playlist_play),
-                            title: Text(playlist.name),
-                            onTap: () async {
-                              await ref
-                                  .read(playlistRepositoryProvider)
-                                  .addSongToPlaylist(playlist.id, song.id);
-                              ref.invalidate(
-                                playlistWithSongsProvider(playlist.id),
-                              );
-                              if (context.mounted) {
-                                Navigator.of(context).pop();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('Added to ${playlist.name}'),
-                                  ),
-                                );
-                              }
-                            },
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                        child: Text(
+                          'YouTube Music Playlists',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                      ListTile(
+                        leading: Icon(
+                          Icons.add_circle_outline_rounded,
+                          color: theme.colorScheme.primary,
+                        ),
+                        title: const Text('Create YTM Playlist'),
+                        subtitle: const Text(
+                          'Create a new playlist and add this track',
+                        ),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          _showCreateYtmPlaylistAndAddDialog(
+                            rootContext,
+                            ref,
+                            song,
+                            videoId,
                           );
                         },
                       ),
-                    ),
-                  ],
-                );
-              },
-              loading: () => const SizedBox(
-                height: 200,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (e, st) => SizedBox(
-                height: 200,
-                child: Center(child: Text('Error: $e')),
+                      ytmPlaylistsAsync.when(
+                        loading: () => const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                        error: (e, _) => Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            'Could not load YouTube Music playlists: $e',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.error,
+                            ),
+                          ),
+                        ),
+                        data: (ytmPlaylists) {
+                          final editable = ytmPlaylists
+                              .where((p) => p.isEditable)
+                              .toList(growable: false);
+                          if (editable.isEmpty) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                'No editable YouTube Music playlists found.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            );
+                          }
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final ytmPlaylist in editable)
+                                ListTile(
+                                  leading: ArtworkImage(
+                                    artworkPath: ytmPlaylist.thumbnailUrl,
+                                    size: 40,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  title: Text(
+                                    ytmPlaylist.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  subtitle: (ytmPlaylist.songCountText ??
+                                              ytmPlaylist.subtitle)
+                                          .isNotEmpty
+                                      ? Text(
+                                          ytmPlaylist.songCountText ??
+                                              ytmPlaylist.subtitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        )
+                                      : null,
+                                  onTap: () async {
+                                    try {
+                                      await ref
+                                          .read(ytmLibraryActionsProvider)
+                                          .addTracksToYtmPlaylist(
+                                            playlistId: ytmPlaylist.id,
+                                            videoIds: [videoId],
+                                          );
+                                      if (sheetContext.mounted) {
+                                        Navigator.of(sheetContext).pop();
+                                      }
+                                      if (rootContext.mounted) {
+                                        ScaffoldMessenger.of(rootContext)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Added to ${ytmPlaylist.title}',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (rootContext.mounted) {
+                                        ScaffoldMessenger.of(rootContext)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Failed to add to ${ytmPlaylist.title}: $e',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                      const Divider(height: 16),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                        child: Text(
+                          'Local Playlists',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      playlistsAsync.when(
+                        loading: () => const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                        error: (e, _) => Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          child: Text('Error: $e'),
+                        ),
+                        data: (playlists) {
+                          if (playlists.isEmpty) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                'No local playlists found.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            );
+                          }
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final playlist in playlists)
+                                ListTile(
+                                  leading: const Icon(Icons.playlist_play),
+                                  title: Text(
+                                    playlist.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onTap: () async {
+                                    await ref
+                                        .read(playlistRepositoryProvider)
+                                        .addSongToPlaylist(
+                                          playlist.id,
+                                          song.id,
+                                        );
+                                    ref.invalidate(
+                                      playlistWithSongsProvider(playlist.id),
+                                    );
+                                    if (sheetContext.mounted) {
+                                      Navigator.of(sheetContext).pop();
+                                    }
+                                    if (rootContext.mounted) {
+                                      ScaffoldMessenger.of(rootContext)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content:
+                                              Text('Added to ${playlist.name}'),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
               ),
             );
           },
         );
       },
     );
+  }
+
+  Future<void> _showCreateYtmPlaylistAndAddDialog(
+    BuildContext rootContext,
+    WidgetRef ref,
+    Song song,
+    String videoId,
+  ) async {
+    final nameController = TextEditingController();
+    final descriptionController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    var isSubmitting = false;
+
+    try {
+      await showDialog<void>(
+        context: rootContext,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            return AlertDialog(
+              title: const Text('Create YTM Playlist'),
+              content: Form(
+                key: formKey,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextFormField(
+                        controller: nameController,
+                        autofocus: true,
+                        enabled: !isSubmitting,
+                        decoration: const InputDecoration(labelText: 'Title'),
+                        validator: (value) {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Please enter a playlist title';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: descriptionController,
+                        enabled: !isSubmitting,
+                        decoration: const InputDecoration(
+                          labelText: 'Description (Optional)',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setDialogState(() => isSubmitting = true);
+                          final title = nameController.text.trim();
+                          final description = descriptionController.text.trim();
+                          try {
+                            await ref
+                                .read(ytmLibraryActionsProvider)
+                                .createYtmPlaylist(
+                                  title: title,
+                                  description: description,
+                                  videoIds: [videoId],
+                                );
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                            if (rootContext.mounted) {
+                              ScaffoldMessenger.of(rootContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Created "$title" and added "${song.title}"',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (dialogContext.mounted) {
+                              setDialogState(() => isSubmitting = false);
+                            }
+                            if (rootContext.mounted) {
+                              ScaffoldMessenger.of(rootContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Failed to create YTM playlist: $e',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  child: isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Create'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      nameController.dispose();
+      descriptionController.dispose();
+    }
   }
 }
 

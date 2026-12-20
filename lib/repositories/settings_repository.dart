@@ -212,6 +212,18 @@ class SettingsRepository {
   static const _keyDefaultShuffle = 'settings_default_shuffle';
   static const _keyDefaultRepeat = 'settings_default_repeat';
   static const _keyEnableNotification = 'settings_enable_notification';
+  static const _keyYtmSyncHistory = 'settings_ytm_sync_history';
+  static const _keyYtmServerQueueHandoff = 'settings_ytm_server_queue_handoff';
+  static const _keyYtmPreferStudioAudio = 'settings_ytm_prefer_studio_audio';
+  // Non-secret scrobbling prefs only. Tokens/secrets live in SecureSessionStore.
+  static const _keyLastFmEnabled = 'settings_scrobble_lastfm_enabled';
+  static const _keyLastFmUsername = 'settings_scrobble_lastfm_username';
+  static const _keyListenBrainzEnabled =
+      'settings_scrobble_listenbrainz_enabled';
+  static const defaultJamRelayUrl = 'wss://paws-music-jam.workers.dev';
+  static const _keyJamRelayUrl = 'settings_jam_relay_url';
+  static const keyYtmLastLocalPlaybackAtMs =
+      'settings_ytm_last_local_playback_at_ms';
 
   // ==================== Theme & Appearance Preferences ====================
 
@@ -308,6 +320,113 @@ class SettingsRepository {
     await prefs.setBool(_keyDefaultShuffle, settings.defaultShuffle);
     await prefs.setString(_keyDefaultRepeat, settings.defaultRepeat);
     await prefs.setBool(_keyEnableNotification, settings.enableNotification);
+  }
+
+  // ==================== YouTube Music Sync Preferences ====================
+
+  Future<bool> getYtmSyncHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyYtmSyncHistory) ?? true;
+  }
+
+  Future<void> setYtmSyncHistory(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyYtmSyncHistory, enabled);
+  }
+
+  Future<bool> getYtmPreferStudioAudio() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyYtmPreferStudioAudio) ?? true;
+  }
+
+  Future<void> setYtmPreferStudioAudio(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyYtmPreferStudioAudio, enabled);
+  }
+
+  // ==================== Scrobbling (non-secret flags only) ====================
+
+  Future<bool> getLastFmEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyLastFmEnabled) ?? false;
+  }
+
+  Future<void> setLastFmEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLastFmEnabled, enabled);
+  }
+
+  Future<String?> getLastFmUsername() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getString(_keyLastFmUsername)?.trim();
+    return (v == null || v.isEmpty) ? null : v;
+  }
+
+  Future<void> setLastFmUsername(String? username) async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = username?.trim() ?? '';
+    if (v.isEmpty) {
+      await prefs.remove(_keyLastFmUsername);
+    } else {
+      await prefs.setString(_keyLastFmUsername, v);
+    }
+  }
+
+  Future<bool> getListenBrainzEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyListenBrainzEnabled) ?? false;
+  }
+
+  Future<void> setListenBrainzEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyListenBrainzEnabled, enabled);
+  }
+
+  Future<bool> getYtmServerQueueHandoff() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyYtmServerQueueHandoff) ?? true;
+  }
+
+  Future<void> setYtmServerQueueHandoff(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyYtmServerQueueHandoff, enabled);
+  }
+
+  // ==================== Real-time Jam ====================
+
+  Future<String> getJamRelayUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyJamRelayUrl)?.trim() ?? '';
+    return raw.isEmpty ? defaultJamRelayUrl : raw;
+  }
+
+  Future<void> setJamRelayUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      await prefs.remove(_keyJamRelayUrl);
+    } else {
+      await prefs.setString(_keyJamRelayUrl, trimmed);
+    }
+  }
+
+  Future<DateTime?> getYtmLastLocalPlaybackAt() async {
+    final prefs = await SharedPreferences.getInstance();
+    final epochMs = prefs.getInt(keyYtmLastLocalPlaybackAtMs);
+    if (epochMs == null || epochMs <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true);
+  }
+
+  Future<void> setYtmLastLocalPlaybackAt(DateTime? timestamp) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (timestamp == null) {
+      await prefs.remove(keyYtmLastLocalPlaybackAtMs);
+    } else {
+      await prefs.setInt(
+        keyYtmLastLocalPlaybackAtMs,
+        timestamp.toUtc().millisecondsSinceEpoch,
+      );
+    }
   }
 
   // ==================== Storage & Folders ====================
