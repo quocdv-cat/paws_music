@@ -45,14 +45,49 @@ void main() {
   }
 
   group('Wave 1 YTM-07 — Authenticated & Locale-Aware Stream Resolution', () {
-    test('forwards Cookie, SAPISIDHASH, visitorData, pageId, and locale when signed in without leaking auth into ResolvedAudioStream.headers', () async {
-      final capturedRequests = <http.Request>[];
+    test('decouples VISIONOS from user auth by default and forwards auth headers only when opted in without leaking auth into ResolvedAudioStream.headers', () async {
+      final anonRequests = <http.Request>[];
       const session = YouTubeAccountSession(
         cookie: 'SAPISID=test_sapisid_secret; SID=test_sid_secret; LOGIN_INFO=login_secret',
         visitorData: 'CgtWX1ZJU0lUT1JfMQ==',
         dataSyncId: '1084756192||0',
       );
 
+      final anonSvc = YouTubeMusicService.forTesting(
+        httpClient: MockClient((req) async {
+          anonRequests.add(req);
+          if (req.url.path.contains('/youtubei/v1/visitor_id')) {
+            return http.Response(
+              jsonEncode({
+                'responseContext': {'visitorData': 'ANON_VD_DEFAULT'},
+              }),
+              200,
+            );
+          }
+          if (req.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(jsonEncode(validPlayerJson()), 200);
+          }
+          return http.Response('{}', 404);
+        }),
+        localeNameProvider: () => 'vi_VN',
+      );
+      addTearDown(anonSvc.dispose);
+
+      // Default call decouples user session from VISIONOS stream extraction
+      final anonResolved = await anonSvc.resolveAudioStream(
+        'auth_vid_anon_default',
+        session: session,
+      );
+      final anonPlayerReq = anonRequests
+          .where((r) => r.url.path.contains('/youtubei/v1/player'))
+          .single;
+      expect(anonPlayerReq.headers.containsKey('Cookie'), isFalse);
+      expect(anonPlayerReq.headers.containsKey('Authorization'), isFalse);
+      expect(anonPlayerReq.headers.containsKey('X-Goog-PageId'), isFalse);
+      expect(anonResolved.requiresProxy, isTrue);
+
+      // Explicit opt-in (useAuthHeaders: true) forwards auth headers for Brand channel
+      final capturedRequests = <http.Request>[];
       final svc = YouTubeMusicService.forTesting(
         httpClient: MockClient((req) async {
           capturedRequests.add(req);
@@ -68,6 +103,7 @@ void main() {
       final resolved = await svc.resolveAudioStream(
         'auth_vid_1',
         session: session,
+        useAuthHeaders: true,
       );
 
       expect(capturedRequests.length, 1);
@@ -94,6 +130,7 @@ void main() {
       expect(resolved.headers.containsKey('X-Goog-PageId'), isFalse);
       expect(resolved.format, 'WEBM');
       expect(resolved.bitrateKbps, 160);
+      expect(resolved.requiresProxy, isTrue);
     });
 
     test('falls back cleanly to anonymous resolution if authenticated player call returns HTTP 401', () async {
@@ -134,6 +171,7 @@ void main() {
       final resolved = await svc.resolveAudioStream(
         'auth_fallback_vid',
         session: session,
+        useAuthHeaders: true,
       );
 
       expect(authCalls, 1);
@@ -717,6 +755,378 @@ void main() {
       expect(
         stream.url,
         equals('https://rr1.googlevideo.com/videoplayback?id=m1MYLge2zqc'),
+      );
+    });
+
+    test('parseHomeFeedPage extracts mood chips, straplines, 4-row quick picks, carousels, and continuation visitorData', () async {
+      final homeJson = {
+        'responseContext': {'visitorData': 'CgtWTl9WSVNJVE9S'},
+        'contents': {
+          'singleColumnBrowseResultsRenderer': {
+            'tabs': [
+              {
+                'tabRenderer': {
+                  'content': {
+                    'sectionListRenderer': {
+                      'continuations': [
+                        {
+                          'nextContinuationData': {
+                            'continuation': '4qmFsgHomePage2Token',
+                          }
+                        }
+                      ],
+                      'contents': [
+                        {
+                          'chipCloudRenderer': {
+                            'chips': [
+                              {
+                                'chipCloudChipRenderer': {
+                                  'text': {
+                                    'runs': [
+                                      {'text': 'Nạp năng lượng'}
+                                    ]
+                                  },
+                                  'navigationEndpoint': {
+                                    'browseEndpoint': {
+                                      'browseId': 'FEmusic_home',
+                                      'params': 'ggM8Energize'
+                                    }
+                                  },
+                                  'isSelected': false,
+                                }
+                              },
+                              {
+                                'chipCloudChipRenderer': {
+                                  'text': {
+                                    'runs': [
+                                      {'text': 'Thư giãn'}
+                                    ]
+                                  },
+                                  'navigationEndpoint': {
+                                    'browseEndpoint': {
+                                      'browseId': 'FEmusic_home',
+                                      'params': 'ggM8Relax'
+                                    }
+                                  },
+                                  'isSelected': true,
+                                }
+                              },
+                            ]
+                          }
+                        },
+                        {
+                          'musicCarouselShelfRenderer': {
+                            'numItemsPerColumn': 4,
+                            'header': {
+                              'musicCarouselShelfBasicHeaderRenderer': {
+                                'title': {
+                                  'runs': [
+                                    {'text': 'Tuyển tập bài hát'}
+                                  ]
+                                }
+                              }
+                            },
+                            'contents': [
+                              {
+                                'musicResponsiveListItemRenderer': {
+                                  'playlistItemData': {'videoId': 'jq--He8OEgA'},
+                                  'flexColumns': [
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Không Môn Đăng Hộ Đối'}
+                                          ]
+                                        }
+                                      }
+                                    },
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Nguyễn Vĩ'},
+                                            {'text': ' • '},
+                                            {'text': '16 Tr lượt phát'}
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  ],
+                                  'thumbnail': {
+                                    'musicThumbnailRenderer': {
+                                      'thumbnail': {
+                                        'thumbnails': [
+                                          {'url': 'https://lh3.googleusercontent.com/t1'}
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          'musicCarouselShelfRenderer': {
+                            'header': {
+                              'musicCarouselShelfBasicHeaderRenderer': {
+                                'strapline': {
+                                  'runs': [
+                                    {'text': 'TOP TUNES RIGHT NOW'}
+                                  ]
+                                },
+                                'title': {
+                                  'runs': [
+                                    {'text': "Today's Hits"}
+                                  ]
+                                }
+                              }
+                            },
+                            'contents': [
+                              {
+                                'musicTwoRowItemRenderer': {
+                                  'title': {
+                                    'runs': [
+                                      {'text': 'K-HITLIST'}
+                                    ]
+                                  },
+                                  'subtitle': {
+                                    'runs': [
+                                      {'text': 'IVE'},
+                                      {'text': ', '},
+                                      {'text': 'aespa'}
+                                    ]
+                                  },
+                                  'navigationEndpoint': {
+                                    'browseEndpoint': {
+                                      'browseId': 'VLRDCLAK5uy_khitlist',
+                                      'browseEndpointContextSupportedConfigs': {
+                                        'browseEndpointContextMusicConfig': {
+                                          'pageType': 'MUSIC_PAGE_TYPE_PLAYLIST'
+                                        }
+                                      }
+                                    }
+                                  },
+                                  'thumbnailRenderer': {
+                                    'musicThumbnailRenderer': {
+                                      'thumbnail': {
+                                        'thumbnails': [
+                                          {'url': 'https://lh3.googleusercontent.com/pl1'}
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                'musicTwoRowItemRenderer': {
+                                  'title': {
+                                    'runs': [
+                                      {'text': 'Grand Theft Auto VI'}
+                                    ]
+                                  },
+                                  'subtitle': {
+                                    'runs': [
+                                      {'text': 'Đĩa nhạc'},
+                                      {'text': ' • '},
+                                      {'text': 'Justice'}
+                                    ]
+                                  },
+                                  'navigationEndpoint': {
+                                    'browseEndpoint': {
+                                      'browseId': 'MPREb_gta6',
+                                      'browseEndpointContextSupportedConfigs': {
+                                        'browseEndpointContextMusicConfig': {
+                                          'pageType': 'MUSIC_PAGE_TYPE_ALBUM'
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      };
+
+      final page = YouTubeInnerTubeService.parseHomeFeedPage(homeJson);
+      expect(page.visitorData, equals('CgtWTl9WSVNJVE9S'));
+      expect(page.continuationToken, equals('4qmFsgHomePage2Token'));
+      expect(page.chips, hasLength(2));
+      expect(page.chips[0].title, equals('Nạp năng lượng'));
+      expect(page.chips[0].params, equals('ggM8Energize'));
+      expect(page.chips[1].isSelected, isTrue);
+
+      expect(page.shelves, hasLength(2));
+      final quickPicks = page.shelves[0];
+      expect(quickPicks.layout, equals(YtmHomeShelfLayout.quickPicksColumns));
+      expect(quickPicks.numItemsPerColumn, equals(4));
+      expect(quickPicks.items.single.type, equals(YtmHomeItemType.song));
+      expect(quickPicks.items.single.subtitle, equals('Nguyễn Vĩ'));
+
+      final hits = page.shelves[1];
+      expect(hits.strapline, equals('TOP TUNES RIGHT NOW'));
+      expect(hits.title, equals("Today's Hits"));
+      expect(hits.layout, equals(YtmHomeShelfLayout.cardCarousel));
+      expect(hits.items, hasLength(2));
+      expect(hits.items[0].type, equals(YtmHomeItemType.playlist));
+      expect(hits.items[0].browseId, equals('VLRDCLAK5uy_khitlist'));
+      expect(hits.items[0].subtitle, equals('IVE, aespa'));
+      expect(hits.items[1].type, equals(YtmHomeItemType.album));
+      expect(hits.items[1].subtitle, equals('Justice'));
+    });
+
+    test('parseHomeFeedPage handles string-encoded numItemsPerColumn from live InnerTube', () {
+      final homeJson = <String, dynamic>{
+        'contents': {
+          'musicCarouselShelfRenderer': {
+            'numItemsPerColumn': '4',
+            'header': {
+              'musicCarouselShelfBasicHeaderRenderer': {
+                'title': {
+                  'runs': [
+                    {'text': 'Quick picks'}
+                  ]
+                }
+              }
+            },
+            'contents': [
+              {
+                'musicResponsiveListItemRenderer': {
+                  'playlistItemData': {'videoId': 'dQw4w9WgXcQ'},
+                  'flexColumns': [
+                    {
+                      'musicResponsiveListItemFlexColumnRenderer': {
+                        'text': {
+                          'runs': [
+                            {'text': 'Song A'}
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      'musicResponsiveListItemFlexColumnRenderer': {
+                        'text': {
+                          'runs': [
+                            {'text': 'Artist A'}
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      };
+
+      final page = YouTubeInnerTubeService.parseHomeFeedPage(homeJson);
+      expect(page.shelves, hasLength(1));
+      expect(page.shelves.single.layout, equals(YtmHomeShelfLayout.quickPicksColumns));
+      expect(page.shelves.single.numItemsPerColumn, equals(4));
+    });
+
+    test('getPublicOrAuthPlaylistTracks fetches public album tracks with header artwork fallback when unsigned', () async {
+      final innerTube = YouTubeInnerTubeService(
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          expect(body['browseId'], equals('MPREb_album01'));
+          expect(req.headers.containsKey('Authorization'), isFalse);
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'header': {
+                'musicResponsiveHeaderRenderer': {
+                  'thumbnail': {
+                    'musicThumbnailRenderer': {
+                      'thumbnail': {
+                        'thumbnails': [
+                          {'url': 'https://lh3.googleusercontent.com/album_cover'}
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              'contents': {
+                'twoColumnBrowseResultsRenderer': {
+                  'secondaryContents': {
+                    'sectionListRenderer': {
+                      'contents': [
+                        {
+                          'musicShelfRenderer': {
+                            'contents': [
+                              {
+                                'musicResponsiveListItemRenderer': {
+                                  'playlistItemData': {'videoId': 'm1MYLge2zqc'},
+                                  'flexColumns': [
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Album Track One'}
+                                          ]
+                                        }
+                                      }
+                                    },
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Justice'},
+                                            {'text': ' • '},
+                                            {'text': '4:10'}
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            })),
+            200,
+          );
+        }),
+      );
+      addTearDown(innerTube.close);
+      final musicSvc = YouTubeMusicService.forTesting();
+      addTearDown(musicSvc.dispose);
+      final backend = YouTubeBackend(
+        authService: YouTubeAuthService(
+          bridge: _FakeAuthBridge(),
+          secureStorage: InMemoryYouTubeSecureStorage(),
+        ),
+        innerTubeService: innerTube,
+        musicService: musicSvc,
+        connectivityChecker: () async => true,
+      );
+
+      final songs = await backend.getPublicOrAuthPlaylistTracks(
+        browseId: 'MPREb_album01',
+        playlistTitle: 'GTA VI Score',
+      );
+      expect(songs, hasLength(1));
+      expect(songs.first.title, equals('Album Track One'));
+      expect(songs.first.artist, equals('Justice'));
+      expect(
+        songs.first.artworkPath,
+        equals('https://lh3.googleusercontent.com/album_cover'),
       );
     });
   });

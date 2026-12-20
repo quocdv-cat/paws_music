@@ -10,12 +10,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -35,26 +39,69 @@ class YouTubeLoginActivity : Activity() {
         const val EXTRA_COOKIE = "cookie"
         const val EXTRA_VISITOR_DATA = "visitorData"
         const val EXTRA_DATA_SYNC_ID = "dataSyncId"
+        const val EXTRA_AUTH_USER = "authUser"
 
+        private const val TAG = "YouTubeLogin"
         private const val YTM_ORIGIN = "https://music.youtube.com"
+        private const val YOUTUBE_ORIGIN = "https://youtube.com"
         private const val LOGIN_URL =
-            "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en"
+            "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=false&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en"
         private val ALLOWED_HOSTS = setOf(
+            "google.com",
+            "www.google.com",
             "accounts.google.com",
+            "gds.google.com",
+            "myaccount.google.com",
+            "consent.google.com",
+            "ogs.google.com",
+            "signin.google.com",
+            "play.google.com",
+            "families.google.com",
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
             "music.youtube.com",
+            "accounts.youtube.com",
+            "consent.youtube.com",
+            "gstatic.com",
+            "ssl.gstatic.com",
+            "accounts.gstatic.com"
+        )
+        private val GOOGLE_CCTLD_HOST_REGEX =
+            Regex("^(accounts|www|consent|myaccount|gds)\\.google\\.([a-z]{2}|co\\.[a-z]{2}|com\\.[a-z]{2})$")
+        private val YTM_FALLBACK_REDIRECT_HOSTS = setOf(
             "youtube.com",
             "www.youtube.com",
             "m.youtube.com",
             "myaccount.google.com",
-            "consent.google.com",
-            "consent.youtube.com",
             "accounts.youtube.com"
         )
 
         internal fun isAllowedLoginHost(host: String?): Boolean {
             val normalized = host?.trim()?.lowercase() ?: return false
             if (normalized.isEmpty()) return false
-            return ALLOWED_HOSTS.contains(normalized)
+            return ALLOWED_HOSTS.contains(normalized) ||
+                GOOGLE_CCTLD_HOST_REGEX.matches(normalized)
+        }
+
+        internal fun mergeCookieHeaders(primary: String?, secondary: String?): String {
+            val merged = LinkedHashMap<String, String>()
+            fun addPairs(raw: String?, overwrite: Boolean) {
+                if (raw.isNullOrBlank()) return
+                for (part in raw.split(";")) {
+                    val eqIdx = part.indexOf('=')
+                    if (eqIdx <= 0) continue
+                    val name = part.substring(0, eqIdx).trim()
+                    val value = part.substring(eqIdx + 1).trim()
+                    if (name.isEmpty() || value.isEmpty()) continue
+                    if (overwrite || !merged.containsKey(name)) {
+                        merged[name] = value
+                    }
+                }
+            }
+            addPairs(primary, overwrite = true)
+            addPairs(secondary, overwrite = false)
+            return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
         }
 
         internal fun hasRequiredAuthCookies(cookieHeader: String?): Boolean {
@@ -71,11 +118,21 @@ class YouTubeLoginActivity : Activity() {
                     )
             }
         }
+
+        internal fun normalizeAuthUser(raw: String?): String {
+            val trimmed = raw?.trim() ?: ""
+            return if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
+                trimmed
+            } else {
+                "0"
+            }
+        }
     }
 
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private var completed = false
+    private var redirectedToYtm = false
     private val artifactsCleared = AtomicBoolean(false)
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
@@ -183,6 +240,8 @@ class YouTubeLoginActivity : Activity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
             allowFileAccess = false
             allowContentAccess = false
             setSupportZoom(true)
@@ -195,10 +254,24 @@ class YouTubeLoginActivity : Activity() {
             userAgentString = ua.replace("; wv", "").replace("Version/4.0 ", "")
         }
 
+        webView.resumeTimers()
+
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
                 progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            }
+
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                if (consoleMessage != null &&
+                    consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                ) {
+                    val safeMsg = (consoleMessage.message() ?: "")
+                        .replace(Regex("https?://[^\\s]+"), "[URL]")
+                        .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"), "[EMAIL]")
+                    Log.w(TAG, "JS_ERROR line=${consoleMessage.lineNumber()}: $safeMsg")
+                }
+                return super.onConsoleMessage(consoleMessage)
             }
         }
 
@@ -209,9 +282,55 @@ class YouTubeLoginActivity : Activity() {
             ): Boolean {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase() ?: ""
-                // Allow only trusted Google/YouTube HTTPS hosts inside the WebView
-                val allowed = scheme == "https" && isAllowedLoginHost(uri.host)
-                return !allowed
+                val host = uri.host ?: ""
+                val path = uri.path ?: ""
+                val isMain = request.isForMainFrame
+                val allowed = scheme == "https" && isAllowedLoginHost(host)
+                if (!allowed) {
+                    Log.w(TAG, "NAV_BLOCKED scheme=$scheme host=$host path=$path main=$isMain")
+                    if (isMain && host.isNotEmpty()) {
+                        Toast.makeText(
+                            this@YouTubeLoginActivity,
+                            "Blocked redirect to $host",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return true
+                }
+                if (isMain) {
+                    Log.w(TAG, "NAV_ALLOWED scheme=$scheme host=$host path=$path main=true")
+                }
+                return false
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val uri = request.url
+                    Log.w(
+                        TAG,
+                        "HTTP_CLIENT_ERR code=${error?.errorCode} host=${uri?.host} path=${uri?.path}"
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true) {
+                    val uri = request.url
+                    Log.w(
+                        TAG,
+                        "HTTP_STATUS_ERR status=${errorResponse?.statusCode} host=${uri?.host} path=${uri?.path}"
+                    )
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -233,19 +352,59 @@ class YouTubeLoginActivity : Activity() {
         webView.loadUrl(LOGIN_URL)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.onPause()
+        }
+        super.onPause()
+    }
+
     private fun tryCompleteLogin(currentUrl: String?, forceToastOnMissing: Boolean) {
         if (completed) return
         val url = currentUrl ?: ""
         val parsedUri = if (url.isNotEmpty()) Uri.parse(url) else null
-        val onYtm = parsedUri?.scheme?.lowercase() == "https" &&
-            parsedUri.host?.lowercase() == "music.youtube.com"
-        if (!onYtm && !forceToastOnMissing) return
+        val host = parsedUri?.host?.lowercase() ?: ""
+        val onYtm = parsedUri?.scheme?.lowercase() == "https" && host == "music.youtube.com"
+        if (!onYtm && !forceToastOnMissing && !YTM_FALLBACK_REDIRECT_HOSTS.contains(host)) {
+            return
+        }
 
         val cookieManager = CookieManager.getInstance()
-        val cookie = cookieManager.getCookie(YTM_ORIGIN) ?: ""
+        try {
+            cookieManager.flush()
+        } catch (_: Exception) {
+        }
+        val cookie = mergeCookieHeaders(
+            cookieManager.getCookie(YTM_ORIGIN),
+            cookieManager.getCookie(YOUTUBE_ORIGIN)
+        )
         val hasSapisid = hasRequiredAuthCookies(cookie)
+        Log.i(TAG, "PAGE host=$host onYtm=$onYtm hasSapisid=$hasSapisid")
 
-        if (!hasSapisid || !onYtm) {
+        if (hasSapisid && !onYtm) {
+            if (forceToastOnMissing && redirectedToYtm) {
+                // User tapped Done after fallback redirect; accept valid merged cookies directly.
+            } else if (!redirectedToYtm &&
+                (YTM_FALLBACK_REDIRECT_HOSTS.contains(host) || forceToastOnMissing)
+            ) {
+                redirectedToYtm = true
+                Log.i(TAG, "Redirecting to YTM origin after auth cookies detected")
+                webView.loadUrl(YTM_ORIGIN)
+                return
+            } else if (!forceToastOnMissing) {
+                return
+            }
+        }
+
+        if (!hasSapisid || (!onYtm && !(forceToastOnMissing && redirectedToYtm))) {
             if (forceToastOnMissing) {
                 Toast.makeText(
                     this,
@@ -264,9 +423,11 @@ class YouTubeLoginActivity : Activity() {
                 var ytcfgObj = window.ytcfg;
                 var visitorData = ytcfgObj && ytcfgObj.get ? (ytcfgObj.get('VISITOR_DATA') || '') : '';
                 var dataSyncId = ytcfgObj && ytcfgObj.get ? (ytcfgObj.get('DATASYNC_ID') || '') : '';
-                return JSON.stringify({ visitorData: visitorData, dataSyncId: dataSyncId });
+                var rawSessionIndex = ytcfgObj && ytcfgObj.get ? ytcfgObj.get('SESSION_INDEX') : '';
+                var authUser = (rawSessionIndex !== null && rawSessionIndex !== undefined) ? String(rawSessionIndex) : '';
+                return JSON.stringify({ visitorData: visitorData, dataSyncId: dataSyncId, authUser: authUser });
               } catch (e) {
-                return JSON.stringify({ visitorData: '', dataSyncId: '' });
+                return JSON.stringify({ visitorData: '', dataSyncId: '', authUser: '' });
               }
             })();
         """.trimIndent()
@@ -274,12 +435,14 @@ class YouTubeLoginActivity : Activity() {
         webView.evaluateJavascript(js) { rawResult ->
             var visitorData = ""
             var dataSyncId = ""
+            var authUser = "0"
             if (!rawResult.isNullOrBlank() && rawResult != "null") {
                 try {
                     val decoded = JSONArray("[$rawResult]").getString(0)
                     val obj = JSONObject(decoded)
                     visitorData = obj.optString("visitorData", "")
                     dataSyncId = obj.optString("dataSyncId", "")
+                    authUser = normalizeAuthUser(obj.optString("authUser", ""))
                 } catch (_: Exception) {
                 }
             }
@@ -288,6 +451,7 @@ class YouTubeLoginActivity : Activity() {
                 putExtra(EXTRA_COOKIE, cookie)
                 putExtra(EXTRA_VISITOR_DATA, visitorData)
                 putExtra(EXTRA_DATA_SYNC_ID, dataSyncId)
+                putExtra(EXTRA_AUTH_USER, authUser)
             }
             setResult(RESULT_OK, resultIntent)
             clearWebViewArtifacts {

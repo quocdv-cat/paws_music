@@ -790,7 +790,7 @@ void main() {
       expect(resolved.mimeType, 'audio/webm');
       expect(resolved.bitrateKbps, 141);
       expect(resolved.contentLength, 1494223);
-      expect(resolved.requiresProxy, isFalse);
+      expect(resolved.requiresProxy, isTrue);
 
       // Cached stream hit avoids duplicate network requests
       final cached = await service.resolveAudioStream(

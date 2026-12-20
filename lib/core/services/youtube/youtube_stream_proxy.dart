@@ -8,6 +8,8 @@ import '../diagnostics/app_logger.dart';
 import 'youtube_music_service.dart';
 
 typedef StreamRefreshCallback = Future<ResolvedAudioStream?> Function(String key);
+typedef FailoverUrlResolver = String? Function(String url);
+typedef UpstreamUriMapper = Uri Function(Uri upstreamUri);
 
 class _RegisteredStreamEntry {
   const _RegisteredStreamEntry({
@@ -24,14 +26,81 @@ class _RegisteredStreamEntry {
 class YouTubeStreamProxy {
   YouTubeStreamProxy({
     this.chunkSizeBytes = 256 * 1024,
+    this.firstChunkSizeBytes = 64 * 1024,
     this.maxChunkRetries = 2,
     this.retryBaseDelay = const Duration(milliseconds: 250),
     this.chunkReadTimeout = const Duration(seconds: 20),
+    this.upstreamRequestTimeout = const Duration(seconds: 15),
+    this.failoverUrlResolver = computeSecondHostUrl,
+    this.upstreamUriMapper,
   }) : _sessionToken = _generateSessionToken();
 
   static final YouTubeStreamProxy instance = YouTubeStreamProxy();
 
   static const int maxRegisteredStreams = 16;
+  static final RegExp _clusterPattern = RegExp(r'^sn-[A-Za-z0-9-]+$');
+  static final RegExp _fvipPattern = RegExp(r'^[0-9]+$');
+
+  /// Computes a secondary `.googlevideo.com` CDN host URL from the `mn`
+  /// cluster pair and `fvip` parameter (in either query params or `/mn/<v>/`
+  /// and `/fvip/<v>/` path segments).
+  ///
+  /// Returns `null` when [url] is not a `.googlevideo.com` URL, lacks valid
+  /// secondary `mn`/`fvip` values, or is already targeting the computed host.
+  static String? computeSecondHostUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return null;
+    final currentHost = uri.host.toLowerCase();
+    if (!currentHost.endsWith('.googlevideo.com')) return null;
+
+    final rawMn = _extractQueryOrPathParam(uri, 'mn');
+    if (rawMn == null || rawMn.isEmpty) return null;
+    final normalizedMn = rawMn.replaceAll('%2C', ',').replaceAll('%2c', ',');
+    final mnParts = normalizedMn.split(',');
+    if (mnParts.length < 2) return null;
+    final cluster = mnParts[1].trim();
+    if (!_clusterPattern.hasMatch(cluster)) return null;
+
+    final fvip = _extractQueryOrPathParam(uri, 'fvip');
+    if (fvip == null || !_fvipPattern.hasMatch(fvip)) return null;
+
+    final secondHost = 'rr$fvip---$cluster.googlevideo.com';
+    if (secondHost.toLowerCase() == currentHost) return null;
+
+    return uri.replace(host: secondHost).toString();
+  }
+
+  static String? _extractQueryOrPathParam(Uri uri, String name) {
+    final fromQuery = uri.queryParameters[name]?.trim();
+    if (fromQuery != null && fromQuery.isNotEmpty) {
+      return fromQuery;
+    }
+    final segments = uri.pathSegments;
+    for (var i = 0; i < segments.length - 1; i++) {
+      if (segments[i] == name) {
+        final value = segments[i + 1].trim();
+        if (value.isNotEmpty) return value;
+      }
+    }
+    return null;
+  }
+
+  static ResolvedAudioStream _withStreamUrl(
+    ResolvedAudioStream stream,
+    String newUrl,
+  ) {
+    return ResolvedAudioStream(
+      url: newUrl,
+      format: stream.format,
+      bitrateKbps: stream.bitrateKbps,
+      headers: stream.headers,
+      contentLength: stream.contentLength,
+      mimeType: stream.mimeType,
+      requiresProxy: stream.requiresProxy,
+      loudnessDb: stream.loudnessDb,
+      expiresAt: stream.expiresAt,
+    );
+  }
 
   @visibleForTesting
   static String redactSensitiveParams(String input) {
@@ -58,9 +127,13 @@ class YouTubeStreamProxy {
   }
 
   final int chunkSizeBytes;
+  final int firstChunkSizeBytes;
   final int maxChunkRetries;
   final Duration retryBaseDelay;
   final Duration chunkReadTimeout;
+  final Duration upstreamRequestTimeout;
+  final FailoverUrlResolver failoverUrlResolver;
+  final UpstreamUriMapper? upstreamUriMapper;
   final String _sessionToken;
 
   final Map<String, _RegisteredStreamEntry> _streams = {};
@@ -90,7 +163,7 @@ class YouTubeStreamProxy {
   Future<void> _start() async {
     _client ??= HttpClient()
       ..autoUncompress = false
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = upstreamRequestTimeout;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server = server;
     unawaited(server.forEach(_handleRequest));
@@ -160,14 +233,33 @@ class YouTubeStreamProxy {
         return;
       }
 
-      var totalLength = await _resolveTotalLength(stream);
+      void applyFailoverUrl(String failoverUrl) {
+        if (failoverUrl == stream.url) return;
+        stream = _withStreamUrl(stream, failoverUrl);
+        final updatedEntry = _RegisteredStreamEntry(
+          stream: stream,
+          onRefreshStream: activeEntry.onRefreshStream,
+        );
+        activeEntry = updatedEntry;
+        if (_streams.containsKey(key)) {
+          _streams[key] = updatedEntry;
+        }
+      }
+
+      var totalLength = await _resolveTotalLength(
+        stream,
+        onFailoverUrl: applyFailoverUrl,
+      );
       if ((totalLength == null || totalLength <= 0) &&
           activeEntry.onRefreshStream != null) {
         final refreshed = await _tryRefreshStream(key, activeEntry);
         if (refreshed != null) {
           stream = refreshed.stream;
           activeEntry = refreshed;
-          totalLength = await _resolveTotalLength(stream);
+          totalLength = await _resolveTotalLength(
+            stream,
+            onFailoverUrl: applyFailoverUrl,
+          );
         }
       }
       if (totalLength == null || totalLength <= 0) {
@@ -218,8 +310,18 @@ class YouTubeStreamProxy {
       );
 
       while (cursor <= end && !clientDisconnected) {
-        final chunkEnd = min(cursor + activeChunkSize - 1, end);
-        final upRes = await _fetchUpstreamRange(stream, cursor, chunkEnd);
+        final isFirstChunkFromZero =
+            start == 0 && cursor == 0 && firstChunkSizeBytes > 0;
+        final effectiveChunkSize = isFirstChunkFromZero
+            ? min(firstChunkSizeBytes, activeChunkSize)
+            : activeChunkSize;
+        final chunkEnd = min(cursor + effectiveChunkSize - 1, end);
+        final upRes = await _fetchUpstreamRange(
+          stream,
+          cursor,
+          chunkEnd,
+          onFailoverUrl: applyFailoverUrl,
+        );
         if (upRes == null ||
             (upRes.statusCode != HttpStatus.partialContent &&
                 upRes.statusCode != HttpStatus.ok)) {
@@ -303,6 +405,17 @@ class YouTubeStreamProxy {
           break;
         }
         if (piped.error != null) {
+          final failoverUrl = failoverUrlResolver(stream.url);
+          if (failoverUrl != null &&
+              failoverUrl.isNotEmpty &&
+              failoverUrl != stream.url) {
+            AppLogger.instance.warn(
+              'Failing over mid-chunk for $key to ${Uri.tryParse(failoverUrl)?.host ?? 'secondary'} at offset $cursor',
+              tag: 'YTM-Proxy',
+            );
+            applyFailoverUrl(failoverUrl);
+            continue;
+          }
           if (chunkRetries < maxChunkRetries) {
             final delay = _computeRetryDelay(chunkRetries, null);
             chunkRetries++;
@@ -504,9 +617,17 @@ class YouTubeStreamProxy {
     }
   }
 
-  Future<int?> _resolveTotalLength(ResolvedAudioStream stream) async {
+  Future<int?> _resolveTotalLength(
+    ResolvedAudioStream stream, {
+    void Function(String failoverUrl)? onFailoverUrl,
+  }) async {
     if (stream.contentLength > 0) return stream.contentLength;
-    final probe = await _fetchUpstreamRange(stream, 0, 0);
+    final probe = await _fetchUpstreamRange(
+      stream,
+      0,
+      0,
+      onFailoverUrl: onFailoverUrl,
+    );
     if (probe == null) return null;
     try {
       final cr = probe.headers.value(HttpHeaders.contentRangeHeader);
@@ -524,15 +645,72 @@ class YouTubeStreamProxy {
     }
   }
 
+  static bool _isFailoverEligibleStatus(int statusCode) =>
+      statusCode == 429 || (statusCode >= 500 && statusCode < 600);
+
   Future<HttpClientResponse?> _fetchUpstreamRange(
     ResolvedAudioStream stream,
+    int start,
+    int end, {
+    void Function(String failoverUrl)? onFailoverUrl,
+  }) async {
+    final primaryRes = await _fetchSingleUpstreamRange(
+      stream,
+      stream.url,
+      start,
+      end,
+    );
+    if (primaryRes != null &&
+        (primaryRes.statusCode == HttpStatus.partialContent ||
+            primaryRes.statusCode == HttpStatus.ok)) {
+      return primaryRes;
+    }
+
+    final shouldFailover =
+        primaryRes == null || _isFailoverEligibleStatus(primaryRes.statusCode);
+    if (shouldFailover) {
+      final secondUrl = failoverUrlResolver(stream.url);
+      if (secondUrl != null &&
+          secondUrl.isNotEmpty &&
+          secondUrl != stream.url) {
+        if (primaryRes != null) {
+          await _abortResponseBody(primaryRes);
+        }
+        AppLogger.instance.warn(
+          'Primary CDN failed (${primaryRes?.statusCode ?? 'network/timeout'}); failing over to ${Uri.tryParse(secondUrl)?.host ?? 'secondary'}',
+          tag: 'YTM-Proxy',
+        );
+        final secondRes = await _fetchSingleUpstreamRange(
+          stream,
+          secondUrl,
+          start,
+          end,
+        );
+        if (secondRes != null &&
+            (secondRes.statusCode == HttpStatus.partialContent ||
+                secondRes.statusCode == HttpStatus.ok)) {
+          onFailoverUrl?.call(secondUrl);
+        }
+        return secondRes;
+      }
+    }
+
+    return primaryRes;
+  }
+
+  Future<HttpClientResponse?> _fetchSingleUpstreamRange(
+    ResolvedAudioStream stream,
+    String targetUrl,
     int start,
     int end,
   ) async {
     final client = _client;
     if (client == null) return null;
+    HttpClientRequest? req;
     try {
-      final req = await client.getUrl(Uri.parse(stream.url));
+      final parsedUri = Uri.parse(targetUrl);
+      final effectiveUri = upstreamUriMapper?.call(parsedUri) ?? parsedUri;
+      req = await client.getUrl(effectiveUri).timeout(upstreamRequestTimeout);
       stream.headers.forEach((k, v) {
         final lower = k.toLowerCase();
         if (lower == 'range' ||
@@ -540,12 +718,15 @@ class YouTubeStreamProxy {
             lower == 'accept-encoding') {
           return;
         }
-        req.headers.set(k, v);
+        req!.headers.set(k, v);
       });
       req.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
       req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      return await req.close().timeout(const Duration(seconds: 15));
+      return await req.close().timeout(upstreamRequestTimeout);
     } catch (e) {
+      try {
+        req?.abort();
+      } catch (_) {}
       AppLogger.instance.warn(
         'Upstream request error',
         tag: 'YTM-Proxy',

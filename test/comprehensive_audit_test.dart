@@ -1093,23 +1093,39 @@ void main() {
           visitorData: 'synthetic_visitor_id',
         );
 
-        for (final statusCode in [401, 403]) {
-          final innerTube = YouTubeInnerTubeService(
-            client: MockClient(
-              (_) async => http.Response('{"error":"unauthorized"}', statusCode),
-            ),
-          );
-          addTearDown(innerTube.close);
+        // HTTP 401 expires auth immediately; HTTP 403 retries without expiring auth.
+        final innerTube401 = YouTubeInnerTubeService(
+          client: MockClient(
+            (_) async => http.Response('{"error":"unauthorized"}', 401),
+          ),
+        );
+        addTearDown(innerTube401.close);
 
-          await expectLater(
-            innerTube.getAccountInfo(syntheticSession),
-            throwsA(
-              isA<YouTubeInnerTubeException>()
-                  .having((e) => e.statusCode, 'statusCode', statusCode)
-                  .having((e) => e.isAuthExpired, 'isAuthExpired', isTrue),
-            ),
-          );
-        }
+        await expectLater(
+          innerTube401.getAccountInfo(syntheticSession),
+          throwsA(
+            isA<YouTubeInnerTubeException>()
+                .having((e) => e.statusCode, 'statusCode', 401)
+                .having((e) => e.isAuthExpired, 'isAuthExpired', isTrue),
+          ),
+        );
+
+        final innerTube403 = YouTubeInnerTubeService(
+          client: MockClient(
+            (_) async => http.Response('{"error":"forbidden"}', 403),
+          ),
+          delayFn: (_) async {},
+        );
+        addTearDown(innerTube403.close);
+
+        await expectLater(
+          innerTube403.getAccountInfo(syntheticSession),
+          throwsA(
+            isA<YouTubeInnerTubeException>()
+                .having((e) => e.statusCode, 'statusCode', 403)
+                .having((e) => e.isAuthExpired, 'isAuthExpired', isFalse),
+          ),
+        );
 
         final authService = YouTubeAuthService(
           secureStorage: InMemoryYouTubeSecureStorage(),

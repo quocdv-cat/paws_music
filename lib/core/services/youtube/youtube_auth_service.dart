@@ -10,6 +10,7 @@ class YouTubeAccountSession {
     required this.cookie,
     this.visitorData = '',
     this.dataSyncId = '',
+    this.pageId,
     this.authUser = '0',
     this.accountName,
     this.accountHandle,
@@ -20,6 +21,7 @@ class YouTubeAccountSession {
   final String cookie;
   final String visitorData;
   final String dataSyncId;
+  final String? pageId;
   final String authUser;
   final String? accountName;
   final String? accountHandle;
@@ -28,10 +30,22 @@ class YouTubeAccountSession {
 
   bool get isValid => YouTubeAuthService.extractSapisid(cookie) != null;
 
+  /// Merges valid `Set-Cookie` headers for `youtube.com` into this session.
+  ///
+  /// Returns a new [YouTubeAccountSession] if at least one cookie changed or
+  /// was added, or `null` if no cookies changed. Existing cookies are never
+  /// deleted by expired/empty `Set-Cookie` directives.
+  YouTubeAccountSession? mergeSetCookies(
+    Iterable<String> setCookieHeaders, {
+    DateTime? now,
+  }) =>
+      YouTubeAuthService.mergeSetCookies(this, setCookieHeaders, now: now);
+
   YouTubeAccountSession copyWith({
     String? cookie,
     String? visitorData,
     String? dataSyncId,
+    String? pageId,
     String? authUser,
     String? accountName,
     String? accountHandle,
@@ -42,6 +56,7 @@ class YouTubeAccountSession {
       cookie: cookie ?? this.cookie,
       visitorData: visitorData ?? this.visitorData,
       dataSyncId: dataSyncId ?? this.dataSyncId,
+      pageId: pageId ?? this.pageId,
       authUser: authUser ?? this.authUser,
       accountName: accountName ?? this.accountName,
       accountHandle: accountHandle ?? this.accountHandle,
@@ -55,6 +70,7 @@ class YouTubeAccountSession {
       'cookie': cookie,
       'visitorData': visitorData,
       'dataSyncId': dataSyncId,
+      if (pageId != null && pageId!.trim().isNotEmpty) 'pageId': pageId!.trim(),
       'authUser': authUser,
       'accountName': accountName,
       'accountHandle': accountHandle,
@@ -66,10 +82,12 @@ class YouTubeAccountSession {
   factory YouTubeAccountSession.fromJson(Map<String, dynamic> json) {
     final signedInAtRaw = json['signedInAt'] as String?;
     final rawAuthUser = (json['authUser'] as String?)?.trim();
+    final rawPageId = (json['pageId'] as String?)?.trim();
     return YouTubeAccountSession(
       cookie: json['cookie'] as String? ?? '',
       visitorData: json['visitorData'] as String? ?? '',
       dataSyncId: json['dataSyncId'] as String? ?? '',
+      pageId: (rawPageId != null && rawPageId.isNotEmpty) ? rawPageId : null,
       authUser:
           (rawAuthUser != null && rawAuthUser.isNotEmpty) ? rawAuthUser : '0',
       accountName: json['accountName'] as String?,
@@ -206,11 +224,31 @@ class YouTubeAuthService {
   final YouTubeAuthBridge _bridge;
   final YouTubeSecureStorage _secureStorage;
 
-  /// Extracts SAPISID (or fallback __Secure-3PAPISID / __Secure-1PAPISID) from a Cookie header string.
-  static String? extractSapisid(String cookie) {
-    if (cookie.trim().isEmpty) return null;
+  static final RegExp _cookieNamePattern =
+      RegExp(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$");
+  static final RegExp _rfcDatePattern = RegExp(
+    r'^(?:[A-Za-z]{3,9},\s*)?(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4})\s+(\d{2}):(\d{2}):(\d{2})\s*(?:GMT|UTC)$',
+    caseSensitive: false,
+  );
+  static const Map<String, int> _monthMap = {
+    'jan': 1,
+    'feb': 2,
+    'mar': 3,
+    'apr': 4,
+    'may': 5,
+    'jun': 6,
+    'jul': 7,
+    'aug': 8,
+    'sep': 9,
+    'oct': 10,
+    'nov': 11,
+    'dec': 12,
+  };
 
+  /// Parses a `Cookie` header into an ordered map of `name -> value`.
+  static Map<String, String> parseCookieMap(String cookie) {
     final map = <String, String>{};
+    if (cookie.trim().isEmpty) return map;
     for (final part in cookie.split(';')) {
       final eqIndex = part.indexOf('=');
       if (eqIndex <= 0) continue;
@@ -220,33 +258,47 @@ class YouTubeAuthService {
         map[name] = value;
       }
     }
+    return map;
+  }
 
+  /// Extracts SAPISID (or fallback __Secure-3PAPISID / __Secure-1PAPISID) from a Cookie header string.
+  static String? extractSapisid(String cookie) {
+    if (cookie.trim().isEmpty) return null;
+    final map = parseCookieMap(cookie);
     return map['SAPISID'] ??
         map['__Secure-3PAPISID'] ??
         map['__Secure-1PAPISID'];
   }
 
-  /// Computes Google's SAPISIDHASH authorization header value.
+  /// Computes a Google SAPISID-family authorization token (`SAPISIDHASH`,
+  /// `SAPISID1PHASH`, or `SAPISID3PHASH`).
   static String buildSapisidHash(
     String sapisid, {
     int? timestampSeconds,
     String origin = ytmOrigin,
+    String scheme = 'SAPISIDHASH',
   }) {
     final ts =
         timestampSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
     final payload = '$ts $sapisid $origin';
     final digest = sha1.convert(utf8.encode(payload)).toString();
-    return 'SAPISIDHASH ${ts}_$digest';
+    return '$scheme ${ts}_$digest';
   }
 
-  /// Builds authenticated headers for YouTube Music / YouTube InnerTube requests.
-  static Map<String, String> buildAuthHeaders(
-    YouTubeAccountSession session, {
+  /// Builds the multi-scheme `Authorization` header value:
+  /// 1) `SAPISIDHASH` (from `SAPISID`, fallback `__Secure-3PAPISID` / `__Secure-1PAPISID`) — ALWAYS FIRST.
+  /// 2) `SAPISID1PHASH` (from `__Secure-1PAPISID`, if present).
+  /// 3) `SAPISID3PHASH` (from `__Secure-3PAPISID`, if present).
+  static String buildAuthorizationHeader(
+    String cookie, {
     int? timestampSeconds,
     String origin = ytmOrigin,
   }) {
-    final sapisid = extractSapisid(session.cookie);
-    if (sapisid == null || sapisid.isEmpty) {
+    final map = parseCookieMap(cookie);
+    final primary = map['SAPISID'] ??
+        map['__Secure-3PAPISID'] ??
+        map['__Secure-1PAPISID'];
+    if (primary == null || primary.isEmpty) {
       throw StateError(
         'YouTube Music session is missing required SAPISID cookie.',
       );
@@ -255,13 +307,258 @@ class YouTubeAuthService {
     final normalizedOrigin = origin.endsWith('/')
         ? origin.substring(0, origin.length - 1)
         : origin;
+    final ts =
+        timestampSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+
+    final tokens = <String>[
+      buildSapisidHash(
+        primary,
+        timestampSeconds: ts,
+        origin: normalizedOrigin,
+        scheme: 'SAPISIDHASH',
+      ),
+    ];
+
+    final sapisid1p = map['__Secure-1PAPISID'];
+    if (sapisid1p != null && sapisid1p.isNotEmpty) {
+      tokens.add(
+        buildSapisidHash(
+          sapisid1p,
+          timestampSeconds: ts,
+          origin: normalizedOrigin,
+          scheme: 'SAPISID1PHASH',
+        ),
+      );
+    }
+
+    final sapisid3p = map['__Secure-3PAPISID'];
+    if (sapisid3p != null && sapisid3p.isNotEmpty) {
+      tokens.add(
+        buildSapisidHash(
+          sapisid3p,
+          timestampSeconds: ts,
+          origin: normalizedOrigin,
+          scheme: 'SAPISID3PHASH',
+        ),
+      );
+    }
+
+    return tokens.join(' ');
+  }
+
+  /// Resolves `X-Goog-PageId` strictly for Brand Channels or explicit `pageId`.
+  ///
+  /// Personal accounts have `dataSyncId` ending with `||` (empty right side)
+  /// and MUST NOT send `X-Goog-PageId`.
+  static String? resolvePageId(YouTubeAccountSession session) {
+    final explicit = session.pageId?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    final syncId = session.dataSyncId.trim();
+    if (syncId.isEmpty) return null;
+    final sepIdx = syncId.indexOf('||');
+    if (sepIdx <= 0) return null;
+    final left = syncId.substring(0, sepIdx).trim();
+    final right = syncId.substring(sepIdx + 2).trim();
+    if (left.isEmpty || right.isEmpty) return null;
+    return left;
+  }
+
+  /// Splits `package:http`'s comma-joined `set-cookie` header safely without
+  /// splitting commas inside `Expires=Thu, 28-Oct-2027 00:00:00 GMT` or quotes.
+  static List<String> splitSetCookieHeader(String? rawHeader) {
+    if (rawHeader == null || rawHeader.trim().isEmpty) return const [];
+    final result = <String>[];
+    var start = 0;
+    var inQuotes = false;
+
+    for (var i = 0; i < rawHeader.length; i++) {
+      final ch = rawHeader[i];
+      if (ch == '"' && (i == 0 || rawHeader[i - 1] != r'\')) {
+        inQuotes = !inQuotes;
+        continue;
+      }
+      if (ch == ',' && !inQuotes && _startsNewSetCookieAt(rawHeader, i + 1)) {
+        final part = rawHeader.substring(start, i).trim();
+        if (part.isNotEmpty) result.add(part);
+        start = i + 1;
+      }
+    }
+    final tail = rawHeader.substring(start).trim();
+    if (tail.isNotEmpty) result.add(tail);
+    return result;
+  }
+
+  static bool _startsNewSetCookieAt(String header, int index) {
+    var i = index;
+    while (i < header.length && (header[i] == ' ' || header[i] == '\t')) {
+      i++;
+    }
+    if (i >= header.length) return false;
+    var end = i;
+    while (end < header.length && header[end] != ';' && header[end] != ',') {
+      end++;
+    }
+    final firstSegment = header.substring(i, end);
+    final eq = firstSegment.indexOf('=');
+    if (eq <= 0) return false;
+    final candidateName = firstSegment.substring(0, eq).trim();
+    return _cookieNamePattern.hasMatch(candidateName);
+  }
+
+  static bool _isAllowedCookieDomain(String? rawDomain) {
+    if (rawDomain == null || rawDomain.trim().isEmpty) {
+      return true;
+    }
+    final lower = rawDomain.trim().toLowerCase();
+    return lower == 'youtube.com' ||
+        lower == '.youtube.com' ||
+        lower == 'music.youtube.com' ||
+        lower == '.music.youtube.com';
+  }
+
+  static DateTime? _parseCookieExpires(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final match = _rfcDatePattern.firstMatch(trimmed);
+    if (match != null) {
+      final day = int.tryParse(match.group(1)!);
+      final month = _monthMap[match.group(2)!.toLowerCase()];
+      var year = int.tryParse(match.group(3)!);
+      final hour = int.tryParse(match.group(4)!);
+      final minute = int.tryParse(match.group(5)!);
+      final second = int.tryParse(match.group(6)!);
+      if (day != null &&
+          month != null &&
+          year != null &&
+          hour != null &&
+          minute != null &&
+          second != null) {
+        if (year < 100) {
+          year += year >= 70 ? 1900 : 2000;
+        }
+        return DateTime.utc(year, month, day, hour, minute, second);
+      }
+    }
+    try {
+      return HttpDate.parse(trimmed).toUtc();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Merges valid `Set-Cookie` directives into [session].
+  ///
+  /// Accepts either individual `Set-Cookie` strings or comma-joined `set-cookie`
+  /// headers from `package:http`. Only merges cookies for `youtube.com` /
+  /// `.youtube.com` (or no explicit domain). Ignores empty values, `Max-Age <= 0`,
+  /// and past `Expires` without ever deleting existing cookies from the jar.
+  ///
+  /// Returns an updated [YouTubeAccountSession] if any cookie changed, else `null`.
+  static YouTubeAccountSession? mergeSetCookies(
+    YouTubeAccountSession session,
+    Iterable<String> setCookieHeaders, {
+    DateTime? now,
+  }) {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
+    final jar = parseCookieMap(session.cookie);
+    var changed = false;
+
+    for (final rawEntry in setCookieHeaders) {
+      for (final header in splitSetCookieHeader(rawEntry)) {
+        final parts = header.split(';');
+        if (parts.isEmpty) continue;
+        final pair = parts.first;
+        final eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+
+        final name = pair.substring(0, eq).trim();
+        final value = pair.substring(eq + 1).trim();
+        if (name.isEmpty || value.isEmpty || value == '""') continue;
+
+        String? domain;
+        int? maxAge;
+        DateTime? expiresAt;
+        var invalidDirective = false;
+
+        for (var i = 1; i < parts.length; i++) {
+          final attr = parts[i].trim();
+          if (attr.isEmpty) continue;
+          final attrEq = attr.indexOf('=');
+          if (attrEq <= 0) continue;
+          final attrName = attr.substring(0, attrEq).trim().toLowerCase();
+          final attrVal = attr.substring(attrEq + 1).trim();
+
+          if (attrName == 'domain') {
+            domain = attrVal;
+          } else if (attrName == 'max-age') {
+            final parsedAge = int.tryParse(attrVal);
+            if (parsedAge != null) {
+              maxAge = parsedAge;
+            }
+          } else if (attrName == 'expires') {
+            expiresAt = _parseCookieExpires(attrVal);
+          }
+        }
+
+        if (!_isAllowedCookieDomain(domain)) {
+          invalidDirective = true;
+        } else if (maxAge != null) {
+          if (maxAge <= 0) invalidDirective = true;
+        } else if (expiresAt != null && !expiresAt.isAfter(effectiveNow)) {
+          invalidDirective = true;
+        }
+
+        if (invalidDirective) continue;
+
+        if (jar[name] != value) {
+          jar[name] = value;
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) return null;
+    final serialized =
+        jar.entries.map((entry) => '${entry.key}=${entry.value}').join('; ');
+    return session.copyWith(cookie: serialized);
+  }
+
+  /// Extracts `set-cookie` (case-insensitively) from HTTP response headers and
+  /// merges valid updates into [session]. Returns `null` if unchanged.
+  static YouTubeAccountSession? mergeResponseSetCookies(
+    YouTubeAccountSession session,
+    Map<String, String> responseHeaders, {
+    DateTime? now,
+  }) {
+    String? rawSetCookie;
+    for (final entry in responseHeaders.entries) {
+      if (entry.key.toLowerCase() == 'set-cookie') {
+        rawSetCookie = entry.value;
+        break;
+      }
+    }
+    if (rawSetCookie == null || rawSetCookie.trim().isEmpty) return null;
+    return mergeSetCookies(session, [rawSetCookie], now: now);
+  }
+
+  /// Builds authenticated headers for YouTube Music / YouTube InnerTube requests.
+  static Map<String, String> buildAuthHeaders(
+    YouTubeAccountSession session, {
+    int? timestampSeconds,
+    String origin = ytmOrigin,
+  }) {
+    final normalizedOrigin = origin.endsWith('/')
+        ? origin.substring(0, origin.length - 1)
+        : origin;
 
     final effectiveAuthUser =
         session.authUser.trim().isNotEmpty ? session.authUser.trim() : '0';
 
     final headers = <String, String>{
-      'Authorization': buildSapisidHash(
-        sapisid,
+      'Authorization': buildAuthorizationHeader(
+        session.cookie,
         timestampSeconds: timestampSeconds,
         origin: normalizedOrigin,
       ),
@@ -278,11 +575,9 @@ class YouTubeAuthService {
       headers['X-Goog-Visitor-Id'] = session.visitorData.trim();
     }
 
-    if (session.dataSyncId.trim().isNotEmpty) {
-      final pageId = session.dataSyncId.split('||').first.trim();
-      if (pageId.isNotEmpty) {
-        headers['X-Goog-PageId'] = pageId;
-      }
+    final pageId = resolvePageId(session);
+    if (pageId != null) {
+      headers['X-Goog-PageId'] = pageId;
     }
 
     return headers;
@@ -493,6 +788,7 @@ class YouTubeAuthService {
     String rawCookie, {
     String visitorData = '',
     String dataSyncId = '',
+    String? pageId,
     String authUser = '0',
   }) async {
     final trimmed = rawCookie.trim();
@@ -506,10 +802,13 @@ class YouTubeAuthService {
     }
 
     final cleanAuthUser = authUser.trim();
+    final cleanPageId = pageId?.trim();
     final session = YouTubeAccountSession(
       cookie: trimmed,
       visitorData: visitorData.trim(),
       dataSyncId: dataSyncId.trim(),
+      pageId:
+          (cleanPageId != null && cleanPageId.isNotEmpty) ? cleanPageId : null,
       authUser: cleanAuthUser.isNotEmpty ? cleanAuthUser : '0',
       signedInAt: DateTime.now(),
     );
