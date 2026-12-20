@@ -451,6 +451,10 @@ class _AppShellState extends ConsumerState<AppShell>
       _ => 0,
     };
 
+    final isHomeRoute = location == AppRoutes.home;
+    final rawCollapsed = ref.watch(shellNavCollapsedProvider);
+    final isCollapsed = isHomeRoute && rawCollapsed;
+
     final labels = [
       strings.navHome,
       strings.navNew,
@@ -484,21 +488,54 @@ class _AppShellState extends ConsumerState<AppShell>
             alignment: Alignment.bottomCenter,
             child: SafeArea(
               top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const MiniPlayer(),
-                  _FloatingPillNavBar(
-                    selectedIndex: selectedIndex,
-                    labels: labels,
-                    reduceMotion: reduceMotion,
-                    onDestinationSelected: (index) {
-                      HapticFeedback.selectionClick();
-                      final destination = appNavigationItems[index];
-                      context.go(destination.route);
-                    },
-                  ),
-                ],
+              child: AnimatedSwitcher(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: isCollapsed
+                    ? _CompactFloatingDock(
+                        key: const ValueKey('dock_compact'),
+                        searchTooltip: strings.navSearch,
+                        homeTooltip: strings.navHome,
+                        onHomeTap: () {
+                          HapticFeedback.selectionClick();
+                          ref
+                              .read(homeScrollToTopSignalProvider.notifier)
+                              .trigger();
+                          ref
+                              .read(shellNavCollapsedProvider.notifier)
+                              .setCollapsed(false);
+                        },
+                        onSearchTap: () {
+                          HapticFeedback.selectionClick();
+                          ref
+                              .read(shellNavCollapsedProvider.notifier)
+                              .setCollapsed(false);
+                          context.go(AppRoutes.search);
+                        },
+                      )
+                    : Column(
+                        key: const ValueKey('dock_expanded'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const MiniPlayer(),
+                          _FloatingPillNavBar(
+                            selectedIndex: selectedIndex,
+                            labels: labels,
+                            reduceMotion: reduceMotion,
+                            onDestinationSelected: (index) {
+                              HapticFeedback.selectionClick();
+                              ref
+                                  .read(shellNavCollapsedProvider.notifier)
+                                  .setCollapsed(false);
+                              final destination = appNavigationItems[index];
+                              context.go(destination.route);
+                            },
+                          ),
+                        ],
+                      ),
               ),
             ),
           ),
@@ -583,6 +620,93 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CompactFloatingDock extends ConsumerWidget {
+  const _CompactFloatingDock({
+    super.key,
+    required this.homeTooltip,
+    required this.searchTooltip,
+    required this.onHomeTap,
+    required this.onSearchTap,
+  });
+
+  final String homeTooltip;
+  final String searchTooltip;
+  final VoidCallback onHomeTap;
+  final VoidCallback onSearchTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hasSong = ref.watch(
+      currentSongProvider.select((async) => async.asData?.value != null),
+    );
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
+    final pillTint =
+        isDark ? const Color(0xFF1A1A20) : colorScheme.surfaceContainerHigh;
+
+    Widget circleAction({
+      required Key key,
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback onTap,
+    }) {
+      return GlassContainer(
+        key: key,
+        borderRadius: BorderRadius.circular(27),
+        tintColor: pillTint,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(27),
+            onTap: onTap,
+            child: Semantics(
+              label: tooltip,
+              button: true,
+              child: SizedBox(
+                width: 54,
+                height: 54,
+                child: Icon(
+                  icon,
+                  size: 24,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Row(
+        children: [
+          circleAction(
+            key: const Key('compact_dock_home'),
+            icon: Icons.home_rounded,
+            tooltip: homeTooltip,
+            onTap: onHomeTap,
+          ),
+          Expanded(
+            child: hasSong
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: MiniPlayer(compact: true),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          circleAction(
+            key: const Key('compact_dock_search'),
+            icon: Icons.search_rounded,
+            tooltip: searchTooltip,
+            onTap: onSearchTap,
+          ),
+        ],
       ),
     );
   }

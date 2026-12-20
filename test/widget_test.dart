@@ -23,6 +23,6 @@ void main() {
 
     expect(find.byKey(const Key('floating_pill_nav_bar')), findsOneWidget);
     expect(find.byKey(const Key('profile_settings_button')), findsOneWidget);
-    expect(find.text('Pawse'), findsOneWidget);
+    expect(find.text('PAWSE'), findsOneWidget);
   });
 }

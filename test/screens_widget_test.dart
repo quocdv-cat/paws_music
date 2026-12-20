@@ -5,11 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:paws_music/core/services/database/app_database.dart';
+import 'package:paws_music/core/services/youtube/youtube_innertube_service.dart';
 import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/database_provider.dart';
 import 'package:paws_music/providers/discovery_provider.dart';
 import 'package:paws_music/providers/library_provider.dart';
+import 'package:paws_music/providers/online_music_provider.dart';
 import 'package:paws_music/providers/player_provider.dart';
 import 'package:paws_music/providers/settings_provider.dart';
 import 'package:paws_music/repositories/album_repository.dart';
@@ -122,6 +124,76 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(HomeScreen), findsOneWidget);
+    });
+
+    testWidgets('Renders real-time YTM mood chips, quick picks, and strapline carousels cleanly', (tester) async {
+      final sampleYtmSong = createSampleSong('ytm_sample_1', title: 'SUPERCAR')
+          .copyWith(artist: 'Sơn Tùng M-TP', filePath: 'ytm://abc123def45');
+      final feedState = YtmHomeFeedState(
+        chips: const [
+          YtmHomeChip(title: 'Nạp năng lượng', params: 'p1'),
+          YtmHomeChip(title: 'Thư giãn', params: 'p2'),
+        ],
+        shelves: [
+          YtmHomeShelf(
+            id: 'quick_picks_0',
+            title: 'Tuyển tập bài hát',
+            layout: YtmHomeShelfLayout.quickPicksColumns,
+            numItemsPerColumn: 4,
+            items: [
+              YtmHomeItem(
+                id: sampleYtmSong.id,
+                title: sampleYtmSong.title,
+                subtitle: sampleYtmSong.artist,
+                type: YtmHomeItemType.song,
+                song: sampleYtmSong,
+              ),
+            ],
+          ),
+          const YtmHomeShelf(
+            id: 'hits_1',
+            title: "Today's Hits",
+            strapline: 'TOP TUNES RIGHT NOW',
+            layout: YtmHomeShelfLayout.cardCarousel,
+            items: [
+              YtmHomeItem(
+                id: 'VLRDCLAK123',
+                title: 'K-HITLIST',
+                subtitle: 'IVE',
+                browseId: 'VLRDCLAK123',
+                type: YtmHomeItemType.playlist,
+                playlist: YtmPlaylistInfo(
+                  id: 'RDCLAK123',
+                  browseId: 'VLRDCLAK123',
+                  title: 'K-HITLIST',
+                  subtitle: 'IVE',
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        createTestWidget(
+          const HomeScreen(),
+          extraOverrides: [
+            ytmHomeFeedProvider.overrideWith(
+              () => _FakeHomeFeedNotifier(feedState),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Nạp năng lượng'), findsOneWidget);
+      expect(find.text('Thư giãn'), findsOneWidget);
+      expect(find.text('Tuyển tập bài hát'), findsOneWidget);
+      expect(find.text('SUPERCAR'), findsOneWidget);
+      expect(find.text('TOP TUNES RIGHT NOW'), findsOneWidget);
+      expect(find.text("Today's Hits"), findsOneWidget);
+      expect(find.text('K-HITLIST'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -393,4 +465,16 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+class _FakeHomeFeedNotifier extends YtmHomeFeedNotifier {
+  _FakeHomeFeedNotifier(this._fixedState);
+
+  final YtmHomeFeedState _fixedState;
+
+  @override
+  Future<YtmHomeFeedState> build() async => _fixedState;
+
+  @override
+  Future<void> loadMore() async {}
 }
