@@ -24,6 +24,15 @@ class _FakeRelay {
   final List<Map<String, dynamic>> hostMessages = <Map<String, dynamic>>[];
   Map<String, dynamic>? welcomeState;
 
+  void _sendIfOpen(WebSocket socket, String message) {
+    if (socket.readyState != WebSocket.open) return;
+    try {
+      socket.add(message);
+    } on StateError {
+      // The client can close between checking readyState and writing.
+    }
+  }
+
   int get port => _server.port;
   String get baseUrl => 'http://127.0.0.1:$port';
 
@@ -60,7 +69,7 @@ class _FakeRelay {
           case 'ping':
             pingsSeen.add(msg);
             if (ws.readyState == WebSocket.open) {
-              ws.add(jsonEncode(<String, dynamic>{
+              _sendIfOpen(ws, jsonEncode(<String, dynamic>{
                 't': 'pong',
                 'c': msg['c'],
                 's': _serverNow(),
@@ -72,7 +81,7 @@ class _FakeRelay {
             final out = Map<String, dynamic>.from(msg)
               ..['sentAtMs'] = _serverNow();
             for (final g in guests) {
-              if (g.readyState == WebSocket.open) g.add(jsonEncode(out));
+              _sendIfOpen(g, jsonEncode(out));
             }
         }
       });
@@ -82,7 +91,7 @@ class _FakeRelay {
   void broadcastToGuests(Map<String, dynamic> msg) {
     final encoded = jsonEncode(msg);
     for (final g in guests) {
-      if (g.readyState == WebSocket.open) g.add(encoded);
+      _sendIfOpen(g, encoded);
     }
   }
 
