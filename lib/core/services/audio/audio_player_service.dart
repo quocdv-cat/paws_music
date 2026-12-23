@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../models/song.dart';
 import '../diagnostics/app_logger.dart';
+import '../youtube/sponsorblock_service.dart';
 import '../youtube/youtube_backend.dart';
 import '../youtube/youtube_music_service.dart';
 import '../youtube/youtube_stream_proxy.dart';
@@ -22,6 +23,40 @@ import 'replay_gain_parser.dart';
 enum RepeatMode { off, all, one }
 
 enum ShuffleMode { off, on }
+
+/// Immutable state for A-B section looping on the current track.
+@immutable
+class ABLoopState {
+  const ABLoopState({this.start, this.end});
+
+  final Duration? start;
+  final Duration? end;
+
+  bool get hasStart => start != null;
+  bool get isActive => start != null && end != null && end! > start!;
+
+  ABLoopState copyWith({
+    Duration? start,
+    Duration? end,
+    bool clearEnd = false,
+  }) {
+    return ABLoopState(
+      start: start ?? this.start,
+      end: clearEnd ? null : (end ?? this.end),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ABLoopState &&
+          runtimeType == other.runtimeType &&
+          start == other.start &&
+          end == other.end;
+
+  @override
+  int get hashCode => Object.hash(start, end);
+}
 
 /// Opt-in configuration for gentle volume fade-out / fade-in transitions
 /// across track switches. Disabled by default to preserve deterministic
@@ -206,6 +241,18 @@ class AudioPlayerService {
   Stream<bool> get enableNotificationStream =>
       _enableNotificationController.stream.distinct();
 
+  final _abLoopController =
+      BehaviorSubject<ABLoopState>.seeded(const ABLoopState());
+  Stream<ABLoopState> get abLoopStream => _abLoopController.stream.distinct();
+  ABLoopState get abLoopState => _abLoopController.value;
+
+  final _sponsorSegmentsController =
+      BehaviorSubject<List<SponsorSegment>>.seeded(const []);
+  Stream<List<SponsorSegment>> get sponsorSegmentsStream =>
+      _sponsorSegmentsController.stream;
+  List<SponsorSegment> get currentSponsorSegments =>
+      _sponsorSegmentsController.value;
+
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   bool _isDisposed = false;
 
@@ -242,6 +289,14 @@ class AudioPlayerService {
   bool _autoPlay = true;
   bool _enableNotification = true;
   bool _gaplessPlayback = true;
+  bool _skipSilenceEnabled = false;
+  bool _sponsorBlockEnabled = false;
+  DateTime? _lastAbLoopSeekAt;
+  SponsorBlockService? _ownedSponsorBlockService;
+  @visibleForTesting
+  SponsorBlockService? sponsorBlockServiceOverride;
+  String? _sponsorSegmentsSongId;
+  final Set<String> _skippedSponsorUuids = {};
   int _crossfadeSeconds = 0;
   AudioCrossfadeConfig _crossfadeConfig = const AudioCrossfadeConfig();
   bool _volumeNormalization = false;
@@ -407,6 +462,8 @@ class AudioPlayerService {
   static const _keyAdvSpeed = 'adv_playback_speed';
   static const _keyAdvPitch = 'adv_playback_pitch';
   static const _keyAdvGapless = 'adv_gapless_playback';
+  static const _keyAdvSkipSilence = 'adv_skip_silence';
+  static const _keyAdvSponsorBlock = 'adv_sponsor_block';
   static const _keyAdvCrossfade = 'adv_crossfade_seconds';
   static const _keyAdvVolumeNorm = 'adv_volume_normalization';
   static const _keyAdvReplayGainMode = 'adv_replay_gain_mode';
@@ -419,6 +476,8 @@ class AudioPlayerService {
   bool get resumePlayback => _resumePlayback;
   bool get enableNotification => _enableNotification;
   bool get gaplessPlayback => _gaplessPlayback;
+  bool get skipSilenceEnabled => _skipSilenceEnabled;
+  bool get sponsorBlockEnabled => _sponsorBlockEnabled;
   bool get hasUserInteraction => _hasUserInteraction;
   bool get restoredWasPlayingOnStartup => _restoredWasPlaying;
   ReplayGainMode get replayGainMode => _effectiveReplayGainMode;
@@ -524,6 +583,11 @@ class AudioPlayerService {
       _pendingEqualizerState = null;
       _hasDeferredEqualizerApply = false;
     }
+  }
+
+  @visibleForTesting
+  void handlePositionUpdateForTest(Duration pos) {
+    _onPlaybackPositionUpdate(pos);
   }
 
   @visibleForTesting
@@ -808,6 +872,8 @@ class AudioPlayerService {
                 _lastPositionPersistMs = -1;
                 _hasCrossfadeTriggeredForCurrentLoad = false;
                 _proactiveSmartQueueAttemptedForLoad = false;
+                clearABLoop();
+                unawaited(_loadSponsorSegmentsForSong(nextSong));
                 _emitState(
                   _stateController.value.copyWith(
                     currentSong: nextSong,
@@ -952,6 +1018,13 @@ class AudioPlayerService {
         }
 
         _gaplessPlayback = prefs.getBool(_keyAdvGapless) ?? true;
+        _skipSilenceEnabled = prefs.getBool(_keyAdvSkipSilence) ?? false;
+        _sponsorBlockEnabled = prefs.getBool(_keyAdvSponsorBlock) ?? false;
+        if (_skipSilenceEnabled) {
+          try {
+            await _player.setSkipSilenceEnabled(true);
+          } catch (_) {}
+        }
         _volumeNormalization = prefs.getBool(_keyAdvVolumeNorm) ?? false;
         final rgStr = prefs.getString(_keyAdvReplayGainMode);
         if (rgStr != null) {
@@ -1475,6 +1548,8 @@ class AudioPlayerService {
     _wasPlayingBeforeInterruption = false;
     _pendingRestorePositionMs = null;
     _isDucking = false;
+    clearABLoop();
+    _clearSponsorSegments();
     try {
       await _player.stop();
     } catch (_) {}
@@ -1651,12 +1726,133 @@ class AudioPlayerService {
     await _applyEffectiveVolumeAndLoudness();
   }
 
+  Future<void> setSkipSilenceEnabled(bool enabled) async {
+    _skipSilenceEnabled = enabled;
+    try {
+      await _player.setSkipSilenceEnabled(enabled);
+    } catch (_) {
+      // Ignored on platforms where native skip-silence isn't supported.
+    }
+  }
+
+  Future<void> setSponsorBlockEnabled(bool enabled) async {
+    _sponsorBlockEnabled = enabled;
+    if (!enabled) {
+      _clearSponsorSegments();
+      return;
+    }
+    final currentSong = _stateController.value.currentSong;
+    if (currentSong != null) {
+      await _loadSponsorSegmentsForSong(currentSong);
+    }
+  }
+
+  void _clearSponsorSegments() {
+    _sponsorSegmentsSongId = null;
+    _skippedSponsorUuids.clear();
+    if (!_isDisposed &&
+        !_sponsorSegmentsController.isClosed &&
+        _sponsorSegmentsController.value.isNotEmpty) {
+      _sponsorSegmentsController.add(const []);
+    }
+  }
+
+  SponsorBlockService _effectiveSponsorBlockService() {
+    final override = sponsorBlockServiceOverride;
+    if (override != null) return override;
+    return _ownedSponsorBlockService ??= SponsorBlockService();
+  }
+
+  Future<void> _loadSponsorSegmentsForSong(Song song) async {
+    _clearSponsorSegments();
+    _sponsorSegmentsSongId = song.id;
+    if (!_sponsorBlockEnabled || _isDisposed) return;
+
+    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    if (videoId == null || videoId.isEmpty) return;
+
+    if (Platform.environment.containsKey('FLUTTER_TEST') &&
+        sponsorBlockServiceOverride == null) {
+      return;
+    }
+
+    final segments =
+        await _effectiveSponsorBlockService().fetchSegments(videoId);
+    if (_isDisposed ||
+        !_sponsorBlockEnabled ||
+        _sponsorSegmentsSongId != song.id ||
+        _sponsorSegmentsController.isClosed) {
+      return;
+    }
+    _sponsorSegmentsController.add(segments);
+  }
+
+  void setABLoopStart([Duration? position]) {
+    final rawPos = position ?? _stateController.value.position;
+    final start = rawPos.isNegative ? Duration.zero : rawPos;
+    final currentEnd = _abLoopController.value.end;
+    final next = ABLoopState(
+      start: start,
+      end: (currentEnd != null && currentEnd > start) ? currentEnd : null,
+    );
+    _lastAbLoopSeekAt = null;
+    if (!_isDisposed && !_abLoopController.isClosed) {
+      _abLoopController.add(next);
+    }
+  }
+
+  void setABLoopEnd([Duration? position]) {
+    final start = _abLoopController.value.start;
+    if (start == null) return;
+    final rawPos = position ?? _stateController.value.position;
+    final minEnd = start + const Duration(milliseconds: 500);
+    if (rawPos < minEnd) return;
+    final next = ABLoopState(start: start, end: rawPos);
+    _lastAbLoopSeekAt = null;
+    if (!_isDisposed && !_abLoopController.isClosed) {
+      _abLoopController.add(next);
+    }
+    if (_stateController.value.position >= rawPos) {
+      _lastAbLoopSeekAt = DateTime.now();
+      unawaited(seek(start));
+    }
+  }
+
+  void toggleABLoopStep([Duration? position]) {
+    final current = _abLoopController.value;
+    final pos = position ?? _stateController.value.position;
+    if (!current.hasStart) {
+      setABLoopStart(pos);
+      return;
+    }
+    if (!current.isActive) {
+      if (pos >= current.start! + const Duration(milliseconds: 500)) {
+        setABLoopEnd(pos);
+      } else {
+        clearABLoop();
+      }
+      return;
+    }
+    clearABLoop();
+  }
+
+  void clearABLoop() {
+    _lastAbLoopSeekAt = null;
+    if (!_isDisposed &&
+        !_abLoopController.isClosed &&
+        (_abLoopController.value.start != null ||
+            _abLoopController.value.end != null)) {
+      _abLoopController.add(const ABLoopState());
+    }
+  }
+
   Future<void> applyAdvancedSettings({
     int? crossfadeSeconds,
     bool? volumeNormalization,
     double? playbackSpeed,
     double? pitch,
     bool? gaplessPlayback,
+    bool? skipSilence,
   }) async {
     var shouldSyncWindow = false;
     if (gaplessPlayback != null) {
@@ -1703,6 +1899,9 @@ class AudioPlayerService {
     }
     if (pitch != null) {
       await setPitch(pitch);
+    }
+    if (skipSilence != null) {
+      await setSkipSilenceEnabled(skipSilence);
     }
   }
 
@@ -2199,6 +2398,8 @@ class AudioPlayerService {
     _wasPlayingBeforeInterruption = false;
     _pendingRestorePositionMs = null;
     _isDucking = false;
+    clearABLoop();
+    _clearSponsorSegments();
     _activeWindowSlot = 0;
     _activeWindowLength = 0;
     _windowQueueIndices = const [];
@@ -2628,6 +2829,8 @@ class AudioPlayerService {
     // Reset ReplayGain state for incoming track until resolved asynchronously.
     _currentReplayGainDb = 0.0;
     _currentReplayGainMultiplier = 1.0;
+    clearABLoop();
+    unawaited(_loadSponsorSegmentsForSong(song));
 
     // Reset position immediately on track switch (M-15)
     _emitState(
@@ -3097,6 +3300,38 @@ class AudioPlayerService {
     if (_isDisposed) return;
     final s = _stateController.value;
     final dur = s.duration;
+
+    // A-B section loop takes precedence over SponsorBlock and crossfade.
+    final ab = _abLoopController.value;
+    if (ab.isActive && pos >= ab.end!) {
+      final now = DateTime.now();
+      if (_lastAbLoopSeekAt == null ||
+          now.difference(_lastAbLoopSeekAt!) >
+              const Duration(milliseconds: 350)) {
+        _lastAbLoopSeekAt = now;
+        unawaited(seek(ab.start!));
+      }
+      return;
+    }
+
+    // SponsorBlock privacy-preserving auto-skip for non-music segments.
+    if (_sponsorBlockEnabled &&
+        !ab.isActive &&
+        s.isPlaying &&
+        _sponsorSegmentsController.value.isNotEmpty) {
+      for (final seg in _sponsorSegmentsController.value) {
+        if (_skippedSponsorUuids.contains(seg.uuid)) continue;
+        if (pos >= seg.start &&
+            pos < seg.end - const Duration(milliseconds: 300)) {
+          _skippedSponsorUuids.add(seg.uuid);
+          final target =
+              (dur > Duration.zero && seg.end > dur) ? dur : seg.end;
+          unawaited(seek(target));
+          return;
+        }
+      }
+    }
+
     if (dur <= const Duration(seconds: 2)) return;
 
     // Proactive Smart Queue lookahead near end of non-repeating queue.
@@ -4022,5 +4257,9 @@ class AudioPlayerService {
     _effectsStatusController.close();
     _equalizerDeviceParamsController.close();
     _enableNotificationController.close();
+    _abLoopController.close();
+    _sponsorSegmentsController.close();
+    _ownedSponsorBlockService?.close();
+    _ownedSponsorBlockService = null;
   }
 }

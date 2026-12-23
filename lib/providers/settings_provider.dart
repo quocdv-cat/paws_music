@@ -134,6 +134,13 @@ class AppearanceSettingsNotifier extends AsyncNotifier<AppearanceSettings> {
     final current = state.value ?? const AppearanceSettings();
     await updateSettings(current.copyWith(backgroundBlurIntensity: intensity));
   }
+
+  Future<void> toggleAnimatedArtwork() async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(
+      current.copyWith(animatedArtwork: !current.animatedArtwork),
+    );
+  }
 }
 
 final appearanceSettingsProvider =

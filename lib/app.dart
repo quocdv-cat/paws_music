@@ -11,6 +11,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
 import 'core/services/audio/audio_player_service.dart';
+import 'core/services/audio/paws_audio_handler.dart';
 import 'core/services/youtube/youtube_auth_service.dart';
 import 'core/services/youtube/youtube_backend.dart';
 import 'core/services/youtube/youtube_innertube_service.dart';
@@ -208,7 +209,11 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
       };
       await playerService.ensureInitialized();
       if (!mounted) return;
+      PawsMediaSessionService.attachBrowseDelegate(
+        _RepositoryMediaBrowseDelegate(ref),
+      );
       ref.read(playbackTrackerProvider);
+      ref.read(discordRpcServiceProvider);
       unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
 
       final settings =
@@ -470,5 +475,68 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
       themeMode: themeMode,
       routerConfig: AppRouter.router,
     );
+  }
+}
+
+class _RepositoryMediaBrowseDelegate implements PawsMediaBrowseDelegate {
+  const _RepositoryMediaBrowseDelegate(this.ref);
+
+  final WidgetRef ref;
+
+  @override
+  Future<List<Song>> getRecentSongs({int limit = 25}) {
+    return ref
+        .read(historyRepositoryProvider)
+        .getUniqueRecentlyPlayedSongs(limit: limit);
+  }
+
+  @override
+  Future<List<Song>> getFavoriteSongs({int limit = 50}) async {
+    final songs = await ref.read(favoritesRepositoryProvider).getFavoriteSongs();
+    return songs.length > limit ? songs.sublist(0, limit) : songs;
+  }
+
+  @override
+  Future<List<Song>> getLocalSongs({int limit = 50}) {
+    return ref.read(songRepositoryProvider).getSongsPage(
+          offset: 0,
+          limit: limit,
+        );
+  }
+
+  @override
+  Future<List<PawsBrowsePlaylist>> getPlaylists() async {
+    final repo = ref.read(playlistRepositoryProvider);
+    final playlists = await repo.getAllPlaylists();
+    final result = <PawsBrowsePlaylist>[];
+    for (final pl in playlists) {
+      final count = await repo.getPlaylistSongCount(pl.id);
+      result.add(
+        PawsBrowsePlaylist(id: pl.id, name: pl.name, songCount: count),
+      );
+    }
+    return result;
+  }
+
+  @override
+  Future<List<Song>> getPlaylistSongs(String playlistId) async {
+    final data = await ref
+        .read(playlistRepositoryProvider)
+        .getPlaylistWithSongs(playlistId);
+    return data?.songs ?? const <Song>[];
+  }
+
+  @override
+  Future<List<Song>> searchSongs(String query, {int limit = 25}) {
+    return ref.read(songRepositoryProvider).searchSongsPage(
+          query: query,
+          offset: 0,
+          limit: limit,
+        );
+  }
+
+  @override
+  Future<Song?> getSongById(String songId) {
+    return ref.read(songRepositoryProvider).getSongById(songId);
   }
 }

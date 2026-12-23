@@ -10,6 +10,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [1.8.8+20] — 2026-12-23
+
+### Added
+- **Wave 1 Audio, Lyrics & Playback Upgrades (clean-room inspired by Mochy-Music & MorpheApp):**
+  - **Non-DRC Audio Prioritization:** Added `YouTubeMusicService.isDrcAudioFormat(...)` (`isDrc` flag + `xtags` markers) and `YouTubeBackend.setPreferNonDrcAudio(...)` so original non-DRC audio streams are preferred while gracefully falling back to DRC when needed.
+  - **Multi-Provider Word-Synced Lyrics Aggregator:** Added dependency-free `TtmlParser` and `LyricsAggregatorService` (LyricsPlus with mirror → BetterLyrics TTML → SimpMusic Lyrics by `videoId` → LRCLib fallback), keeping `LyricsRepository` backward compatible when `LrcLibService` is injected.
+  - **Native Skip Silence & A-B Section Loop:** Added `ABLoopState` / `toggleABLoopStep` / `clearABLoop` with seekbar overlay markers and pill chip in `PlayerProgressBar`, plus native `just_audio` `setSkipSilenceEnabled` controls in `PlayerEffectsTab` and Settings.
+  - **Privacy-Preserving SponsorBlock Auto-Skip:** Added `SponsorBlockService` using 4-hex-char SHA-256 video ID hash prefixes (`/api/skipSegments/<prefix>`), seekbar segment overlay bars, and one-shot per-UUID auto-skip in `AudioPlayerService`.
+  - Grouped new playback toggles cleanly under **Audio & YouTube Enhancements** in `SettingsScreen` (`_openPlaybackPage`).
+- **Wave 2 Discovery, Visuals, Car & Social Upgrades:**
+  - **Lyrics Romanization & Translation:** Added offline `LyricsRomanizer` (Hangul, Hiragana/Katakana, Cyrillic) and batched/cached `LyricsTranslationService`, wired into `LyricsMotionEngine`, `PlayerLyricsTab`, and `LyricsScreen` with an Off / Romaji / Translate cycle button.
+  - **Smart Auto-Downloads:** Added `SmartDownloadScorer` / `SmartDownloadService` (engagement + recency scoring, safe quota eviction scoped strictly to managed smart downloads without touching manual downloads) and UI under **Downloads & Storage**.
+  - **Animated Artwork Canvas:** Added opt-in `AnimatedArtworkCanvas` and `AnimatedArtworkMotionWrapper` (`animatedArtwork = false` default, auto-stops when paused or `reduceMotion` is active) with toggle under **Glass & Appearance**.
+  - **Android Auto Media Browse Tree & Voice Search:** Added `android/app/src/main/res/xml/automotive_app_desc.xml`, `com.google.android.gms.car.application` manifest metadata, and `getChildren`/`playFromMediaId`/`search`/`playFromSearch` in `PawsAudioHandler` wired via `_RepositoryMediaBrowseDelegate`.
+  - **Discord Rich Presence (Opt-In):** Added `DiscordRpcService` speaking Discord Gateway v10 WebSocket with user token persisted strictly in `SecureSessionStore` (never `SharedPreferences` or logs), configured under **Scrobbling**.
+- **Regression Coverage:**
+  - Added `test/mochy_morphe_upgrades_test.dart` (15 tests) and `test/wave2_mochy_morphe_test.dart` (12 tests), bringing the Flutter suite to 531 tests.
+
+---
+
 ## [1.8.7+19] — 2026-12-20
 
 ### Added

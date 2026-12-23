@@ -415,6 +415,7 @@ class _FakePlayerService implements AudioPlayerService {
     double? playbackSpeed,
     double? pitch,
     bool? gaplessPlayback,
+    bool? skipSilence,
   }) async {
     var next = _subject.value;
     if (playbackSpeed != null) next = next.copyWith(speed: playbackSpeed);

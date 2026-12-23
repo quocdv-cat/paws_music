@@ -44,6 +44,7 @@ class LyricsMotionEngine extends StatefulWidget {
     this.syncPillLabel = 'Sync',
     this.syncPillBottomOffset = 16,
     this.syncPillAlignment = Alignment.bottomLeft,
+    this.secondaryLines,
   });
 
   final ParsedLyrics lyrics;
@@ -64,6 +65,7 @@ class LyricsMotionEngine extends StatefulWidget {
   final String syncPillLabel;
   final double syncPillBottomOffset;
   final AlignmentGeometry syncPillAlignment;
+  final List<String?>? secondaryLines;
 
   @override
   State<LyricsMotionEngine> createState() => _LyricsMotionEngineState();
@@ -352,6 +354,11 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                     trackDuration: widget.trackDuration,
                   );
 
+                  final secondaryText = (widget.secondaryLines != null &&
+                          index < widget.secondaryLines!.length)
+                      ? widget.secondaryLines![index]
+                      : null;
+
                   return RepaintBoundary(
                     key: _keyForLine(index),
                     child: _LyricLineRow(
@@ -369,6 +376,7 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                       animationSpeed: widget.animationSpeed.clamp(0.7, 1.4),
                       karaokeFocusMode: widget.karaokeFocusMode,
                       immersiveLightText: widget.immersiveLightText,
+                      secondaryText: secondaryText,
                       onTap: widget.onTapLine == null
                           ? null
                           : () => widget.onTapLine!(line),
@@ -439,20 +447,44 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
       itemCount: widget.lyrics.lines.length,
       itemBuilder: (context, index) {
         final line = widget.lyrics.lines[index];
+        final secondaryText = (widget.secondaryLines != null &&
+                index < widget.secondaryLines!.length)
+            ? widget.secondaryLines![index]
+            : null;
+        final mainText = Text(
+          line.text,
+          textAlign: TextAlign.left,
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            height: 1.45,
+            letterSpacing: -0.2,
+            color: baseColor.withValues(alpha: 0.90),
+          ),
+        );
         return RepaintBoundary(
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              line.text,
-              textAlign: TextAlign.left,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                height: 1.45,
-                letterSpacing: -0.2,
-                color: baseColor.withValues(alpha: 0.90),
-              ),
-            ),
+            child: (secondaryText != null && secondaryText.trim().isNotEmpty)
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      mainText,
+                      const SizedBox(height: 4),
+                      Text(
+                        secondaryText,
+                        textAlign: TextAlign.left,
+                        style: TextStyle(
+                          fontSize: 13.0,
+                          fontWeight: FontWeight.w500,
+                          height: 1.32,
+                          color: baseColor.withValues(alpha: 0.62),
+                        ),
+                      ),
+                    ],
+                  )
+                : mainText,
           ),
         );
       },
@@ -476,6 +508,7 @@ class _LyricLineRow extends StatelessWidget {
     required this.animationSpeed,
     required this.karaokeFocusMode,
     required this.immersiveLightText,
+    this.secondaryText,
     this.onTap,
   });
 
@@ -494,6 +527,7 @@ class _LyricLineRow extends StatelessWidget {
   final double animationSpeed;
   final bool karaokeFocusMode;
   final bool immersiveLightText;
+  final String? secondaryText;
   final VoidCallback? onTap;
 
   @override
@@ -583,6 +617,27 @@ class _LyricLineRow extends StatelessWidget {
           letterSpacing: -0.3,
           color: inactiveColor,
         ),
+      );
+    }
+
+    if (secondaryText != null && secondaryText!.trim().isNotEmpty) {
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          content,
+          const SizedBox(height: 4),
+          Text(
+            secondaryText!,
+            textAlign: TextAlign.left,
+            style: TextStyle(
+              fontSize: isActive ? 14.0 : 12.5,
+              fontWeight: FontWeight.w500,
+              height: 1.32,
+              color: baseColor.withValues(alpha: isActive ? 0.78 : 0.56),
+            ),
+          ),
+        ],
       );
     }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,13 +8,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/services/audio/equalizer_service.dart';
 import '../core/services/audio/native_audio_effects_service.dart';
 import '../core/services/audio/replay_gain_parser.dart';
+import '../core/services/music/smart_download_service.dart';
+import '../core/services/youtube/youtube_backend.dart';
 import '../models/song.dart';
 
 export '../core/services/audio/replay_gain_parser.dart' show ReplayGainMode;
+export '../core/services/music/smart_download_service.dart'
+    show SmartDownloadConfig, SmartDownloadSyncResult;
 import '../repositories/history_repository.dart';
 import 'database_provider.dart';
 import 'discovery_provider.dart';
 import 'library_provider.dart';
+import 'online_music_provider.dart';
 import 'player_provider.dart';
 
 // ==================== Equalizer Provider ====================
@@ -422,6 +428,9 @@ class AdvancedPlaybackSettings {
     this.volumeNormalization = false,
     this.replayGainMode = ReplayGainMode.off,
     this.smartQueueEnabled = false,
+    this.skipSilence = false,
+    this.preferNonDrcAudio = true,
+    this.sponsorBlockEnabled = false,
   });
 
   final double playbackSpeed;
@@ -431,6 +440,9 @@ class AdvancedPlaybackSettings {
   final bool volumeNormalization;
   final ReplayGainMode replayGainMode;
   final bool smartQueueEnabled;
+  final bool skipSilence;
+  final bool preferNonDrcAudio;
+  final bool sponsorBlockEnabled;
 
   AdvancedPlaybackSettings copyWith({
     double? playbackSpeed,
@@ -440,6 +452,9 @@ class AdvancedPlaybackSettings {
     bool? volumeNormalization,
     ReplayGainMode? replayGainMode,
     bool? smartQueueEnabled,
+    bool? skipSilence,
+    bool? preferNonDrcAudio,
+    bool? sponsorBlockEnabled,
   }) {
     final resolvedMode = replayGainMode ??
         (volumeNormalization == null
@@ -461,6 +476,9 @@ class AdvancedPlaybackSettings {
       volumeNormalization: resolvedNorm,
       replayGainMode: resolvedMode,
       smartQueueEnabled: smartQueueEnabled ?? this.smartQueueEnabled,
+      skipSilence: skipSilence ?? this.skipSilence,
+      preferNonDrcAudio: preferNonDrcAudio ?? this.preferNonDrcAudio,
+      sponsorBlockEnabled: sponsorBlockEnabled ?? this.sponsorBlockEnabled,
     );
   }
 }
@@ -473,6 +491,9 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
   static const _keyVolumeNorm = 'adv_volume_normalization';
   static const _keyReplayGainMode = 'adv_replay_gain_mode';
   static const _keySmartQueue = 'adv_smart_queue_enabled';
+  static const _keySkipSilence = 'adv_skip_silence';
+  static const _keyPreferNonDrc = 'adv_prefer_non_drc_audio';
+  static const _keySponsorBlock = 'adv_sponsor_block';
 
   bool _hasUserMutation = false;
   bool _disposed = false;
@@ -508,6 +529,9 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
           : (volumeNorm ? ReplayGainMode.track : ReplayGainMode.off);
       volumeNorm = replayGainMode != ReplayGainMode.off;
       final smartQueue = prefs.getBool(_keySmartQueue) ?? false;
+      final skipSilence = prefs.getBool(_keySkipSilence) ?? false;
+      final preferNonDrc = prefs.getBool(_keyPreferNonDrc) ?? true;
+      final sponsorBlock = prefs.getBool(_keySponsorBlock) ?? false;
 
       final loaded = AdvancedPlaybackSettings(
         playbackSpeed: speed,
@@ -517,6 +541,9 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
         volumeNormalization: volumeNorm,
         replayGainMode: replayGainMode,
         smartQueueEnabled: smartQueue,
+        skipSilence: skipSilence,
+        preferNonDrcAudio: preferNonDrc,
+        sponsorBlockEnabled: sponsorBlock,
       );
       if (_disposed || _hasUserMutation) return;
       state = loaded;
@@ -528,9 +555,12 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
         playbackSpeed: speed,
         pitch: pitch,
         gaplessPlayback: gapless,
+        skipSilence: skipSilence,
       );
       await playerSvc.setReplayGainMode(replayGainMode);
       await playerSvc.setSmartQueueEnabled(smartQueue);
+      await playerSvc.setSponsorBlockEnabled(sponsorBlock);
+      YouTubeBackend.instance.setPreferNonDrcAudio(preferNonDrc);
     } catch (_) {}
   }
 
@@ -544,6 +574,9 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
       await prefs.setBool(_keyVolumeNorm, settings.volumeNormalization);
       await prefs.setString(_keyReplayGainMode, settings.replayGainMode.name);
       await prefs.setBool(_keySmartQueue, settings.smartQueueEnabled);
+      await prefs.setBool(_keySkipSilence, settings.skipSilence);
+      await prefs.setBool(_keyPreferNonDrc, settings.preferNonDrcAudio);
+      await prefs.setBool(_keySponsorBlock, settings.sponsorBlockEnabled);
     } catch (_) {}
   }
 
@@ -615,9 +648,139 @@ class AdvancedPlaybackNotifier extends Notifier<AdvancedPlaybackSettings> {
     );
     unawaited(_persist(state));
   }
+
+  void toggleSkipSilence() {
+    setSkipSilenceEnabled(!state.skipSilence);
+  }
+
+  void setSkipSilenceEnabled(bool enabled) {
+    _hasUserMutation = true;
+    state = state.copyWith(skipSilence: enabled);
+    unawaited(
+      ref.read(audioPlayerServiceProvider).setSkipSilenceEnabled(enabled),
+    );
+    unawaited(_persist(state));
+  }
+
+  void togglePreferNonDrcAudio() {
+    setPreferNonDrcAudio(!state.preferNonDrcAudio);
+  }
+
+  void setPreferNonDrcAudio(bool enabled) {
+    _hasUserMutation = true;
+    state = state.copyWith(preferNonDrcAudio: enabled);
+    YouTubeBackend.instance.setPreferNonDrcAudio(enabled);
+    unawaited(_persist(state));
+  }
+
+  void toggleSponsorBlock() {
+    setSponsorBlockEnabled(!state.sponsorBlockEnabled);
+  }
+
+  void setSponsorBlockEnabled(bool enabled) {
+    _hasUserMutation = true;
+    state = state.copyWith(sponsorBlockEnabled: enabled);
+    unawaited(
+      ref.read(audioPlayerServiceProvider).setSponsorBlockEnabled(enabled),
+    );
+    unawaited(_persist(state));
+  }
 }
 
 final advancedPlaybackSettingsProvider =
     NotifierProvider<AdvancedPlaybackNotifier, AdvancedPlaybackSettings>(
   AdvancedPlaybackNotifier.new,
 );
+
+// ==================== Smart Auto-Downloads ====================
+
+class SmartDownloadConfigNotifier extends Notifier<SmartDownloadConfig> {
+  bool _hasMutation = false;
+  bool _disposed = false;
+
+  @override
+  SmartDownloadConfig build() {
+    _disposed = false;
+    _hasMutation = false;
+    ref.onDispose(() => _disposed = true);
+    unawaited(_load());
+    return const SmartDownloadConfig();
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_disposed || _hasMutation) return;
+      final loaded = SmartDownloadConfig(
+        enabled: prefs.getBool(SmartDownloadService.keyEnabled) ?? false,
+        maxTracks:
+            (prefs.getInt(SmartDownloadService.keyMaxTracks) ?? 25).clamp(5, 200),
+        maxQuotaMb: (prefs.getInt(SmartDownloadService.keyMaxQuotaMb) ?? 512)
+            .clamp(64, 4096),
+      );
+      if (_disposed || _hasMutation) return;
+      state = loaded;
+    } catch (_) {}
+  }
+
+  Future<void> _persist(SmartDownloadConfig config) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(SmartDownloadService.keyEnabled, config.enabled);
+      await prefs.setInt(SmartDownloadService.keyMaxTracks, config.maxTracks);
+      await prefs.setInt(SmartDownloadService.keyMaxQuotaMb, config.maxQuotaMb);
+    } catch (_) {}
+  }
+
+  void toggleEnabled() {
+    _hasMutation = true;
+    final next = state.copyWith(enabled: !state.enabled);
+    state = next;
+    unawaited(_persist(next));
+  }
+
+  void setMaxTracks(int count) {
+    _hasMutation = true;
+    final next = state.copyWith(maxTracks: count);
+    state = next;
+    unawaited(_persist(next));
+  }
+
+  void setMaxQuotaMb(int mb) {
+    _hasMutation = true;
+    final next = state.copyWith(maxQuotaMb: mb);
+    state = next;
+    unawaited(_persist(next));
+  }
+}
+
+final smartDownloadConfigProvider =
+    NotifierProvider<SmartDownloadConfigNotifier, SmartDownloadConfig>(
+  SmartDownloadConfigNotifier.new,
+);
+
+final smartDownloadServiceProvider = Provider<SmartDownloadService>((ref) {
+  final songRepo = ref.watch(songRepositoryProvider);
+  final backend = ref.watch(youtubeBackendProvider);
+  return SmartDownloadService(
+    loadAllSongs: () => songRepo.getAllSongs(),
+    loadDownloadedSongs: () => songRepo.getDownloadedSongs(),
+    downloadTrack: (song) async {
+      final saved = await backend.downloadToLocal(song);
+      await songRepo.upsertSongs([saved]);
+      return saved;
+    },
+    deleteDownloadedTrack: (song) async {
+      await songRepo.deleteSong(song.id);
+      if (song.filePath.contains('/downloads/') ||
+          song.filePath.contains('\\downloads\\')) {
+        try {
+          final file = File(song.filePath);
+          if (await file.exists()) {
+            await file.delete();
+          }
+        } catch (_) {}
+      }
+    },
+  );
+});

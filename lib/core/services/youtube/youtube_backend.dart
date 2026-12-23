@@ -764,6 +764,15 @@ class YouTubeBackend {
     }
   }
 
+  bool get preferNonDrcAudio => _musicService.preferNonDrcAudio;
+
+  void setPreferNonDrcAudio(bool enabled) {
+    if (_musicService.preferNonDrcAudio == enabled) return;
+    _musicService.preferNonDrcAudio = enabled;
+    _streamCache.clear();
+    _musicService.invalidateStreamCache();
+  }
+
   void invalidateStreamCache([String? videoId]) {
     if (videoId == null) {
       _streamCache.clear();

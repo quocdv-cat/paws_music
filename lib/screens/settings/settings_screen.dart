@@ -628,6 +628,7 @@ class SettingsScreen extends ConsumerWidget {
             ref.watch(playbackSettingsProvider).value ?? const PlaybackSettings();
         final advancedPlayback = ref.watch(advancedPlaybackSettingsProvider);
         final sleepTimerRemaining = ref.watch(sleepTimerRemainingProvider).value;
+        final isVi = strings.language == AppLanguage.vi;
 
         return [
           SwitchListTile(
@@ -725,6 +726,75 @@ class SettingsScreen extends ConsumerWidget {
               ref,
               advancedPlayback.playbackSpeed,
             ),
+          ),
+          ExpansionTile(
+            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+            title: Text(
+              isVi
+                  ? 'Âm thanh & YouTube nâng cao'
+                  : 'Audio & YouTube Enhancements',
+            ),
+            subtitle: Text(
+              [
+                if (advancedPlayback.preferNonDrcAudio) 'Non-DRC',
+                if (advancedPlayback.skipSilence)
+                  (isVi ? 'Bỏ lặng' : 'Skip Silence'),
+                if (advancedPlayback.sponsorBlockEnabled) 'SponsorBlock',
+              ].isEmpty
+                  ? (isVi ? 'Tắt' : 'Off')
+                  : [
+                      if (advancedPlayback.preferNonDrcAudio) 'Non-DRC',
+                      if (advancedPlayback.skipSilence)
+                        (isVi ? 'Bỏ lặng' : 'Skip Silence'),
+                      if (advancedPlayback.sponsorBlockEnabled) 'SponsorBlock',
+                    ].join(' · '),
+            ),
+            children: [
+              SwitchListTile(
+                title: Text(isVi ? 'Bỏ qua khoảng lặng' : 'Skip Silence'),
+                subtitle: Text(
+                  isVi
+                      ? 'Tự động bỏ qua các đoạn im lặng khi phát nhạc'
+                      : 'Automatically skip silent pauses during playback',
+                ),
+                value: advancedPlayback.skipSilence,
+                onChanged: (_) => ref
+                    .read(advancedPlaybackSettingsProvider.notifier)
+                    .toggleSkipSilence(),
+              ),
+              SwitchListTile(
+                title: Text(
+                  isVi
+                      ? 'Âm thanh gốc (Tắt DRC)'
+                      : 'Original Dynamic Range (Disable DRC)',
+                ),
+                subtitle: Text(
+                  isVi
+                      ? 'Ưu tiên luồng âm thanh YouTube không nén dải động (DRC)'
+                      : 'Prefer uncompressed non-DRC YouTube audio streams',
+                ),
+                value: advancedPlayback.preferNonDrcAudio,
+                onChanged: (_) => ref
+                    .read(advancedPlaybackSettingsProvider.notifier)
+                    .togglePreferNonDrcAudio(),
+              ),
+              SwitchListTile(
+                title: Text(
+                  isVi
+                      ? 'SponsorBlock (Bỏ qua đoạn ngoài nhạc)'
+                      : 'SponsorBlock (Skip Non-Music)',
+                ),
+                subtitle: Text(
+                  isVi
+                      ? 'Tự động bỏ qua đoạn nói chuyện, intro/outro trên YouTube'
+                      : 'Auto-skip non-music intros, outros & sponsors on YouTube',
+                ),
+                value: advancedPlayback.sponsorBlockEnabled,
+                onChanged: (_) => ref
+                    .read(advancedPlaybackSettingsProvider.notifier)
+                    .toggleSponsorBlock(),
+              ),
+            ],
           ),
           const Divider(),
           ListTile(
@@ -931,6 +1001,21 @@ class SettingsScreen extends ConsumerWidget {
                 .read(appearanceSettingsProvider.notifier)
                 .setBackgroundBlurIntensity(v),
           ),
+          SwitchListTile(
+            key: const ValueKey('settings_animated_artwork_switch'),
+            title: Text(
+              isVi ? 'Ảnh bìa chuyển động' : 'Animated Artwork Canvas',
+            ),
+            subtitle: Text(
+              isVi
+                  ? 'Hiệu ứng nền ambient và chuyển động nhẹ khi đang phát'
+                  : 'Subtle ambient backdrop and breathing cover motion while playing',
+            ),
+            value: appearance.animatedArtwork,
+            onChanged: (_) => ref
+                .read(appearanceSettingsProvider.notifier)
+                .toggleAnimatedArtwork(),
+          ),
         ];
       },
     );
@@ -1030,6 +1115,76 @@ class SettingsScreen extends ConsumerWidget {
             title: const Text('Restore from Backup'),
             subtitle: const Text('Import playlists & favorites from a JSON backup'),
             onTap: () => _importBackup(ctx, ref),
+          ),
+          const Divider(),
+          Builder(
+            builder: (smartCtx) {
+              final isVi = strings.language == AppLanguage.vi;
+              final smartConfig = ref.watch(smartDownloadConfigProvider);
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    key: const ValueKey('settings_smart_downloads_switch'),
+                    secondary: const Icon(Icons.downloading_rounded),
+                    title: Text(
+                      isVi ? 'Tự động tải thông minh' : 'Smart Auto-Downloads',
+                    ),
+                    subtitle: Text(
+                      isVi
+                          ? 'Lưu cache các bài YouTube nghe nhiều trong hạn mức'
+                          : 'Cache your top YouTube tracks within quota',
+                    ),
+                    value: smartConfig.enabled,
+                    onChanged: (_) => ref
+                        .read(smartDownloadConfigProvider.notifier)
+                        .toggleEnabled(),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.library_music_outlined),
+                    title: Text(
+                      isVi ? 'Giới hạn số bài thông minh' : 'Smart Cache Limit',
+                    ),
+                    subtitle: Text(
+                      isVi
+                          ? '${smartConfig.maxTracks} bài · ${smartConfig.maxQuotaMb} MB'
+                          : '${smartConfig.maxTracks} tracks · ${smartConfig.maxQuotaMb} MB',
+                    ),
+                    onTap: () {
+                      final next = smartConfig.maxTracks == 10
+                          ? 25
+                          : (smartConfig.maxTracks == 25 ? 50 : 10);
+                      ref
+                          .read(smartDownloadConfigProvider.notifier)
+                          .setMaxTracks(next);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.sync_alt_rounded),
+                    title: Text(
+                      isVi
+                          ? 'Đồng bộ tải thông minh ngay'
+                          : 'Sync Smart Downloads Now',
+                    ),
+                    onTap: () async {
+                      final result = await ref
+                          .read(smartDownloadServiceProvider)
+                          .syncNow(config: smartConfig);
+                      if (!smartCtx.mounted) return;
+                      ScaffoldMessenger.of(smartCtx).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            isVi
+                                ? 'Đã tải ${result.downloadedCount} · Đã dọn ${result.evictedCount}'
+                                : 'Downloaded ${result.downloadedCount} · Cleaned ${result.evictedCount}',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              );
+            },
           ),
         ];
       },
@@ -2253,9 +2408,11 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
   final _sessionKey = TextEditingController();
   final _username = TextEditingController();
   final _lbToken = TextEditingController();
+  final _discordToken = TextEditingController();
 
   bool _hasLastFm = false;
   bool _hasListenBrainz = false;
+  bool _hasDiscordToken = false;
   int _pending = 0;
   bool _flushing = false;
 
@@ -2272,17 +2429,21 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
     _sessionKey.dispose();
     _username.dispose();
     _lbToken.dispose();
+    _discordToken.dispose();
     super.dispose();
   }
 
   Future<void> _refresh() async {
     final service = ref.read(scrobbleServiceProvider);
+    final discord = ref.read(discordRpcServiceProvider);
     final creds = await service.loadCredentials();
     final pending = await service.pendingCount();
+    final hasDiscord = await discord.hasToken();
     if (!mounted) return;
     setState(() {
       _hasLastFm = creds.hasLastFm;
       _hasListenBrainz = creds.hasListenBrainz;
+      _hasDiscordToken = hasDiscord;
       _pending = pending;
       if (_username.text.isEmpty) _username.text = creds.username;
     });
@@ -2486,6 +2647,92 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
           onPressed: _flushing ? null : _flush,
           icon: const Icon(Icons.sync_rounded),
           label: const Text('Flush Offline Queue'),
+        ),
+        const Divider(height: 32),
+        Builder(
+          builder: (discordCtx) {
+            final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
+            final discordEnabled = ref.watch(discordRpcEnabledProvider);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Discord Rich Presence',
+                  style: theme.textTheme.titleMedium,
+                ),
+                SwitchListTile(
+                  key: const ValueKey('settings_discord_rpc_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    isVi ? 'Bật Discord Rich Presence' : 'Enable Discord Rich Presence',
+                  ),
+                  subtitle: Text(
+                    _hasDiscordToken
+                        ? (isVi
+                            ? 'Token đã lưu bảo mật'
+                            : 'Token stored securely')
+                        : (isVi ? 'Chưa cấu hình' : 'Not configured'),
+                  ),
+                  value: discordEnabled,
+                  onChanged: (v) =>
+                      ref.read(discordRpcEnabledProvider.notifier).setEnabled(v),
+                ),
+                _secretField(
+                  _discordToken,
+                  isVi ? 'Discord user token' : 'Discord user token',
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () async {
+                          final value = _discordToken.text.trim();
+                          if (value.isEmpty) {
+                            _toast(
+                              isVi
+                                  ? 'Vui lòng nhập token'
+                                  : 'Discord token is required',
+                            );
+                            return;
+                          }
+                          await ref
+                              .read(discordRpcServiceProvider)
+                              .saveToken(value);
+                          _discordToken.clear();
+                          await _refresh();
+                          _toast(
+                            isVi
+                                ? 'Đã lưu token Discord bảo mật'
+                                : 'Discord token saved securely',
+                          );
+                        },
+                        child: Text(isVi ? 'Lưu token' : 'Save token'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _hasDiscordToken
+                            ? () async {
+                                await ref
+                                    .read(discordRpcServiceProvider)
+                                    .clearToken();
+                                await _refresh();
+                                _toast(
+                                  isVi
+                                      ? 'Đã xóa token Discord'
+                                      : 'Discord token cleared',
+                                );
+                              }
+                            : null,
+                        child: Text(isVi ? 'Xóa' : 'Clear'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
       ],
     );

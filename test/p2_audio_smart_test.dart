@@ -826,6 +826,7 @@ void main() {
       );
 
       await tester.scrollUntilVisible(find.text('ReplayGain Mode'), -200);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('ReplayGain Mode'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Album Gain'));

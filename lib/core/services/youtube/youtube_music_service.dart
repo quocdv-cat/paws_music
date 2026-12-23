@@ -314,6 +314,14 @@ class YouTubeMusicService {
   final Duration awaitReadyPollInterval;
   final Duration awaitReadyTimeout;
 
+  /// Protobuf byte sequence `\x03drc\x12\x011` inside base64url `xtags`.
+  static const List<int> _drcXtagsMarker = <int>[
+    0x03, 0x64, 0x72, 0x63, // \x03drc
+    0x12, 0x01, 0x31, // \x12\x011
+  ];
+
+  bool preferNonDrcAudio = true;
+
   String? _visitorData;
   DateTime? _visitorDataExpiresAt;
 
@@ -549,9 +557,51 @@ class YouTubeMusicService {
     return null;
   }
 
-  static List<Map<String, dynamic>> _prioritizeOriginalAudio(
-    Iterable<Map<String, dynamic>> formats,
+  /// Returns true when an `adaptiveFormats` entry uses YouTube's dynamic range
+  /// compression (DRC), detected via `isDrc: true` or `xtags` markers.
+  static bool isDrcAudioFormat(Map<String, dynamic> format) {
+    if (format['isDrc'] == true) return true;
+    final rawXtags = (format['xtags'] as String?)?.trim() ?? '';
+    if (rawXtags.isEmpty) return false;
+    final lowerXtags = rawXtags.toLowerCase();
+    if (lowerXtags.contains('drc=1') || lowerXtags.contains('drc:1')) {
+      return true;
+    }
+    final stripped = rawXtags.replaceAll('=', '');
+    final remainder = stripped.length % 4;
+    if (remainder == 1) return false;
+    final normalized = remainder == 0
+        ? stripped
+        : stripped.padRight(stripped.length + (4 - remainder), '=');
+    try {
+      final decoded = base64Url.decode(normalized);
+      return _containsByteSequence(decoded, _drcXtagsMarker);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static List<Map<String, dynamic>> _orderNonDrcFirst(
+    List<Map<String, dynamic>> bucket,
+    bool preferNonDrc,
   ) {
+    if (!preferNonDrc || bucket.length <= 1) return bucket;
+    final nonDrc = <Map<String, dynamic>>[];
+    final drc = <Map<String, dynamic>>[];
+    for (final f in bucket) {
+      if (isDrcAudioFormat(f)) {
+        drc.add(f);
+      } else {
+        nonDrc.add(f);
+      }
+    }
+    return nonDrc.isEmpty || drc.isEmpty ? bucket : [...nonDrc, ...drc];
+  }
+
+  static List<Map<String, dynamic>> _prioritizeOriginalAudio(
+    Iterable<Map<String, dynamic>> formats, {
+    bool preferNonDrc = true,
+  }) {
     final original = <Map<String, dynamic>>[];
     final defaultTrack = <Map<String, dynamic>>[];
     final others = <Map<String, dynamic>>[];
@@ -567,7 +617,11 @@ class YouTubeMusicService {
         }
       }
     }
-    return [...original, ...defaultTrack, ...others];
+    return [
+      ..._orderNonDrcFirst(original, preferNonDrc),
+      ..._orderNonDrcFirst(defaultTrack, preferNonDrc),
+      ..._orderNonDrcFirst(others, preferNonDrc),
+    ];
   }
 
   static String? _extractOriginalAudioContentId(List<dynamic> rawFormats) {
@@ -599,6 +653,7 @@ class YouTubeMusicService {
     StreamQuality quality = StreamQuality.high,
     bool preferAac = false,
     bool includeCipherFormats = false,
+    bool preferNonDrc = true,
     List<int>? customItagPriority,
   }) {
     final audioMaps = rawFormats
@@ -638,7 +693,7 @@ class YouTubeMusicService {
           .where((f) => _parseFormatItag(f) == targetItag)
           .toList(growable: false);
       if (matches.isEmpty) continue;
-      for (final m in _prioritizeOriginalAudio(matches)) {
+      for (final m in _prioritizeOriginalAudio(matches, preferNonDrc: preferNonDrc)) {
         if (included.add(m)) {
           ordered.add(m);
         }
@@ -662,7 +717,9 @@ class YouTubeMusicService {
 
     if (remaining.isNotEmpty) {
       final qualityOrdered = _orderListByQuality(remaining, quality);
-      ordered.addAll(_prioritizeOriginalAudio(qualityOrdered));
+      ordered.addAll(
+        _prioritizeOriginalAudio(qualityOrdered, preferNonDrc: preferNonDrc),
+      );
     }
 
     return ordered;
@@ -821,12 +878,14 @@ class YouTubeMusicService {
     YouTubeAccountSession? session,
     bool useAuthHeaders = false,
     bool? isPremiumAccount,
+    bool? preferNonDrc,
     YouTubeChallengeSolver? challengeSolver,
     String? hl,
     String? gl,
     YouTubeCancelToken? cancelToken,
   }) async {
     cancelToken?.throwIfCancelled();
+    final effectivePreferNonDrc = preferNonDrc ?? preferNonDrcAudio;
     final activeSession =
         (session != null && session.isValid) ? session : null;
     final effectiveSolver = challengeSolver ?? this.challengeSolver;
@@ -855,7 +914,7 @@ class YouTubeMusicService {
         ? 'premium'
         : ((useAuthHeaders && activeSession != null) ? 'auth' : 'anon');
     final cacheKey =
-        '${videoId}_${quality.name}_${authScope}_${locale.hl}_${locale.gl}';
+        '${videoId}_${quality.name}_${authScope}_${effectivePreferNonDrc ? 'nodrc' : 'drc'}_${locale.hl}_${locale.gl}';
     if (forceRefresh) {
       _streamCache.remove(cacheKey);
     } else {
@@ -883,6 +942,7 @@ class YouTubeMusicService {
         skipProbe: skipProbe,
         session: activeSession,
         solver: effectiveSolver,
+        preferNonDrc: effectivePreferNonDrc,
         hl: locale.hl,
         gl: locale.gl,
         cancelToken: cancelToken,
@@ -906,6 +966,7 @@ class YouTubeMusicService {
           skipProbe: skipProbe,
           session: activeSession,
           includeAuthHeaders: true,
+          preferNonDrc: effectivePreferNonDrc,
           hl: locale.hl,
           gl: locale.gl,
           cancelToken: cancelToken,
@@ -931,6 +992,7 @@ class YouTubeMusicService {
           quality,
           skipProbe: skipProbe,
           includeAuthHeaders: false,
+          preferNonDrc: effectivePreferNonDrc,
           hl: locale.hl,
           gl: locale.gl,
           cancelToken: cancelToken,
@@ -951,6 +1013,7 @@ class YouTubeMusicService {
               quality,
               session: activeSession,
               solver: effectiveSolver,
+              preferNonDrc: effectivePreferNonDrc,
               hl: locale.hl,
               gl: locale.gl,
               cancelToken: cancelToken,
@@ -971,6 +1034,7 @@ class YouTubeMusicService {
                 skipProbe: skipProbe,
                 session: activeSession,
                 includeAuthHeaders: true,
+                preferNonDrc: effectivePreferNonDrc,
                 hl: locale.hl,
                 gl: locale.gl,
                 cancelToken: cancelToken,
@@ -1010,6 +1074,7 @@ class YouTubeMusicService {
         videoId,
         quality,
         skipProbe: skipProbe,
+        preferNonDrc: effectivePreferNonDrc,
         hl: locale.hl,
         gl: locale.gl,
         cancelToken: cancelToken,
@@ -1418,6 +1483,7 @@ class YouTubeMusicService {
     required bool skipProbe,
     required YouTubeAccountSession session,
     required YouTubeChallengeSolver solver,
+    bool preferNonDrc = true,
     String hl = 'en',
     String gl = 'US',
     YouTubeCancelToken? cancelToken,
@@ -1511,6 +1577,7 @@ class YouTubeMusicService {
         rawFormats,
         quality: quality,
         includeCipherFormats: true,
+        preferNonDrc: preferNonDrc,
         customItagPriority: premiumItagPriority,
       );
       if (orderedCandidates.isEmpty) {
@@ -1598,6 +1665,7 @@ class YouTubeMusicService {
     StreamQuality quality, {
     required YouTubeAccountSession session,
     required YouTubeChallengeSolver solver,
+    bool preferNonDrc = true,
     String hl = 'en',
     String gl = 'US',
     YouTubeCancelToken? cancelToken,
@@ -1696,6 +1764,7 @@ class YouTubeMusicService {
         rawFormats,
         quality: quality,
         includeCipherFormats: true,
+        preferNonDrc: preferNonDrc,
       );
       if (orderedCandidates.isEmpty) {
         return null;
@@ -1827,6 +1896,7 @@ class YouTubeMusicService {
     required bool skipProbe,
     YouTubeAccountSession? session,
     bool includeAuthHeaders = false,
+    bool preferNonDrc = true,
     String hl = 'en',
     String gl = 'US',
     YouTubeCancelToken? cancelToken,
@@ -1907,6 +1977,7 @@ class YouTubeMusicService {
         skipProbe: skipProbe,
         cdnHeaders: cdnHeaders,
         preferAac: false,
+        preferNonDrc: preferNonDrc,
         clientTag: 'VisionOS',
         cancelToken: cancelToken,
       );
@@ -1924,6 +1995,7 @@ class YouTubeMusicService {
     String videoId,
     StreamQuality quality, {
     required bool skipProbe,
+    bool preferNonDrc = true,
     String hl = 'en',
     String gl = 'US',
     YouTubeCancelToken? cancelToken,
@@ -1986,6 +2058,7 @@ class YouTubeMusicService {
         skipProbe: skipProbe,
         cdnHeaders: cdnHeaders,
         preferAac: true,
+        preferNonDrc: preferNonDrc,
         clientTag: 'IOS_PRODUCER',
         cancelToken: cancelToken,
       );
@@ -2006,6 +2079,7 @@ class YouTubeMusicService {
     required bool skipProbe,
     required Map<String, String> cdnHeaders,
     required bool preferAac,
+    bool preferNonDrc = true,
     required String clientTag,
     YouTubeCancelToken? cancelToken,
   }) async {
@@ -2030,6 +2104,7 @@ class YouTubeMusicService {
       rawFormats,
       quality: quality,
       preferAac: preferAac,
+      preferNonDrc: preferNonDrc,
     );
 
     if (orderedCandidates.isEmpty) {

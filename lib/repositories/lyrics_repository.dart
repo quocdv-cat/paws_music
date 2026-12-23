@@ -7,21 +7,29 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/lyrics/lrc_parser.dart';
 import '../core/services/lyrics/lrclib_service.dart';
+import '../core/services/lyrics/lyrics_aggregator_service.dart';
+import '../core/services/youtube/youtube_music_service.dart';
 import '../models/song.dart';
 import 'song_repository.dart';
 
 class LyricsRepository {
   LyricsRepository({
     LrcLibService? lrcLibService,
+    LyricsAggregatorService? aggregatorService,
     bool? autoFetchByDefault,
     this.lyricsDirProvider,
-  })  : _ownsService = lrcLibService == null,
-        _lrcLibService = lrcLibService ?? LrcLibService(),
+  })  : _ownsService = lrcLibService == null && aggregatorService == null,
+        _lrcLibService = lrcLibService,
+        _ownsAggregator = aggregatorService == null && lrcLibService == null,
+        _aggregatorService = aggregatorService ??
+            (lrcLibService == null ? LyricsAggregatorService() : null),
         _autoFetchByDefault = autoFetchByDefault ??
             !Platform.environment.containsKey('FLUTTER_TEST');
 
   final bool _ownsService;
-  final LrcLibService _lrcLibService;
+  final LrcLibService? _lrcLibService;
+  final bool _ownsAggregator;
+  final LyricsAggregatorService? _aggregatorService;
   final bool _autoFetchByDefault;
   final Future<Directory> Function()? lyricsDirProvider;
   final Map<String, Future<ParsedLyrics?>> _inFlightFetches = {};
@@ -30,8 +38,11 @@ class LyricsRepository {
   static const _keyLyricsDelayMs = 'lyrics_delay_ms';
 
   void close() {
+    if (_ownsAggregator) {
+      _aggregatorService?.close();
+    }
     if (_ownsService) {
-      _lrcLibService.close();
+      _lrcLibService?.close();
     }
   }
 
@@ -137,13 +148,24 @@ class LyricsRepository {
     }
 
     final future = () async {
-      final raw = await _lrcLibService.fetchLyrics(
-        title: song.title,
-        artist: song.artist,
-        album: song.album,
-        durationSeconds:
-            song.duration > 0 ? (song.duration / 1000).round() : null,
-      );
+      final durationSeconds =
+          song.duration > 0 ? (song.duration / 1000).round() : null;
+      final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+      final aggregator = _aggregatorService;
+      final raw = aggregator != null
+          ? await aggregator.fetchLyrics(
+              title: song.title,
+              artist: song.artist,
+              album: song.album,
+              durationSeconds: durationSeconds,
+              videoId: videoId,
+            )
+          : await _lrcLibService!.fetchLyrics(
+              title: song.title,
+              artist: song.artist,
+              album: song.album,
+              durationSeconds: durationSeconds,
+            );
       if (raw == null || raw.trim().isEmpty) {
         if (_notFoundCache.length >= _maxNotFoundCacheEntries) {
           _notFoundCache.remove(_notFoundCache.first);

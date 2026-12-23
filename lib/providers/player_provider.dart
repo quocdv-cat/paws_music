@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/services/audio/audio_player_service.dart';
 import '../core/services/audio/equalizer_service.dart';
 import '../core/services/audio/native_audio_effects_service.dart';
+import '../core/services/youtube/sponsorblock_service.dart';
 import '../models/song.dart';
 
 final audioPlayerServiceProvider = Provider<AudioPlayerService>((ref) => AudioPlayerService.instance);
@@ -77,6 +78,27 @@ final equalizerDeviceParamsProvider =
     return svc.equalizerDeviceParamsStream;
   } catch (_) {
     return Stream.value(const EqualizerDeviceParams());
+  }
+});
+
+/// Fine-grained stream: Active A-B section loop boundaries for the current track.
+final abLoopProvider = StreamProvider.autoDispose<ABLoopState>((ref) {
+  final svc = ref.watch(audioPlayerServiceProvider);
+  try {
+    return svc.abLoopStream;
+  } catch (_) {
+    return Stream.value(const ABLoopState());
+  }
+});
+
+/// Fine-grained stream: SponsorBlock non-music segments for the current YouTube track.
+final currentSponsorSegmentsProvider =
+    StreamProvider.autoDispose<List<SponsorSegment>>((ref) {
+  final svc = ref.watch(audioPlayerServiceProvider);
+  try {
+    return svc.sponsorSegmentsStream;
+  } catch (_) {
+    return Stream.value(const []);
   }
 });
 

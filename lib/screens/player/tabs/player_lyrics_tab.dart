@@ -83,6 +83,19 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
     final lyricsAsync = ref.watch(songLyricsProvider(widget.song));
     final delayMs = ref.watch(lyricsDelayMsProvider);
     final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
+    final secondaryMode = ref.watch(lyricsSecondaryModeProvider);
+    final secondaryLines = secondaryMode == LyricsSecondaryMode.off
+        ? null
+        : ref
+            .watch(
+              songSecondaryLyricsProvider((
+                song: widget.song,
+                mode: secondaryMode,
+                targetLang: isVi ? 'vi' : 'en',
+              )),
+            )
+            .asData
+            ?.value;
     final effectiveReduceMotion =
         widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
 
@@ -144,6 +157,7 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
                     syncPillLabel: isVi ? 'Đồng bộ' : 'Sync',
                     syncPillBottomOffset: 16,
                     syncPillAlignment: Alignment.bottomLeft,
+                    secondaryLines: secondaryLines,
                     onTapLine: lyrics.isSynced
                         ? (line) {
                             ref
@@ -167,6 +181,28 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _FrostedActionCircle(
+                  icon: switch (secondaryMode) {
+                    LyricsSecondaryMode.off => Icons.subtitles_outlined,
+                    LyricsSecondaryMode.romanize => Icons.abc_rounded,
+                    LyricsSecondaryMode.translate => Icons.g_translate_rounded,
+                  },
+                  tooltip: switch (secondaryMode) {
+                    LyricsSecondaryMode.off => isVi
+                        ? 'Phiên âm / Dịch lời'
+                        : 'Romanize / Translate lyrics',
+                    LyricsSecondaryMode.romanize =>
+                      isVi ? 'Đang bật: Phiên âm' : 'Active: Romanized',
+                    LyricsSecondaryMode.translate =>
+                      isVi ? 'Đang bật: Dịch lời' : 'Active: Translated',
+                  },
+                  isActive: secondaryMode != LyricsSecondaryMode.off,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    ref.read(lyricsSecondaryModeProvider.notifier).cycleMode();
+                  },
+                ),
+                const SizedBox(height: 10),
                 _FrostedActionCircle(
                   icon: _isFetchingOnline
                       ? Icons.hourglass_top_rounded

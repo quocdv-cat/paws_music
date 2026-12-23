@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/lyrics/lrc_parser.dart';
+import '../core/services/lyrics/lyrics_romanizer.dart';
+import '../core/services/lyrics/lyrics_translation_service.dart';
 import '../models/song.dart';
 import '../repositories/lyrics_repository.dart';
 import 'player_provider.dart';
@@ -10,6 +12,57 @@ final lyricsRepositoryProvider = Provider<LyricsRepository>((ref) {
   ref.onDispose(repo.close);
   return repo;
 });
+
+enum LyricsSecondaryMode { off, romanize, translate }
+
+class LyricsSecondaryModeNotifier extends Notifier<LyricsSecondaryMode> {
+  @override
+  LyricsSecondaryMode build() => LyricsSecondaryMode.off;
+
+  void setMode(LyricsSecondaryMode mode) => state = mode;
+
+  void cycleMode() {
+    state = switch (state) {
+      LyricsSecondaryMode.off => LyricsSecondaryMode.romanize,
+      LyricsSecondaryMode.romanize => LyricsSecondaryMode.translate,
+      LyricsSecondaryMode.translate => LyricsSecondaryMode.off,
+    };
+  }
+}
+
+final lyricsSecondaryModeProvider =
+    NotifierProvider<LyricsSecondaryModeNotifier, LyricsSecondaryMode>(
+  LyricsSecondaryModeNotifier.new,
+);
+
+final lyricsTranslationServiceProvider =
+    Provider<LyricsTranslationService>((ref) {
+  final service = LyricsTranslationService();
+  ref.onDispose(service.close);
+  return service;
+});
+
+final songSecondaryLyricsProvider = FutureProvider.family<
+    List<String?>,
+    ({Song song, LyricsSecondaryMode mode, String targetLang})>(
+  (ref, args) async {
+    if (args.mode == LyricsSecondaryMode.off) {
+      return const [];
+    }
+    final lyrics = await ref.watch(songLyricsProvider(args.song).future);
+    if (lyrics == null || lyrics.isEmpty) {
+      return const [];
+    }
+    if (args.mode == LyricsSecondaryMode.romanize) {
+      return LyricsRomanizer.romanizeLines(lyrics.lines);
+    }
+    return ref.read(lyricsTranslationServiceProvider).translateLines(
+          songId: args.song.id,
+          lines: lyrics.lines,
+          targetLang: args.targetLang,
+        );
+  },
+);
 
 class LyricsDelayNotifier extends Notifier<int> {
   bool _hasLocalOverride = false;

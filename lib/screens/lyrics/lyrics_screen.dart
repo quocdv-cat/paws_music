@@ -58,6 +58,21 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
       reduceMotion: reduceMotion,
     ).clamp(0.0, 24.0);
     final isVi = strings.language == AppLanguage.vi;
+    final secondaryMode = ref.watch(lyricsSecondaryModeProvider);
+    final currentSong = currentSongAsync.asData?.value;
+    final secondaryLines =
+        (currentSong == null || secondaryMode == LyricsSecondaryMode.off)
+            ? null
+            : ref
+                .watch(
+                  songSecondaryLyricsProvider((
+                    song: currentSong,
+                    mode: secondaryMode,
+                    targetLang: isVi ? 'vi' : 'en',
+                  )),
+                )
+                .asData
+                ?.value;
 
     return Scaffold(
       backgroundColor: isDark ? Colors.black : theme.scaffoldBackgroundColor,
@@ -231,6 +246,7 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                                   syncPillBottomOffset:
                                       _showOffsetBar ? 136 : 84,
                                   syncPillAlignment: Alignment.bottomRight,
+                                  secondaryLines: secondaryLines,
                                   onTapLine: lyrics.isSynced
                                       ? (line) {
                                           ref
@@ -322,6 +338,34 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
             ),
           ),
           if (song != null) ...[
+            const SizedBox(width: 8),
+            Consumer(
+              builder: (context, ref, _) {
+                final mode = ref.watch(lyricsSecondaryModeProvider);
+                final isVi = strings.language == AppLanguage.vi;
+                return _LyricsCircleButton(
+                  icon: switch (mode) {
+                    LyricsSecondaryMode.off => Icons.subtitles_outlined,
+                    LyricsSecondaryMode.romanize => Icons.abc_rounded,
+                    LyricsSecondaryMode.translate => Icons.g_translate_rounded,
+                  },
+                  tooltip: switch (mode) {
+                    LyricsSecondaryMode.off => isVi
+                        ? 'Phiên âm / Dịch lời'
+                        : 'Romanize / Translate lyrics',
+                    LyricsSecondaryMode.romanize =>
+                      isVi ? 'Đang bật: Phiên âm' : 'Active: Romanized',
+                    LyricsSecondaryMode.translate =>
+                      isVi ? 'Đang bật: Dịch lời' : 'Active: Translated',
+                  },
+                  isHighlighted: mode != LyricsSecondaryMode.off,
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    ref.read(lyricsSecondaryModeProvider.notifier).cycleMode();
+                  },
+                );
+              },
+            ),
             const SizedBox(width: 8),
             _LyricsCircleButton(
               icon: Icons.av_timer_rounded,

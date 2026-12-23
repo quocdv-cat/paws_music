@@ -11,6 +11,7 @@ import '../../core/animation/app_motion.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/audio_player_service.dart';
+import '../../core/services/youtube/sponsorblock_service.dart';
 import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/dynamic_artwork_palette.dart';
@@ -21,6 +22,7 @@ import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/animated_artwork_canvas.dart';
 import '../../widgets/animated_play_pause_button.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
@@ -560,6 +562,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     ),
                                   ),
                                 ),
+                              if (appearance.animatedArtwork && !reduceMotion)
+                                Positioned.fill(
+                                  child: Consumer(
+                                    builder: (context, ref, _) {
+                                      final playing = ref
+                                              .watch(isPlayingProvider)
+                                              .asData
+                                              ?.value ??
+                                          false;
+                                      return AnimatedArtworkCanvas(
+                                        accentColor: effectiveAccentColor,
+                                        backdropColor: _dominantBackdropColor,
+                                        isPlaying: playing,
+                                        enabled: appearance.animatedArtwork,
+                                        reduceMotion: reduceMotion,
+                                      );
+                                    },
+                                  ),
+                                ),
                               Positioned.fill(
                                 child: AnimatedContainer(
                                   duration: AppMotion.resolveDuration(
@@ -637,19 +658,37 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               },
                               child: Hero(
                                 tag: 'artwork-${song.id}',
-                                child: AnimatedArtworkSwitcher(
-                                  artworkKey: ValueKey(
-                                    'hero_art_${song.id}_${heroArtworkPath ?? ''}',
-                                  ),
-                                  artworkPath: heroArtworkPath,
-                                  width: double.infinity,
-                                  height: heroHeight,
-                                  fit: BoxFit.cover,
-                                  iconSize: isCompact ? 72 : 96,
-                                  duration: AppMotion.resolveDuration(
-                                    AppMotion.pageTransition,
-                                    reduceMotion: reduceMotion,
-                                  ),
+                                child: Consumer(
+                                  builder: (context, ref, _) {
+                                    final playing =
+                                        (appearance.animatedArtwork &&
+                                                !reduceMotion)
+                                            ? (ref
+                                                    .watch(isPlayingProvider)
+                                                    .asData
+                                                    ?.value ??
+                                                false)
+                                            : false;
+                                    return AnimatedArtworkMotionWrapper(
+                                      isPlaying: playing,
+                                      enabled: appearance.animatedArtwork,
+                                      reduceMotion: reduceMotion,
+                                      child: AnimatedArtworkSwitcher(
+                                        artworkKey: ValueKey(
+                                          'hero_art_${song.id}_${heroArtworkPath ?? ''}',
+                                        ),
+                                        artworkPath: heroArtworkPath,
+                                        width: double.infinity,
+                                        height: heroHeight,
+                                        fit: BoxFit.cover,
+                                        iconSize: isCompact ? 72 : 96,
+                                        duration: AppMotion.resolveDuration(
+                                          AppMotion.pageTransition,
+                                          reduceMotion: reduceMotion,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                             ),
@@ -2390,6 +2429,9 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   @override
   Widget build(BuildContext context) {
     final progressAsync = ref.watch(playbackProgressProvider);
+    final abLoop = ref.watch(abLoopProvider).asData?.value ?? const ABLoopState();
+    final sponsorSegments =
+        ref.watch(currentSponsorSegmentsProvider).asData?.value ?? const [];
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -2423,43 +2465,64 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: widget.immersiveLight ? 3.5 : 4,
-              activeTrackColor: activeTrackColor,
-              inactiveTrackColor: inactiveTrackColor,
-              thumbColor: activeTrackColor,
-              overlayColor: activeTrackColor.withValues(alpha: 0.16),
-              thumbShape: RoundSliderThumbShape(
-                enabledThumbRadius: widget.immersiveLight ? 7.0 : 6.5,
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: widget.immersiveLight ? 3.5 : 4,
+                  activeTrackColor: activeTrackColor,
+                  inactiveTrackColor: inactiveTrackColor,
+                  thumbColor: activeTrackColor,
+                  overlayColor: activeTrackColor.withValues(alpha: 0.16),
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: widget.immersiveLight ? 7.0 : 6.5,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
+                  trackShape: const RoundedRectSliderTrackShape(),
+                ),
+                child: Slider(
+                  value: sliderValue,
+                  max: durMs,
+                  onChangeStart: (v) {
+                    setState(() {
+                      _isDragging = true;
+                      _dragValue = v;
+                    });
+                  },
+                  onChanged: (v) {
+                    setState(() {
+                      _isDragging = true;
+                      _dragValue = v;
+                    });
+                  },
+                  onChangeEnd: (v) {
+                    final target = Duration(milliseconds: v.round());
+                    setState(() {
+                      _isDragging = false;
+                      _dragValue = v;
+                    });
+                    playerSvc.seek(target);
+                  },
+                ),
               ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
-              trackShape: const RoundedRectSliderTrackShape(),
-            ),
-            child: Slider(
-              value: sliderValue,
-              max: durMs,
-              onChangeStart: (v) {
-                setState(() {
-                  _isDragging = true;
-                  _dragValue = v;
-                });
-              },
-              onChanged: (v) {
-                setState(() {
-                  _isDragging = true;
-                  _dragValue = v;
-                });
-              },
-              onChangeEnd: (v) {
-                final target = Duration(milliseconds: v.round());
-                setState(() {
-                  _isDragging = false;
-                  _dragValue = v;
-                });
-                playerSvc.seek(target);
-              },
-            ),
+              if (duration > Duration.zero &&
+                  (sponsorSegments.isNotEmpty || abLoop.hasStart))
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _ProgressOverlayPainter(
+                        durationMs: durMs,
+                        trackHeight: widget.immersiveLight ? 3.5 : 4.0,
+                        horizontalInset: 15.0,
+                        sponsorSegments: sponsorSegments,
+                        abLoop: abLoop,
+                        abColor: activeTrackColor,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6.0),
@@ -2474,6 +2537,38 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                     color: timestampColor,
                   ),
                 ),
+                if (abLoop.hasStart)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => abLoop.isActive
+                        ? playerSvc.clearABLoop()
+                        : playerSvc.toggleABLoopStep(),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: activeTrackColor.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: activeTrackColor.withValues(alpha: 0.55),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Text(
+                        abLoop.isActive
+                            ? 'A ${_formatDuration(abLoop.start!)} – B ${_formatDuration(abLoop.end!)}'
+                            : 'A ${_formatDuration(abLoop.start!)}…',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: activeTrackColor,
+                        ),
+                      ),
+                    ),
+                  ),
                 Text(
                   _formatDuration(duration),
                   style: theme.textTheme.labelSmall?.copyWith(
@@ -2498,5 +2593,95 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       return '$hours:${mm.padLeft(2, '0')}:$ss';
     }
     return '$mm:$ss';
+  }
+}
+
+class _ProgressOverlayPainter extends CustomPainter {
+  const _ProgressOverlayPainter({
+    required this.durationMs,
+    required this.trackHeight,
+    required this.horizontalInset,
+    required this.sponsorSegments,
+    required this.abLoop,
+    required this.abColor,
+  });
+
+  final double durationMs;
+  final double trackHeight;
+  final double horizontalInset;
+  final List<SponsorSegment> sponsorSegments;
+  final ABLoopState abLoop;
+  final Color abColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (durationMs <= 0) return;
+    final trackWidth = size.width - (horizontalInset * 2);
+    if (trackWidth <= 0) return;
+    final centerY = size.height / 2;
+    final halfH = trackHeight / 2;
+
+    if (sponsorSegments.isNotEmpty) {
+      final sponsorPaint = Paint()
+        ..color = Colors.amberAccent.withValues(alpha: 0.65)
+        ..style = PaintingStyle.fill;
+      for (final seg in sponsorSegments) {
+        final startFrac = (seg.start.inMilliseconds / durationMs).clamp(0.0, 1.0);
+        final endFrac = (seg.end.inMilliseconds / durationMs).clamp(0.0, 1.0);
+        if (endFrac <= startFrac) continue;
+        final rect = Rect.fromLTRB(
+          horizontalInset + (trackWidth * startFrac),
+          centerY - halfH,
+          horizontalInset + (trackWidth * endFrac),
+          centerY + halfH,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, Radius.circular(halfH)),
+          sponsorPaint,
+        );
+      }
+    }
+
+    if (abLoop.hasStart) {
+      final startFrac =
+          (abLoop.start!.inMilliseconds / durationMs).clamp(0.0, 1.0);
+      final startX = horizontalInset + (trackWidth * startFrac);
+      final tickPaint = Paint()
+        ..color = abColor
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+
+      if (abLoop.isActive) {
+        final endFrac =
+            (abLoop.end!.inMilliseconds / durationMs).clamp(0.0, 1.0);
+        final endX = horizontalInset + (trackWidth * endFrac);
+        final spanPaint = Paint()
+          ..color = abColor.withValues(alpha: 0.45)
+          ..style = PaintingStyle.fill;
+        canvas.drawRect(
+          Rect.fromLTRB(startX, centerY - (halfH + 1.5), endX, centerY + (halfH + 1.5)),
+          spanPaint,
+        );
+        canvas.drawLine(
+          Offset(endX, centerY - (halfH + 5)),
+          Offset(endX, centerY + (halfH + 5)),
+          tickPaint,
+        );
+      }
+
+      canvas.drawLine(
+        Offset(startX, centerY - (halfH + 5)),
+        Offset(startX, centerY + (halfH + 5)),
+        tickPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ProgressOverlayPainter oldDelegate) {
+    return oldDelegate.durationMs != durationMs ||
+        oldDelegate.abLoop != abLoop ||
+        oldDelegate.sponsorSegments != sponsorSegments ||
+        oldDelegate.abColor != abColor;
   }
 }

@@ -34,6 +34,7 @@ class AppearanceSettings {
     this.glowIntensity = 0.75,
     this.lyricsAnimationSpeed = 1.0,
     this.backgroundBlurIntensity = 1.0,
+    this.animatedArtwork = false,
   });
 
   final bool usePureBlack;
@@ -45,6 +46,7 @@ class AppearanceSettings {
   final double glowIntensity;
   final double lyricsAnimationSpeed;
   final double backgroundBlurIntensity;
+  final bool animatedArtwork;
 
   AppearanceSettings copyWith({
     bool? usePureBlack,
@@ -56,6 +58,7 @@ class AppearanceSettings {
     double? glowIntensity,
     double? lyricsAnimationSpeed,
     double? backgroundBlurIntensity,
+    bool? animatedArtwork,
   }) {
     return AppearanceSettings(
       usePureBlack: usePureBlack ?? this.usePureBlack,
@@ -72,6 +75,7 @@ class AppearanceSettings {
           lyricsAnimationSpeed, this.lyricsAnimationSpeed, 0.7, 1.4),
       backgroundBlurIntensity: _clampFiniteDouble(
           backgroundBlurIntensity, this.backgroundBlurIntensity, 0.0, 1.5),
+      animatedArtwork: animatedArtwork ?? this.animatedArtwork,
     );
   }
 
@@ -86,7 +90,8 @@ class AppearanceSettings {
         other.reduceMotion == reduceMotion &&
         other.glowIntensity == glowIntensity &&
         other.lyricsAnimationSpeed == lyricsAnimationSpeed &&
-        other.backgroundBlurIntensity == backgroundBlurIntensity;
+        other.backgroundBlurIntensity == backgroundBlurIntensity &&
+        other.animatedArtwork == animatedArtwork;
   }
 
   @override
@@ -100,6 +105,7 @@ class AppearanceSettings {
         glowIntensity,
         lyricsAnimationSpeed,
         backgroundBlurIntensity,
+        animatedArtwork,
       );
 }
 
@@ -206,6 +212,7 @@ class SettingsRepository {
   static const _keyLyricsAnimationSpeed = 'settings_lyrics_animation_speed';
   static const _keyBackgroundBlurIntensity =
       'settings_background_blur_intensity';
+  static const _keyAnimatedArtwork = 'appearance_animated_artwork';
   static const _keyResumePlayback = 'settings_resume_playback';
   static const _keyAutoPlay = 'settings_auto_play';
   static const _keyRememberQueue = 'settings_remember_queue';
@@ -255,6 +262,7 @@ class SettingsRepository {
           prefs.getDouble(_keyLyricsAnimationSpeed), 1.0, 0.7, 1.4),
       backgroundBlurIntensity: _clampFiniteDouble(
           prefs.getDouble(_keyBackgroundBlurIntensity), 1.0, 0.0, 1.5),
+      animatedArtwork: prefs.getBool(_keyAnimatedArtwork) ?? false,
     );
   }
 
@@ -272,6 +280,7 @@ class SettingsRepository {
         _keyLyricsAnimationSpeed, settings.lyricsAnimationSpeed);
     await prefs.setDouble(
         _keyBackgroundBlurIntensity, settings.backgroundBlurIntensity);
+    await prefs.setBool(_keyAnimatedArtwork, settings.animatedArtwork);
   }
 
   Future<ThemeMode> getThemeMode() async {

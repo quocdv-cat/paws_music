@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/audio/audio_player_service.dart';
 import '../core/services/audio/playback_tracker.dart';
+import '../core/services/discord/discord_rpc_service.dart';
 import '../core/services/scrobble/scrobble_service.dart';
 import '../core/services/youtube/youtube_watchtime_reporter.dart';
 import '../repositories/favorites_repository.dart';
@@ -13,6 +17,7 @@ import '../repositories/smart_playlist_repository.dart';
 import '../models/song.dart';
 import 'database_provider.dart';
 import 'online_music_provider.dart';
+import 'player_provider.dart';
 import 'settings_provider.dart';
 
 // ==================== Favorites Providers ====================
@@ -200,6 +205,83 @@ final scrobbleServiceProvider = Provider<ScrobbleService>((ref) {
   );
   service.startAutoFlush();
   ref.onDispose(service.dispose);
+  return service;
+});
+
+class DiscordRpcEnabledNotifier extends Notifier<bool> {
+  bool _hasMutation = false;
+  bool _disposed = false;
+
+  @override
+  bool build() {
+    _disposed = false;
+    _hasMutation = false;
+    ref.onDispose(() => _disposed = true);
+    unawaited(_load());
+    return false;
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_disposed || _hasMutation) return;
+      state = prefs.getBool(DiscordRpcService.prefsEnabledKey) ?? false;
+    } catch (_) {}
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    _hasMutation = true;
+    state = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(DiscordRpcService.prefsEnabledKey, enabled);
+    } catch (_) {}
+    if (!enabled) {
+      await ref.read(discordRpcServiceProvider).clearAndDisconnect();
+    } else {
+      final current = ref.read(audioPlayerServiceProvider).currentState;
+      await ref.read(discordRpcServiceProvider).updatePlayback(
+            song: current.currentSong,
+            isPlaying: current.isPlaying,
+            position: current.position,
+            duration: current.duration,
+          );
+    }
+  }
+}
+
+final discordRpcEnabledProvider =
+    NotifierProvider<DiscordRpcEnabledNotifier, bool>(
+  DiscordRpcEnabledNotifier.new,
+);
+
+/// Opt-in Discord Rich Presence gateway client. User token lives ONLY in
+/// SecureSessionStore, never SharedPreferences.
+final discordRpcServiceProvider = Provider<DiscordRpcService>((ref) {
+  final playerService = ref.read(audioPlayerServiceProvider);
+  final service = DiscordRpcService(
+    isEnabled: () async => ref.read(discordRpcEnabledProvider),
+  );
+  final sub = playerService.stateStream
+      .distinct(
+        (a, b) =>
+            a.currentSong?.id == b.currentSong?.id &&
+            a.isPlaying == b.isPlaying,
+      )
+      .listen((state) {
+    unawaited(
+      service.updatePlayback(
+        song: state.currentSong,
+        isPlaying: state.isPlaying,
+        position: state.position,
+        duration: state.duration,
+      ),
+    );
+  });
+  ref.onDispose(() {
+    sub.cancel();
+    unawaited(service.dispose());
+  });
   return service;
 });
 

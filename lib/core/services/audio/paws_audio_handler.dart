@@ -11,6 +11,33 @@ import '../diagnostics/app_logger.dart';
 import 'audio_player_service.dart';
 import 'notification_artwork_resolver.dart';
 
+/// Lightweight playlist descriptor exposed to Android Auto browse trees.
+@immutable
+class PawsBrowsePlaylist {
+  const PawsBrowsePlaylist({
+    required this.id,
+    required this.name,
+    this.songCount = 0,
+  });
+
+  final String id;
+  final String name;
+  final int songCount;
+}
+
+/// Repository bridge powering Android Auto [PawsAudioHandler.getChildren],
+/// [PawsAudioHandler.playFromMediaId], [PawsAudioHandler.search], and
+/// [PawsAudioHandler.playFromSearch].
+abstract class PawsMediaBrowseDelegate {
+  Future<List<Song>> getRecentSongs({int limit = 25});
+  Future<List<Song>> getFavoriteSongs({int limit = 50});
+  Future<List<Song>> getLocalSongs({int limit = 50});
+  Future<List<PawsBrowsePlaylist>> getPlaylists();
+  Future<List<Song>> getPlaylistSongs(String playlistId);
+  Future<List<Song>> searchSongs(String query, {int limit = 25});
+  Future<Song?> getSongById(String songId);
+}
+
 /// Singleton lifecycle wrapper that initializes Android [AudioService] /
 /// `MediaSessionCompat` once and binds it to [PawsAudioHandler].
 class PawsMediaSessionService {
@@ -23,10 +50,16 @@ class PawsMediaSessionService {
   static const Color notificationAccentColor = Color(0xFF65E9D4);
 
   static PawsAudioHandler? _handler;
+  static PawsMediaBrowseDelegate? _pendingBrowseDelegate;
   static Future<void>? _initFuture;
 
   static PawsAudioHandler? get handler => _handler;
   static bool get isInitialized => _handler != null;
+
+  static void attachBrowseDelegate(PawsMediaBrowseDelegate delegate) {
+    _pendingBrowseDelegate = delegate;
+    _handler?.setBrowseDelegate(delegate);
+  }
 
   /// Initializes the single [AudioService] instance for Paws Music.
   ///
@@ -71,6 +104,7 @@ class PawsMediaSessionService {
         builder: () => PawsAudioHandler(
           playerService: service,
           artworkResolver: resolver,
+          browseDelegate: _pendingBrowseDelegate,
         ),
         config: const AudioServiceConfig(
           androidNotificationChannelId: notificationChannelId,
@@ -111,9 +145,17 @@ class PawsMediaSessionService {
 ///   updates MediaSession without emitting redundant position IPC traffic.
 class PawsAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
+  static const String browseRootRecent = 'paws_root_recent';
+  static const String browseRootFavorites = 'paws_root_favorites';
+  static const String browseRootPlaylists = 'paws_root_playlists';
+  static const String browseRootLibrary = 'paws_root_library';
+  static const String browsePlaylistPrefix = 'paws_playlist:';
+  static const String browseTrackPrefix = 'paws_track:';
+
   PawsAudioHandler({
     AudioPlayerService? playerService,
     NotificationArtworkResolver? artworkResolver,
+    PawsMediaBrowseDelegate? browseDelegate,
     this.fastForwardInterval = const Duration(seconds: 10),
     this.rewindInterval = const Duration(seconds: 10),
     this.maxQueueWindow = 50,
@@ -122,12 +164,18 @@ class PawsAudioHandler extends BaseAudioHandler
         _artworkResolver =
             artworkResolver ?? NotificationArtworkResolver.instance,
         _clock = clock ?? DateTime.now {
+    _browseDelegate = browseDelegate;
     _bindStreams();
   }
 
   final AudioPlayerService _playerService;
   final NotificationArtworkResolver _artworkResolver;
+  PawsMediaBrowseDelegate? _browseDelegate;
   final Duration fastForwardInterval;
+
+  void setBrowseDelegate(PawsMediaBrowseDelegate? delegate) {
+    _browseDelegate = delegate;
+  }
   final Duration rewindInterval;
   final int maxQueueWindow;
   final DateTime Function() _clock;
@@ -557,6 +605,205 @@ class PawsAudioHandler extends BaseAudioHandler
       if (b[entry.key] != entry.value) return false;
     }
     return true;
+  }
+
+  // ==================== Android Auto Media Browse & Voice Search ====================
+
+  MediaItem _toBrowseTrackItem(Song song, String contextId) {
+    final duration = song.duration > 0
+        ? Duration(milliseconds: song.duration)
+        : null;
+    final artPath = song.artworkPath?.trim();
+    Uri? artUri;
+    if (artPath != null && artPath.isNotEmpty) {
+      if (artPath.startsWith('http://') ||
+          artPath.startsWith('https://') ||
+          artPath.startsWith('content://')) {
+        artUri = Uri.tryParse(artPath);
+      } else {
+        artUri = Uri.file(artPath);
+      }
+    }
+    return MediaItem(
+      id: '$browseTrackPrefix$contextId:${song.id}',
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      duration: duration,
+      artUri: artUri,
+      playable: true,
+    );
+  }
+
+  @override
+  Future<List<MediaItem>> getChildren(
+    String parentMediaId, [
+    Map<String, dynamic>? options,
+  ]) async {
+    final delegate = _browseDelegate;
+    if (parentMediaId == AudioService.recentRootId) {
+      if (delegate == null) return const <MediaItem>[];
+      final recent = await delegate.getRecentSongs(limit: 15);
+      return recent
+          .map((s) => _toBrowseTrackItem(s, 'recent'))
+          .toList(growable: false);
+    }
+
+    if (parentMediaId == AudioService.browsableRootId) {
+      return const <MediaItem>[
+        MediaItem(
+          id: browseRootRecent,
+          title: 'Recent',
+          playable: false,
+        ),
+        MediaItem(
+          id: browseRootFavorites,
+          title: 'Favorites',
+          playable: false,
+        ),
+        MediaItem(
+          id: browseRootPlaylists,
+          title: 'Playlists',
+          playable: false,
+        ),
+        MediaItem(
+          id: browseRootLibrary,
+          title: 'Library',
+          playable: false,
+        ),
+      ];
+    }
+
+    if (delegate == null) return const <MediaItem>[];
+
+    switch (parentMediaId) {
+      case browseRootRecent:
+        final songs = await delegate.getRecentSongs();
+        return songs
+            .map((s) => _toBrowseTrackItem(s, 'recent'))
+            .toList(growable: false);
+      case browseRootFavorites:
+        final songs = await delegate.getFavoriteSongs();
+        return songs
+            .map((s) => _toBrowseTrackItem(s, 'favorites'))
+            .toList(growable: false);
+      case browseRootLibrary:
+        final songs = await delegate.getLocalSongs();
+        return songs
+            .map((s) => _toBrowseTrackItem(s, 'library'))
+            .toList(growable: false);
+      case browseRootPlaylists:
+        final playlists = await delegate.getPlaylists();
+        return playlists
+            .map(
+              (pl) => MediaItem(
+                id: '$browsePlaylistPrefix${pl.id}',
+                title: pl.name,
+                displaySubtitle: '${pl.songCount} songs',
+                playable: false,
+              ),
+            )
+            .toList(growable: false);
+    }
+
+    if (parentMediaId.startsWith(browsePlaylistPrefix)) {
+      final playlistId = parentMediaId.substring(browsePlaylistPrefix.length);
+      final songs = await delegate.getPlaylistSongs(playlistId);
+      return songs
+          .map((s) => _toBrowseTrackItem(s, 'playlist:$playlistId'))
+          .toList(growable: false);
+    }
+
+    return const <MediaItem>[];
+  }
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final delegate = _browseDelegate;
+    if (delegate == null) return;
+
+    String context = 'library';
+    String songId = mediaId;
+    if (mediaId.startsWith(browseTrackPrefix)) {
+      final rest = mediaId.substring(browseTrackPrefix.length);
+      if (rest.startsWith('playlist:')) {
+        final parts = rest.split(':');
+        if (parts.length >= 3) {
+          context = '${parts[0]}:${parts[1]}';
+          songId = parts.sublist(2).join(':');
+        }
+      } else {
+        final sep = rest.indexOf(':');
+        if (sep > 0) {
+          context = rest.substring(0, sep);
+          songId = rest.substring(sep + 1);
+        }
+      }
+    }
+
+    List<Song> songs;
+    if (context == 'recent') {
+      songs = await delegate.getRecentSongs();
+    } else if (context == 'favorites') {
+      songs = await delegate.getFavoriteSongs();
+    } else if (context.startsWith('playlist:')) {
+      final playlistId = context.substring('playlist:'.length);
+      songs = await delegate.getPlaylistSongs(playlistId);
+    } else {
+      songs = await delegate.getLocalSongs();
+    }
+
+    final idx = songs.indexWhere((s) => s.id == songId);
+    if (idx >= 0) {
+      await _playerService.playQueue(songs, startIndex: idx);
+      return;
+    }
+
+    final fallback = await delegate.getSongById(songId);
+    if (fallback != null) {
+      await _playerService.playQueue(<Song>[fallback]);
+    }
+  }
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final delegate = _browseDelegate;
+    if (delegate == null) return const <MediaItem>[];
+    final trimmed = query.trim();
+    final songs = trimmed.isEmpty
+        ? await delegate.getRecentSongs()
+        : await delegate.searchSongs(trimmed);
+    return songs
+        .map((s) => _toBrowseTrackItem(s, 'search'))
+        .toList(growable: false);
+  }
+
+  @override
+  Future<void> playFromSearch(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final delegate = _browseDelegate;
+    if (delegate == null) return;
+    final trimmed = query.trim();
+    List<Song> songs;
+    if (trimmed.isEmpty) {
+      songs = await delegate.getRecentSongs();
+      if (songs.isEmpty) {
+        songs = await delegate.getLocalSongs();
+      }
+    } else {
+      songs = await delegate.searchSongs(trimmed);
+    }
+    if (songs.isNotEmpty) {
+      await _playerService.playQueue(songs);
+    }
   }
 
   // ==================== External MediaSession Commands ====================

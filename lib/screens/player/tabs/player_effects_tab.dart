@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_strings.dart';
+import '../../../core/services/audio/audio_player_service.dart';
 import '../../../core/services/audio/sleep_timer_service.dart';
 import '../../../providers/advanced_features_provider.dart';
 import '../../../providers/lyrics_provider.dart';
@@ -166,6 +167,10 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
         : (eqState?.reverbSupported ?? true);
     final delayMs = ref.watch(lyricsDelayMsProvider).clamp(-3000, 3000);
     final sleepRemaining = ref.watch(sleepTimerRemainingProvider).asData?.value;
+    final skipSilence = ref.watch(
+      advancedPlaybackSettingsProvider.select((s) => s.skipSilence),
+    );
+    final abLoop = ref.watch(abLoopProvider).asData?.value ?? const ABLoopState();
 
     final activeTint = Color.lerp(
           const Color(0xFFB8703B),
@@ -315,6 +320,25 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
               },
             ),
             const SizedBox(height: 16),
+            _buildABLoopAndSilenceCard(
+              isVi: isVi,
+              abLoop: abLoop,
+              skipSilence: skipSilence,
+              activeColor: activeTint,
+              onToggleAbStep: () {
+                HapticFeedback.selectionClick();
+                ref.read(audioPlayerServiceProvider).toggleABLoopStep();
+              },
+              onClearAb: () {
+                HapticFeedback.selectionClick();
+                ref.read(audioPlayerServiceProvider).clearABLoop();
+              },
+              onToggleSkipSilence: () {
+                HapticFeedback.selectionClick();
+                advNotifier.toggleSkipSilence();
+              },
+            ),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Text(
@@ -369,6 +393,160 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  static String _formatShortTime(Duration d) {
+    final safe = d.isNegative ? Duration.zero : d;
+    final mm = safe.inMinutes;
+    final ss = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  Widget _buildABLoopAndSilenceCard({
+    required bool isVi,
+    required ABLoopState abLoop,
+    required bool skipSilence,
+    required Color activeColor,
+    required VoidCallback onToggleAbStep,
+    required VoidCallback onClearAb,
+    required VoidCallback onToggleSkipSilence,
+  }) {
+    final String abStatus;
+    final String abActionLabel;
+    if (!abLoop.hasStart) {
+      abStatus = isVi ? 'Chạm để đặt A' : 'Tap to mark A';
+      abActionLabel = isVi ? 'Đặt A' : 'Set A';
+    } else if (!abLoop.isActive) {
+      abStatus = 'A ${_formatShortTime(abLoop.start!)} → …';
+      abActionLabel = isVi ? 'Đặt B' : 'Set B';
+    } else {
+      abStatus =
+          'A ${_formatShortTime(abLoop.start!)} – B ${_formatShortTime(abLoop.end!)}';
+      abActionLabel = isVi ? 'Đang lặp' : 'Looping';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: onToggleAbStep,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.repeat_rounded,
+                      size: 18,
+                      color: abLoop.hasStart
+                          ? activeColor
+                          : Colors.white.withValues(alpha: 0.72),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            isVi ? 'Lặp A-B ($abActionLabel)' : 'A-B Loop ($abActionLabel)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: abLoop.hasStart
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.85),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            abStatus,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: abLoop.hasStart
+                                  ? activeColor
+                                  : Colors.white.withValues(alpha: 0.56),
+                              fontSize: 11,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (abLoop.hasStart)
+            IconButton(
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: Colors.white.withValues(alpha: 0.72),
+              ),
+              tooltip: isVi ? 'Xóa lặp A-B' : 'Clear A-B loop',
+              onPressed: onClearAb,
+              visualDensity: VisualDensity.compact,
+            ),
+          const SizedBox(width: 6),
+          Material(
+            color: skipSilence
+                ? activeColor
+                : Colors.white.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: onToggleSkipSilence,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: skipSilence
+                        ? activeColor
+                        : Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.fast_forward_rounded,
+                      size: 14,
+                      color: skipSilence
+                          ? Colors.white
+                          : Colors.white.withValues(alpha: 0.76),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      isVi ? 'Bỏ lặng' : 'Skip Silence',
+                      style: TextStyle(
+                        color: skipSilence
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.78),
+                        fontSize: 11.5,
+                        fontWeight:
+                            skipSilence ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
