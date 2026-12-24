@@ -56,9 +56,9 @@ class DeviceInfo {
 @immutable
 class AudioOutputInfo {
   const AudioOutputInfo({
-    required this.outputKey,
-    required this.isBluetooth,
-    required this.estimatedLatencyMs,
+    this.outputKey = 'speaker',
+    this.isBluetooth = false,
+    this.estimatedLatencyMs = 0,
   });
 
   static const AudioOutputInfo speaker = AudioOutputInfo(
@@ -71,7 +71,8 @@ class AudioOutputInfo {
   final bool isBluetooth;
   final int estimatedLatencyMs;
 
-  factory AudioOutputInfo.fromMap(Map<Object?, Object?> map) {
+  factory AudioOutputInfo.fromMap(Map<Object?, Object?>? map) {
+    if (map == null) return speaker;
     final key = _readString(map['outputKey']);
     return AudioOutputInfo(
       outputKey: key.isEmpty ? 'speaker' : key,

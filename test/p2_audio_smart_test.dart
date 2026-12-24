@@ -805,16 +805,16 @@ void main() {
 
       await tester.scrollUntilVisible(
         find.text('Volume Normalization (ReplayGain)'),
-        200,
+        50,
       );
       expect(find.text('Volume Normalization (ReplayGain)'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('ReplayGain Mode'), 200);
+      await tester.scrollUntilVisible(find.text('ReplayGain Mode'), 50);
       expect(find.text('ReplayGain Mode'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('Crossfade Duration'), 200);
+      await tester.scrollUntilVisible(find.text('Crossfade Duration'), 50);
       expect(find.text('Crossfade Duration'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Smart Queue (Auto-Radio)'),
-        200,
+        50,
       );
       expect(find.text('Smart Queue (Auto-Radio)'), findsOneWidget);
 

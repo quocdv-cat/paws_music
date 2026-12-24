@@ -1,0 +1,17 @@
+# Pawse Android Baseline Profile (ART HRF)
+# Covers cold-start activity wiring, native audio/artwork/session helpers,
+# Flutter embedding, and AndroidX media transport paths.
+
+Lcom/example/paws_music/MainActivity;
+HSPLcom/example/paws_music/MainActivity;->**(**)**
+Lcom/example/paws_music/AudioEffectsManager;
+HSPLcom/example/paws_music/AudioEffectsManager;->**(**)**
+Lcom/example/paws_music/MediaArtworkHelper;
+HSPLcom/example/paws_music/MediaArtworkHelper;->**(**)**
+Lcom/example/paws_music/SecureSessionStore;
+HSPLcom/example/paws_music/SecureSessionStore;->**(**)**
+Lcom/example/paws_music/YouTubeChallengeSolver;
+HSPLcom/example/paws_music/YouTubeChallengeSolver;->**(**)**
+
+Lio/flutter/embedding/**;
+Landroidx/media/**;

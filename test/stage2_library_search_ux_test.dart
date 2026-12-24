@@ -573,7 +573,7 @@ void main() {
         await tester.pumpWidget(wrapWithScope(const SettingsScreen()));
         await tester.pumpAndSettle();
 
-        // Glass -> Faster Glass
+        // Glass -> Faster Glass (defaults to auto=true on midRange test tier)
         await tester.tap(find.text('Glass'));
         await tester.pumpAndSettle();
         final glassSwitch = find.byKey(const ValueKey('settings_faster_glass_switch'));
@@ -581,6 +581,9 @@ void main() {
         await tester.tap(glassSwitch);
         await tester.pumpAndSettle();
         final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('faster_glass_mode'), isFalse);
+        await tester.tap(glassSwitch);
+        await tester.pumpAndSettle();
         expect(prefs.getBool('faster_glass_mode'), isTrue);
 
         // Back -> Playback -> Live Lyrics in Notification

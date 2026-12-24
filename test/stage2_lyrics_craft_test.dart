@@ -415,8 +415,8 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           lyricsRepositoryProvider.overrideWithValue(fakeRepo),
-          audioOutputInfoReaderProvider.overrideWithValue(
-            () async => const AudioOutputInfo(
+          audioOutputInfoProvider.overrideWith(
+            (ref) async => const AudioOutputInfo(
               outputKey: 'bluetooth:AirPods',
               isBluetooth: true,
               estimatedLatencyMs: 180,

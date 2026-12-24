@@ -590,7 +590,7 @@ class MainActivity : AudioServiceActivity() {
 
     private fun getDeviceInfo(): Map<String, Any> {
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Build.SOC_MODEL ?: ""
+            Build.SOC_MODEL
         } else {
             ""
         }

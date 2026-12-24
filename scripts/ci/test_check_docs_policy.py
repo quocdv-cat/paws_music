@@ -54,6 +54,7 @@ class CheckDocsPolicyUnitTests(unittest.TestCase):
             "test/gate1_queue_cleanup_test.dart",
             "update/manifest.json",
             "android/app/proguard-rules.pro",
+            "android/app/src/main/baseline-prof.txt",
             ".githooks/pre-commit",
             ".githooks/pre-push",
             "scripts/ci/check_docs_policy.py",

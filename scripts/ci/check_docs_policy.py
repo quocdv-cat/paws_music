@@ -21,6 +21,13 @@ ALLOWED_DOC_PATHS: frozenset[str] = frozenset(
     }
 )
 
+ALLOWED_NON_DOC_PATHS: frozenset[str] = frozenset(
+    {
+        # Android Gradle Plugin requires Baseline Profiles at this exact .txt path.
+        "android/app/src/main/baseline-prof.txt",
+    }
+)
+
 DOC_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".md",
@@ -93,7 +100,11 @@ def check_paths(paths: Iterable[str]) -> list[str]:
             continue
 
         suffix = posix.suffix.lower()
-        if suffix in DOC_EXTENSIONS and path not in ALLOWED_DOC_PATHS:
+        if (
+            suffix in DOC_EXTENSIONS
+            and path not in ALLOWED_DOC_PATHS
+            and path not in ALLOWED_NON_DOC_PATHS
+        ):
             violations.append(
                 f"Unapproved documentation file ({suffix}): {path} "
                 "(only the 6 allowlisted Production Documentation files are permitted)"

@@ -502,22 +502,20 @@ void main() {
 
       expect(find.text('Glass & Appearance'), findsOneWidget);
 
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('settings_lyrics_animation_switch')),
-        200,
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('settings_lyrics_animation_switch')),
-      );
+      final lyricsAnimSwitch =
+          find.byKey(const ValueKey('settings_lyrics_animation_switch'));
+      await tester.scrollUntilVisible(lyricsAnimSwitch, 200);
+      await tester.ensureVisible(lyricsAnimSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(lyricsAnimSwitch);
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('settings_reduce_motion_switch')),
-        200,
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('settings_reduce_motion_switch')),
-      );
+      final reduceMotionSwitch =
+          find.byKey(const ValueKey('settings_reduce_motion_switch'));
+      await tester.scrollUntilVisible(reduceMotionSwitch, 200);
+      await tester.ensureVisible(reduceMotionSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(reduceMotionSwitch);
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(

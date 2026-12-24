@@ -1,11 +1,11 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/audio/paws_audio_handler.dart';
+import '../core/services/device/device_tier_service.dart';
 import '../core/services/lyrics/instrumental_filter.dart';
 import '../core/services/lyrics/lrc_parser.dart';
 import '../core/services/lyrics/lyrics_romanizer.dart';
@@ -13,49 +13,12 @@ import '../core/services/lyrics/lyrics_translation_service.dart';
 import '../models/song.dart';
 import '../repositories/lyrics_repository.dart';
 import '../repositories/settings_repository.dart';
+import 'device_tier_provider.dart' show audioOutputInfoProvider;
 import 'player_provider.dart';
 import 'settings_provider.dart';
 
-/// Describes the active audio output route returned by the platform channel
-/// `com.example.paws_music/device_info` method `"getAudioOutputInfo"`.
-@immutable
-class AudioOutputInfo {
-  const AudioOutputInfo({
-    this.outputKey = 'speaker',
-    this.isBluetooth = false,
-    this.estimatedLatencyMs = 0,
-  });
-
-  final String outputKey;
-  final bool isBluetooth;
-  final int estimatedLatencyMs;
-
-  factory AudioOutputInfo.fromMap(Map<dynamic, dynamic>? map) {
-    if (map == null) return const AudioOutputInfo();
-    final rawKey = (map['outputKey'] as String?)?.trim() ?? '';
-    final outputKey = rawKey.isNotEmpty ? rawKey : 'speaker';
-    final isBluetooth = map['isBluetooth'] == true;
-    final rawLatency = map['estimatedLatencyMs'];
-    final estimatedLatencyMs =
-        rawLatency is num ? rawLatency.round().clamp(0, 1500) : 0;
-    return AudioOutputInfo(
-      outputKey: outputKey,
-      isBluetooth: isBluetooth,
-      estimatedLatencyMs: estimatedLatencyMs,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) {
-    return other is AudioOutputInfo &&
-        other.outputKey == outputKey &&
-        other.isBluetooth == isBluetooth &&
-        other.estimatedLatencyMs == estimatedLatencyMs;
-  }
-
-  @override
-  int get hashCode => Object.hash(outputKey, isBluetooth, estimatedLatencyMs);
-}
+export '../core/services/device/device_tier_service.dart' show AudioOutputInfo;
+export 'device_tier_provider.dart' show audioOutputInfoProvider;
 
 const MethodChannel _deviceInfoChannel =
     MethodChannel('com.example.paws_music/device_info');
@@ -64,15 +27,8 @@ const MethodChannel _deviceInfoChannel =
 /// fail-safe fallback to speaker / 0ms latency.
 Future<AudioOutputInfo> readAudioOutputInfo({
   MethodChannel channel = _deviceInfoChannel,
-}) async {
-  try {
-    final map = await channel.invokeMapMethod<String, dynamic>(
-      'getAudioOutputInfo',
-    );
-    return AudioOutputInfo.fromMap(map);
-  } catch (_) {
-    return const AudioOutputInfo();
-  }
+}) {
+  return DeviceTierService(channel: channel).getAudioOutputInfo();
 }
 
 /// Computes the effective lyrics sync delay in milliseconds for [output].
@@ -91,15 +47,6 @@ int computeEffectiveLyricsDelayMs({
       : 0;
   return (saved + btOffset).clamp(-3000, 3000);
 }
-
-final audioOutputInfoReaderProvider = Provider<Future<AudioOutputInfo> Function()>(
-  (ref) => readAudioOutputInfo,
-);
-
-final audioOutputInfoProvider = FutureProvider<AudioOutputInfo>((ref) async {
-  final reader = ref.watch(audioOutputInfoReaderProvider);
-  return reader();
-});
 
 class AutoBluetoothLyricsOffsetNotifier extends Notifier<bool> {
   bool _hasLocalOverride = false;
