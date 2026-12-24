@@ -361,8 +361,39 @@ class AudioPlayerService {
   int? _pendingRestorePositionMs;
 
   // Audio session interruption / ducking state
+  static const double duckedEnvelopeTarget = 0.25;
+  static const Duration duckRampDuration = Duration(milliseconds: 250);
+  static const int _duckRampSteps = 10;
   bool _isDucking = false;
+  double _duckEnvelope = 1.0;
+  int _duckRampGeneration = 0;
+  Timer? _duckRampTimer;
+  Completer<void>? _duckRampCompleter;
   bool _wasPlayingBeforeInterruption = false;
+
+  @visibleForTesting
+  bool get isDuckingForTest => _isDucking;
+
+  @visibleForTesting
+  double get duckEnvelopeForTest => _duckEnvelope;
+
+  @visibleForTesting
+  bool get hasActiveDuckTimerForTest => _duckRampTimer != null;
+
+  @visibleForTesting
+  void handleAudioInterruptionForTest(AudioInterruptionEvent event) =>
+      _handleAudioInterruption(event);
+
+  @visibleForTesting
+  Future<bool> rampDuckEnvelopeForTest({
+    required double target,
+    Duration duration = duckRampDuration,
+    int steps = _duckRampSteps,
+  }) =>
+      _rampDuckEnvelope(target: target, duration: duration, steps: steps);
+
+  @visibleForTesting
+  void resetDuckForTest() => _cancelDuckRamp(resetEnvelope: true);
 
   // Windowed ConcatenatingAudioSource tracking for just_audio_background
   static const int _maxGaplessWindowLength = 20;
@@ -1111,14 +1142,96 @@ class AudioPlayerService {
     }
   }
 
+  void _cancelDuckRamp({bool resetEnvelope = false}) {
+    ++_duckRampGeneration;
+    _duckRampTimer?.cancel();
+    _duckRampTimer = null;
+    final pending = _duckRampCompleter;
+    _duckRampCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+    if (resetEnvelope) {
+      _isDucking = false;
+      _duckEnvelope = 1.0;
+    }
+  }
+
+  Future<bool> _rampDuckEnvelope({
+    required double target,
+    Duration duration = duckRampDuration,
+    int steps = _duckRampSteps,
+  }) async {
+    if (_isDisposed) return false;
+    _cancelDuckRamp(resetEnvelope: false);
+    final gen = _duckRampGeneration;
+    final safeFrom = _duckEnvelope.isFinite ? _duckEnvelope.clamp(0.0, 1.0) : 1.0;
+    final safeTo = target.isFinite ? target.clamp(0.0, 1.0) : 1.0;
+
+    if ((safeFrom - safeTo).abs() < 0.001 || duration <= Duration.zero) {
+      _duckEnvelope = safeTo;
+      if (!_isSleepFading) {
+        await _applyEffectiveVolumeAndLoudness();
+      }
+      return !_isDisposed && gen == _duckRampGeneration;
+    }
+
+    final safeSteps = steps.clamp(1, 20);
+    final stepMs = (duration.inMilliseconds / safeSteps).round().clamp(1, 100);
+    final completer = Completer<void>();
+    _duckRampCompleter = completer;
+
+    var step = 0;
+    _duckRampTimer = Timer.periodic(Duration(milliseconds: stepMs), (timer) {
+      if (_isDisposed || gen != _duckRampGeneration) {
+        timer.cancel();
+        if (identical(_duckRampTimer, timer)) {
+          _duckRampTimer = null;
+        }
+        if (identical(_duckRampCompleter, completer)) {
+          _duckRampCompleter = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+        return;
+      }
+
+      step++;
+      final t = (step / safeSteps).clamp(0.0, 1.0);
+      final eased = 0.5 - 0.5 * math.cos(math.pi * t);
+      _duckEnvelope = (safeFrom + (safeTo - safeFrom) * eased).clamp(0.0, 1.0);
+      if (!_isSleepFading) {
+        unawaited(_applyEffectiveVolumeAndLoudness());
+      }
+
+      if (step >= safeSteps) {
+        _duckEnvelope = safeTo;
+        timer.cancel();
+        if (identical(_duckRampTimer, timer)) {
+          _duckRampTimer = null;
+        }
+        if (identical(_duckRampCompleter, completer)) {
+          _duckRampCompleter = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      }
+    });
+
+    await completer.future;
+    return !_isDisposed && gen == _duckRampGeneration;
+  }
+
   void _handleAudioInterruption(AudioInterruptionEvent event) {
     if (_isDisposed) return;
     if (event.begin) {
       switch (event.type) {
         case AudioInterruptionType.duck:
-          if (!_isDucking) {
+          if (!_isDucking || _duckEnvelope > duckedEnvelopeTarget + 0.001) {
             _isDucking = true;
-            unawaited(_applyEffectiveVolumeAndLoudness());
+            unawaited(_rampDuckEnvelope(target: duckedEnvelopeTarget));
           }
         case AudioInterruptionType.pause:
         case AudioInterruptionType.unknown:
@@ -1132,10 +1245,12 @@ class AudioPlayerService {
     } else {
       switch (event.type) {
         case AudioInterruptionType.duck:
-          if (_isDucking) {
+          if (_isDucking || _duckEnvelope < 0.999) {
             _isDucking = false;
             if (!_isSleepFading) {
-              unawaited(_applyEffectiveVolumeAndLoudness());
+              unawaited(_rampDuckEnvelope(target: 1.0));
+            } else {
+              _cancelDuckRamp(resetEnvelope: true);
             }
           }
         case AudioInterruptionType.pause:
@@ -1152,6 +1267,10 @@ class AudioPlayerService {
   Future<void> _pauseForInterruption() async {
     ++_playbackInterruptGeneration;
     _playRequestedWhileLoading = false;
+    _cancelDuckRamp(resetEnvelope: true);
+    if (!_isSleepFading) {
+      unawaited(_applyEffectiveVolumeAndLoudness());
+    }
     _clearTrackTransition();
     try {
       await _player.pause();
@@ -1509,6 +1628,10 @@ class AudioPlayerService {
     ++_playbackInterruptGeneration;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
+    _cancelDuckRamp(resetEnvelope: true);
+    if (!_isSleepFading) {
+      unawaited(_applyEffectiveVolumeAndLoudness());
+    }
     _clearTrackTransition();
     _cancelCrossfade(resetEnvelope: true);
     try {
@@ -1547,7 +1670,10 @@ class AudioPlayerService {
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
     _pendingRestorePositionMs = null;
-    _isDucking = false;
+    _cancelDuckRamp(resetEnvelope: true);
+    if (!_isSleepFading) {
+      unawaited(_applyEffectiveVolumeAndLoudness());
+    }
     clearABLoop();
     _clearSponsorSegments();
     try {
@@ -2397,7 +2523,10 @@ class AudioPlayerService {
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
     _pendingRestorePositionMs = null;
-    _isDucking = false;
+    _cancelDuckRamp(resetEnvelope: true);
+    if (!_isSleepFading) {
+      unawaited(_applyEffectiveVolumeAndLoudness());
+    }
     clearABLoop();
     _clearSponsorSegments();
     _activeWindowSlot = 0;
@@ -3114,7 +3243,7 @@ class AudioPlayerService {
       replayGainMultiplier: rgMultiplier,
       crossfadeEnvelope: _crossfadeEnvelope,
       sleepFadeEnvelope: _sleepFadeEnvelope,
-      duckMultiplier: _isDucking ? 0.25 : 1.0,
+      duckMultiplier: _duckEnvelope,
     );
     return (baseNormalized * _activeDspHeadroomLinear).clamp(0.0, 1.0);
   }
@@ -3138,7 +3267,7 @@ class AudioPlayerService {
         : 0.0;
     final fadeFactor = (_crossfadeEnvelope *
             _sleepFadeEnvelope *
-            (_isDucking ? 0.25 : 1.0))
+            _duckEnvelope)
         .clamp(0.0, 1.0);
     final effectiveExcessDb =
         (baseExcessDb * fadeFactor).clamp(0.0, ReplayGainParser.maxGainDb).toDouble();
@@ -4247,6 +4376,7 @@ class AudioPlayerService {
     _isSleepFading = false;
     ++_smartQueueGeneration;
     _cancelCrossfade(resetEnvelope: false);
+    _cancelDuckRamp(resetEnvelope: false);
     for (final sub in _subscriptions) {
       sub.cancel();
     }

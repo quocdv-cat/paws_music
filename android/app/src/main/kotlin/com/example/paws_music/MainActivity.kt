@@ -33,6 +33,68 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
+internal object MediaStoreTrackHelper {
+    private const val ALBUM_ART_URI_PREFIX = "content://media/external/audio/albumart/"
+    private const val API_Q = 29
+    private const val API_R = 30
+    private const val API_S = 31
+
+    fun shouldUseMaterialYouSeed(sdkInt: Int): Boolean = sdkInt >= API_S
+
+    fun shouldIncludeApi30MediaColumns(sdkInt: Int): Boolean = sdkInt >= API_R
+
+    fun shouldIncludeIsPendingColumn(sdkInt: Int): Boolean = sdkInt >= API_Q
+
+    fun buildAlbumArtUri(albumId: Long): String? =
+        if (albumId > 0L) "$ALBUM_ART_URI_PREFIX$albumId" else null
+
+    fun shouldSkipPseudoAudioVideoPath(dataPath: String): Boolean {
+        val lowerPath = dataPath.lowercase()
+        return lowerPath.endsWith(".mp4") &&
+            (lowerPath.contains("/movies/") || lowerPath.contains("/dcim/"))
+    }
+
+    fun buildMediaStoreTrackMap(
+        id: Long,
+        contentUri: String,
+        dataPath: String?,
+        displayName: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        genre: String?,
+        durationMs: Long,
+        sizeBytes: Long,
+        trackNumber: Int,
+        year: Int,
+        dateAddedSeconds: Long,
+        bitrateBps: Int,
+        mimeType: String?,
+        albumId: Long
+    ): Map<String, Any?> {
+        val safeAlbumId = albumId.coerceAtLeast(0L)
+        return mapOf(
+            "id" to id,
+            "contentUri" to contentUri,
+            "data" to (dataPath ?: ""),
+            "displayName" to (displayName ?: ""),
+            "title" to title,
+            "artist" to artist,
+            "album" to album,
+            "genre" to genre,
+            "duration" to durationMs.coerceAtLeast(0L),
+            "size" to sizeBytes.coerceAtLeast(0L),
+            "track" to trackNumber.coerceAtLeast(0),
+            "year" to year.coerceAtLeast(0),
+            "dateAdded" to dateAddedSeconds.coerceAtLeast(0L),
+            "bitrate" to bitrateBps.coerceAtLeast(0),
+            "mimeType" to (mimeType ?: ""),
+            "albumId" to safeAlbumId,
+            "artworkUri" to buildAlbumArtUri(safeAlbumId)
+        )
+    }
+}
+
 class MainActivity : AudioServiceActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.example.paws_music/app_updater"
@@ -65,6 +127,7 @@ class MainActivity : AudioServiceActivity() {
                 when (call.method) {
                     "getDeviceInfo" -> result.success(getDeviceInfo())
                     "getAudioOutputInfo" -> result.success(getAudioOutputInfo())
+                    "getMaterialYouSeedColor" -> result.success(getMaterialYouSeedColor())
                     else -> result.notImplemented()
                 }
             }
@@ -425,12 +488,19 @@ class MainActivity : AudioServiceActivity() {
                     MediaStore.Audio.Media.SIZE,
                     MediaStore.Audio.Media.TRACK,
                     MediaStore.Audio.Media.YEAR,
+                    MediaStore.Audio.Media.DATE_ADDED,
                     MediaStore.Audio.Media.DISPLAY_NAME,
                     MediaStore.Audio.Media.MIME_TYPE,
                     MediaStore.Audio.Media.ALBUM_ID
                 )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val includeApi30Columns = MediaStoreTrackHelper.shouldIncludeApi30MediaColumns(Build.VERSION.SDK_INT)
+                if (includeApi30Columns && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     projection.add(MediaStore.Audio.Media.GENRE)
+                    projection.add(MediaStore.Audio.AudioColumns.BITRATE)
+                }
+                val includeIsPending = MediaStoreTrackHelper.shouldIncludeIsPendingColumn(Build.VERSION.SDK_INT)
+                if (includeIsPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    projection.add(MediaStore.Audio.Media.IS_PENDING)
                 }
 
                 val selection =
@@ -444,7 +514,8 @@ class MainActivity : AudioServiceActivity() {
                     null,
                     sortOrder
                 )?.use { cursor ->
-                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                    if (idCol < 0) return@use
                     val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
                     val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
                     val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
@@ -453,47 +524,58 @@ class MainActivity : AudioServiceActivity() {
                     val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
                     val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                     val yearCol = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+                    val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                     val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                     val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
                     val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-                    val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val genreCol = if (includeApi30Columns && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+                    } else {
+                        -1
+                    }
+                    val bitrateCol = if (includeApi30Columns && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cursor.getColumnIndex(MediaStore.Audio.AudioColumns.BITRATE)
+                    } else {
+                        -1
+                    }
+                    val isPendingCol = if (includeIsPending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Audio.Media.IS_PENDING)
                     } else {
                         -1
                     }
 
                     while (cursor.moveToNext()) {
+                        if (cursor.isNull(idCol)) continue
+                        if (isPendingCol >= 0 && !cursor.isNull(isPendingCol) && cursor.getInt(isPendingCol) != 0) {
+                            continue
+                        }
                         val id = cursor.getLong(idCol)
                         val contentUri = ContentUris.withAppendedId(collection, id).toString()
-                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
-                        val displayName =
-                            if (displayNameCol >= 0) cursor.getString(displayNameCol) ?: "" else ""
-                        val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
-                        val duration = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
+                        val dataPath = safeGetString(cursor, dataCol) ?: ""
 
                         // Skip camera/messenger video clips that MediaStore occasionally tags as audio/mp4
-                        val lowerPath = dataPath.lowercase()
-                        if (lowerPath.endsWith(".mp4") &&
-                            (lowerPath.contains("/movies/") || lowerPath.contains("/dcim/"))) {
+                        if (MediaStoreTrackHelper.shouldSkipPseudoAudioVideoPath(dataPath)) {
                             continue
                         }
 
                         tracks.add(
-                            mapOf(
-                                "id" to id,
-                                "contentUri" to contentUri,
-                                "data" to dataPath,
-                                "displayName" to displayName,
-                                "title" to (if (titleCol >= 0) cursor.getString(titleCol) else null),
-                                "artist" to (if (artistCol >= 0) cursor.getString(artistCol) else null),
-                                "album" to (if (albumCol >= 0) cursor.getString(albumCol) else null),
-                                "genre" to (if (genreCol >= 0) cursor.getString(genreCol) else null),
-                                "duration" to duration,
-                                "size" to (if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L),
-                                "track" to (if (trackCol >= 0) cursor.getInt(trackCol) else 0),
-                                "year" to (if (yearCol >= 0) cursor.getInt(yearCol) else 0),
-                                "mimeType" to mimeType,
-                                "albumId" to (if (albumIdCol >= 0) cursor.getLong(albumIdCol) else 0L)
+                            MediaStoreTrackHelper.buildMediaStoreTrackMap(
+                                id = id,
+                                contentUri = contentUri,
+                                dataPath = dataPath,
+                                displayName = safeGetString(cursor, displayNameCol),
+                                title = safeGetString(cursor, titleCol),
+                                artist = safeGetString(cursor, artistCol),
+                                album = safeGetString(cursor, albumCol),
+                                genre = safeGetString(cursor, genreCol),
+                                durationMs = safeGetLong(cursor, durationCol),
+                                sizeBytes = safeGetLong(cursor, sizeCol),
+                                trackNumber = safeGetInt(cursor, trackCol),
+                                year = safeGetInt(cursor, yearCol),
+                                dateAddedSeconds = safeGetLong(cursor, dateAddedCol),
+                                bitrateBps = safeGetInt(cursor, bitrateCol),
+                                mimeType = safeGetString(cursor, mimeCol),
+                                albumId = safeGetLong(cursor, albumIdCol)
                             )
                         )
                     }
@@ -586,6 +668,46 @@ class MainActivity : AudioServiceActivity() {
             }
             mainHandler.post { result.success(metadata) }
         }
+    }
+
+    private fun safeGetString(cursor: android.database.Cursor, col: Int): String? {
+        if (col < 0) return null
+        return try {
+            if (cursor.isNull(col)) null else cursor.getString(col)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun safeGetLong(cursor: android.database.Cursor, col: Int): Long {
+        if (col < 0) return 0L
+        return try {
+            if (cursor.isNull(col)) 0L else cursor.getLong(col)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun safeGetInt(cursor: android.database.Cursor, col: Int): Int {
+        if (col < 0) return 0
+        return try {
+            if (cursor.isNull(col)) 0 else cursor.getInt(col)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun getMaterialYouSeedColor(): Int? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            MediaStoreTrackHelper.shouldUseMaterialYouSeed(Build.VERSION.SDK_INT)
+        ) {
+            return try {
+                ContextCompat.getColor(this, android.R.color.system_accent1_500)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return null
     }
 
     private fun getDeviceInfo(): Map<String, Any> {
