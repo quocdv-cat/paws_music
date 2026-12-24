@@ -10,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_stream_proxy.dart';
 import 'package:paws_music/core/theme/app_theme.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/player_provider.dart';
@@ -21,6 +22,8 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers/just_audio_test_mock.dart';
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _StaticAppearanceNotifier extends AppearanceSettingsNotifier {
   @override
@@ -406,6 +409,145 @@ void main() {
       );
       expect(afterInvalidate!.url, 'https://cdn.example.com/muxed_360_v3.mp4');
       expect(playerCalls, 3);
+    });
+
+    test('propagates contentLength and mimeType in selectVideoFormatCandidates', () {
+      final json = <String, dynamic>{
+        'streamingData': {
+          'expiresInSeconds': '3600',
+          'adaptiveFormats': [
+            {
+              'url': 'https://cdn.example.com/video_720.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.4d401f"',
+              'width': 1280,
+              'height': 720,
+              'bitrate': 1500000,
+              'contentLength': '12345678',
+            },
+            {
+              'url': 'https://cdn.example.com/video_360.webm',
+              'mimeType': 'video/webm; codecs="vp9"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 400000,
+            },
+          ],
+        },
+      };
+
+      final candidates = YouTubeMusicService.selectVideoFormatCandidates(json);
+      expect(candidates, hasLength(2));
+      expect(candidates[0].mimeType, 'video/mp4');
+      expect(candidates[0].contentLength, 12345678);
+      expect(candidates[1].mimeType, 'video/webm');
+      expect(candidates[1].contentLength, isNull);
+    });
+
+    test('YouTubeStreamProxy serves registered video/mp4 stream with bounded Range requests and refresh on 403', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final payload = List<int>.generate(150000, (i) => i % 251);
+        final receivedRanges = <String?>[];
+        final receivedUserAgents = <String?>[];
+        var rejectFirst = true;
+
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+
+        upstream.listen((req) async {
+          receivedRanges.add(req.headers.value(HttpHeaders.rangeHeader));
+          receivedUserAgents.add(req.headers.value(HttpHeaders.userAgentHeader));
+
+          if (req.uri.path == '/expired.mp4' && rejectFirst) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+
+          final range = req.headers.value(HttpHeaders.rangeHeader);
+          if (range != null && range.startsWith('bytes=')) {
+            final parts = range.substring(6).split('-');
+            final start = int.parse(parts[0]);
+            final end = parts[1].isNotEmpty
+                ? int.parse(parts[1]).clamp(0, payload.length - 1)
+                : payload.length - 1;
+            req.response.statusCode = HttpStatus.partialContent;
+            req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+            req.response.headers.set(
+              HttpHeaders.contentRangeHeader,
+              'bytes $start-$end/${payload.length}',
+            );
+            req.response.headers.set(
+              HttpHeaders.contentLengthHeader,
+              '${end - start + 1}',
+            );
+            req.response.add(payload.sublist(start, end + 1));
+            await req.response.close();
+            return;
+          }
+
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+        });
+
+        final proxy = YouTubeStreamProxy(
+          firstChunkSizeBytes: 64 * 1024,
+          chunkSizeBytes: 64 * 1024,
+          retryBaseDelay: Duration.zero,
+        );
+        addTearDown(proxy.close);
+
+        final refreshedUrl = 'http://127.0.0.1:${upstream.port}/fresh.mp4';
+        var refreshCalls = 0;
+
+        final proxiedUri = await proxy.registerStream(
+          key: 'video_abc123',
+          stream: ResolvedAudioStream(
+            url: 'http://127.0.0.1:${upstream.port}/expired.mp4',
+            format: 'mp4',
+            bitrateKbps: 0,
+            headers: const {'User-Agent': 'PawseVideoTest/1.0'},
+            contentLength: payload.length,
+            mimeType: 'video/mp4',
+            requiresProxy: true,
+          ),
+          onRefreshStream: (_) async {
+            refreshCalls++;
+            rejectFirst = false;
+            return ResolvedAudioStream(
+              url: refreshedUrl,
+              format: 'mp4',
+              bitrateKbps: 0,
+              headers: const {'User-Agent': 'PawseVideoTest/1.0'},
+              contentLength: payload.length,
+              mimeType: 'video/mp4',
+              requiresProxy: true,
+            );
+          },
+        );
+
+        expect(proxiedUri.scheme, 'http');
+        expect(proxiedUri.host, '127.0.0.1');
+        expect(proxiedUri.path, '/stream/video_abc123');
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        final req = await client.getUrl(proxiedUri);
+        final res = await req.close();
+        final bytes = await res.fold<List<int>>(<int>[], (acc, chunk) {
+          acc.addAll(chunk);
+          return acc;
+        });
+
+        expect(res.statusCode, HttpStatus.ok);
+        expect(res.headers.contentType?.mimeType, 'video/mp4');
+        expect(res.headers.value(HttpHeaders.acceptRangesHeader), 'bytes');
+        expect(bytes, payload);
+        expect(refreshCalls, 1);
+        expect(receivedRanges, everyElement(isNotNull));
+        expect(receivedRanges, everyElement(startsWith('bytes=')));
+        expect(receivedUserAgents, everyElement('PawseVideoTest/1.0'));
+      }, _RealHttpOverrides());
     });
   });
 

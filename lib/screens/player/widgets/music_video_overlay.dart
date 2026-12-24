@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import '../../../core/l10n/app_strings.dart';
 import '../../../core/services/audio/audio_player_service.dart';
 import '../../../core/services/diagnostics/app_logger.dart';
 import '../../../core/services/youtube/youtube_music_service.dart';
+import '../../../core/services/youtube/youtube_stream_proxy.dart';
 import '../../../models/song.dart';
 import '../../../providers/player_provider.dart';
 import '../../../providers/settings_provider.dart';
@@ -44,10 +46,12 @@ typedef VideoSurfaceBuilder = Widget Function(
 typedef EnterPipCallback = Future<bool> Function();
 
 class _PlatformVideoOverlayController implements VideoOverlayController {
-  _PlatformVideoOverlayController(ResolvedVideoStream stream)
-      : _controller = VideoPlayerController.networkUrl(
-          Uri.parse(stream.url),
-          httpHeaders: stream.headers,
+  _PlatformVideoOverlayController(
+    Uri uri, {
+    Map<String, String> httpHeaders = const {},
+  }) : _controller = VideoPlayerController.networkUrl(
+          uri,
+          httpHeaders: httpHeaders,
           videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
         );
 
@@ -390,9 +394,58 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
       }
 
       final factory = widget.videoControllerFactory;
-      final ctrl = factory != null
-          ? factory(resolved)
-          : _PlatformVideoOverlayController(resolved);
+      final VideoOverlayController ctrl;
+      if (factory != null) {
+        ctrl = factory(resolved);
+      } else {
+        Uri playbackUri = Uri.parse(resolved.url);
+        Map<String, String> playbackHeaders = resolved.headers;
+        if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+          ResolvedAudioStream toProxiedStream(ResolvedVideoStream video) {
+            final mime = video.mimeType.trim().isNotEmpty
+                ? video.mimeType.trim()
+                : 'video/mp4';
+            return ResolvedAudioStream(
+              url: video.url,
+              format: mime == 'video/webm' ? 'webm' : 'mp4',
+              bitrateKbps: 0,
+              headers: video.headers,
+              contentLength: video.contentLength ?? 0,
+              mimeType: mime,
+              requiresProxy: true,
+              expiresAt: video.expiresAt,
+            );
+          }
+
+          playbackUri = await YouTubeStreamProxy.instance.registerStream(
+            key: 'video_$videoId',
+            stream: toProxiedStream(resolved),
+            onRefreshStream: (_) async {
+              if (_isDisposed || token.isCancelled) return null;
+              final refreshed = resolver != null
+                  ? await resolver(videoId)
+                  : await YouTubeMusicService.instance.resolveVideoStreamUrl(
+                      videoId,
+                      forceRefresh: true,
+                    );
+              if (refreshed == null || refreshed.url.trim().isEmpty) {
+                return null;
+              }
+              return toProxiedStream(refreshed);
+            },
+          );
+          playbackHeaders = const {};
+        }
+
+        if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
+          return;
+        }
+
+        ctrl = _PlatformVideoOverlayController(
+          playbackUri,
+          httpHeaders: playbackHeaders,
+        );
+      }
 
       await ctrl.initialize();
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {

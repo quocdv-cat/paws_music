@@ -147,6 +147,7 @@ class ResolvedVideoStream {
     this.expiresAt,
     this.headers = const {},
     this.mimeType = 'video/mp4',
+    this.contentLength,
     this.isMuxed = false,
   });
 
@@ -156,6 +157,7 @@ class ResolvedVideoStream {
   final DateTime? expiresAt;
   final Map<String, String> headers;
   final String mimeType;
+  final int? contentLength;
   final bool isMuxed;
 }
 
@@ -924,6 +926,7 @@ class YouTubeMusicService {
       String mimeType,
       String rawMime,
       int bitrate,
+      int? contentLength,
       bool isMuxed,
     })>[];
 
@@ -945,6 +948,9 @@ class YouTubeMusicService {
         if (width <= 0 || height <= 0) continue;
 
         final bitrate = (entry['bitrate'] as num?)?.toInt() ?? 0;
+        final parsedLength = int.tryParse('${entry['contentLength'] ?? ''}');
+        final contentLength =
+            (parsedLength != null && parsedLength > 0) ? parsedLength : null;
         candidates.add((
           url: rawUrl,
           width: width,
@@ -952,6 +958,7 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           rawMime: lowerMime,
           bitrate: bitrate,
+          contentLength: contentLength,
           isMuxed: isMuxed,
         ));
       }
@@ -994,6 +1001,7 @@ class YouTubeMusicService {
             width: best.width,
             height: best.height,
             mimeType: best.mimeType,
+            contentLength: best.contentLength,
             isMuxed: best.isMuxed,
             headers: headers,
             expiresAt: computeEffectiveStreamExpiry(
@@ -1207,12 +1215,14 @@ class YouTubeMusicService {
           String mimeType,
           String rawMime,
           int bitrate,
+          int? contentLength,
           bool isMuxed,
         })>[];
 
         for (final s in manifest.muxed) {
           final urlStr = s.url.toString();
           if (!s.url.hasAuthority || s.url.host.isEmpty) continue;
+          final bytes = s.size.totalBytes;
           candidates.add((
             url: urlStr,
             width: s.videoResolution.width,
@@ -1220,12 +1230,14 @@ class YouTubeMusicService {
             mimeType: s.codec.mimeType.toLowerCase(),
             rawMime: s.codec.toString().toLowerCase(),
             bitrate: s.bitrate.bitsPerSecond,
+            contentLength: bytes > 0 ? bytes : null,
             isMuxed: true,
           ));
         }
         for (final s in manifest.videoOnly) {
           final urlStr = s.url.toString();
           if (!s.url.hasAuthority || s.url.host.isEmpty) continue;
+          final bytes = s.size.totalBytes;
           candidates.add((
             url: urlStr,
             width: s.videoResolution.width,
@@ -1233,6 +1245,7 @@ class YouTubeMusicService {
             mimeType: s.codec.mimeType.toLowerCase(),
             rawMime: s.codec.toString().toLowerCase(),
             bitrate: s.bitrate.bitsPerSecond,
+            contentLength: bytes > 0 ? bytes : null,
             isMuxed: false,
           ));
         }
@@ -1289,6 +1302,7 @@ class YouTubeMusicService {
             height: candidate.height,
             mimeType:
                 candidate.mimeType.isNotEmpty ? candidate.mimeType : 'video/mp4',
+            contentLength: candidate.contentLength,
             isMuxed: candidate.isMuxed,
             headers: fallbackHeaders,
             expiresAt: computeEffectiveStreamExpiry(
