@@ -20,6 +20,7 @@ abstract final class AppRoutes {
   static const songDetails = '/song-details';
   static const queue = '/queue';
   static const statistics = '/statistics';
+  static const recap = '/recap';
   static const playlistDetail = '/playlist-detail';
   static const ytmPlaylist = '/ytm-playlist';
   static const history = '/history';

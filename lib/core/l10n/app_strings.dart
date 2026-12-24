@@ -463,6 +463,39 @@ class AppStrings {
   final String logsCountTemplate;
   final String logSingularTemplate;
 
+  // Offline Listening Recap Stories keys
+  final String recapBannerTitle;
+  final String recapBannerSubtitle;
+  final String recapBannerAction;
+  final String recapScreenTitle;
+  final String recapPrivateBadge;
+  final String recapStoryIntroHeadline;
+  final String recapStoryIntroSub;
+  final String recapTotalMinutesUnit;
+  final String recapTotalHoursUnit;
+  final String recapTotalPlaysLabel;
+  final String recapStoryArtistTitle;
+  final String recapStoryArtistSub;
+  final String recapPlaysCountTemplate;
+  final String recapStoryTrackTitle;
+  final String recapStoryTrackSub;
+  final String recapStoryRhythmTitle;
+  final String recapStoryPeakHourLabel;
+  final String recapStoryActiveDaysLabel;
+  final String recapStoryStreakLabel;
+  final String recapStoryDaysUnit;
+  final String recapStorySummaryTitle;
+  final String recapShareButton;
+  final String recapSharingLabel;
+  final String recapShareText;
+  final String recapShareError;
+  final String recapEmptyTitle;
+  final String recapEmptyMessage;
+  final String recapEmptyAction;
+  final String recapPreviousTooltip;
+  final String recapNextTooltip;
+  final String recapTapHint;
+
   factory AppStrings.of(AppLanguage lang) {
     return switch (lang) {
       AppLanguage.en => const AppStrings.en(),
@@ -952,7 +985,38 @@ class AppStrings {
         diagnosticLogsEmpty = 'No diagnostic logs recorded.',
         diagnosticLogsCleared = 'Diagnostic logs cleared',
         logsCountTemplate = '{count} logs • {size}',
-        logSingularTemplate = '{count} log • {size}';
+        logSingularTemplate = '{count} log • {size}',
+        recapBannerTitle = 'Listening Recap',
+        recapBannerSubtitle = 'Your private offline story cards',
+        recapBannerAction = 'Open',
+        recapScreenTitle = 'Listening Recap',
+        recapPrivateBadge = 'Offline & private',
+        recapStoryIntroHeadline = 'Your sound, measured quietly',
+        recapStoryIntroSub = 'Calculated locally on this device from your listening history.',
+        recapTotalMinutesUnit = 'min',
+        recapTotalHoursUnit = 'hrs',
+        recapTotalPlaysLabel = 'Total plays',
+        recapStoryArtistTitle = 'Your top artist',
+        recapStoryArtistSub = 'The voice you returned to most.',
+        recapPlaysCountTemplate = '{count} plays',
+        recapStoryTrackTitle = 'On repeat',
+        recapStoryTrackSub = 'Your most played track so far.',
+        recapStoryRhythmTitle = 'When you listen',
+        recapStoryPeakHourLabel = 'Peak hour',
+        recapStoryActiveDaysLabel = 'Active days',
+        recapStoryStreakLabel = 'Current streak',
+        recapStoryDaysUnit = 'days',
+        recapStorySummaryTitle = 'My Pawse Recap',
+        recapShareButton = 'Share Recap Card',
+        recapSharingLabel = 'Rendering card...',
+        recapShareText = 'My offline Listening Recap on Pawse',
+        recapShareError = 'Could not export recap card. Please try again.',
+        recapEmptyTitle = 'No recap yet',
+        recapEmptyMessage = 'Play a few tracks and Pawse will build your private offline story cards right here.',
+        recapEmptyAction = 'Back to Statistics',
+        recapPreviousTooltip = 'Previous card',
+        recapNextTooltip = 'Next card',
+        recapTapHint = 'Tap sides or swipe';
 
   const AppStrings.vi()
       : language = AppLanguage.vi,
@@ -1435,5 +1499,36 @@ class AppStrings {
         diagnosticLogsEmpty = 'Chưa có nhật ký hệ thống nào được ghi nhận.',
         diagnosticLogsCleared = 'Đã xóa nhật ký hệ thống',
         logsCountTemplate = '{count} mục • {size}',
-        logSingularTemplate = '{count} mục • {size}';
+        logSingularTemplate = '{count} mục • {size}',
+        recapBannerTitle = 'Tổng kết nghe nhạc',
+        recapBannerSubtitle = 'Thẻ câu chuyện ngoại tuyến, riêng tư',
+        recapBannerAction = 'Mở',
+        recapScreenTitle = 'Tổng kết nghe nhạc',
+        recapPrivateBadge = 'Ngoại tuyến & riêng tư',
+        recapStoryIntroHeadline = 'Nhịp nghe nhạc của bạn',
+        recapStoryIntroSub = 'Tính toán hoàn toàn trên thiết bị từ lịch sử nghe của bạn.',
+        recapTotalMinutesUnit = 'phút',
+        recapTotalHoursUnit = 'giờ',
+        recapTotalPlaysLabel = 'Tổng lượt nghe',
+        recapStoryArtistTitle = 'Nghệ sĩ nghe nhiều nhất',
+        recapStoryArtistSub = 'Giọng ca bạn quay lại nhiều nhất.',
+        recapPlaysCountTemplate = '{count} lượt nghe',
+        recapStoryTrackTitle = 'Bài hát phát lặp lại',
+        recapStoryTrackSub = 'Ca khúc bạn nghe nhiều nhất.',
+        recapStoryRhythmTitle = 'Khung giờ yêu thích',
+        recapStoryPeakHourLabel = 'Giờ cao điểm',
+        recapStoryActiveDaysLabel = 'Ngày hoạt động',
+        recapStoryStreakLabel = 'Chuỗi ngày hiện tại',
+        recapStoryDaysUnit = 'ngày',
+        recapStorySummaryTitle = 'Tổng kết Pawse của tôi',
+        recapShareButton = 'Chia sẻ thẻ tổng kết',
+        recapSharingLabel = 'Đang tạo ảnh...',
+        recapShareText = 'Tổng kết nghe nhạc ngoại tuyến của tôi trên Pawse',
+        recapShareError = 'Không thể tạo thẻ tổng kết. Vui lòng thử lại.',
+        recapEmptyTitle = 'Chưa có dữ liệu tổng kết',
+        recapEmptyMessage = 'Hãy nghe vài bài hát để Pawse tạo thẻ câu chuyện riêng tư ngay trên máy.',
+        recapEmptyAction = 'Quay lại Thống kê',
+        recapPreviousTooltip = 'Thẻ trước',
+        recapNextTooltip = 'Thẻ tiếp theo',
+        recapTapHint = 'Chạm hai bên hoặc vuốt';
 }

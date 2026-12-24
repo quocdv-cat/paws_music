@@ -582,6 +582,22 @@ class AudioPlayerService {
   double get crossfadeEnvelopeForTest => _crossfadeEnvelope;
 
   @visibleForTesting
+  bool get isCrossfadeTimerActiveForTest => _crossfadeTimer != null;
+
+  @visibleForTesting
+  void triggerEndOfTrackCrossfadeCheckForTest(
+    Duration position,
+    Duration duration,
+  ) {
+    _maybeTriggerEndOfTrackCrossfade(position, duration);
+  }
+
+  @visibleForTesting
+  void simulatePlaybackStreamErrorForTest(String error) {
+    _handlePlaybackStreamError(error);
+  }
+
+  @visibleForTesting
   void setReplayGainCacheForTest(String filePath, ReplayGainData data) {
     _putBoundedReplayGainCache(filePath, data);
   }
@@ -855,6 +871,7 @@ class AudioPlayerService {
               ),
             );
             _clearTrackTransition();
+            _cancelCrossfade(resetEnvelope: true);
             unawaited(_persistSavedWasPlaying(false));
             _emitState(
               _stateController.value.copyWith(
@@ -1272,6 +1289,7 @@ class AudioPlayerService {
       unawaited(_applyEffectiveVolumeAndLoudness());
     }
     _clearTrackTransition();
+    _cancelCrossfade(resetEnvelope: true);
     try {
       await _player.pause();
     } catch (_) {}
@@ -1305,6 +1323,7 @@ class AudioPlayerService {
     }
 
     _clearTrackTransition();
+    _cancelCrossfade(resetEnvelope: true);
     unawaited(_persistSavedWasPlaying(false));
     _emitState(
       s.copyWith(
@@ -1615,6 +1634,7 @@ class AudioPlayerService {
       }
     } catch (e) {
       final sanitized = _sanitizeError(e);
+      _cancelCrossfade(resetEnvelope: true);
       unawaited(_persistSavedWasPlaying(false));
       unawaited(
         AppLogger.e('play() failed: $sanitized', tag: 'AudioPlayerService'),
@@ -3156,6 +3176,7 @@ class AudioPlayerService {
           _recordLocalPlaybackActivity(forcePersist: true);
           await _player.play();
         } catch (e) {
+          _cancelCrossfade(resetEnvelope: true);
           unawaited(_persistSavedWasPlaying(false));
           unawaited(
             AppLogger.w(
@@ -3166,6 +3187,11 @@ class AudioPlayerService {
         }
       }
     } on YouTubeCancelledException {
+      if (gen == _loadGeneration && !_isDisposed) {
+        _playRequestedWhileLoading = false;
+        _clearTrackTransition();
+        _cancelCrossfade(resetEnvelope: true);
+      }
       return;
     } catch (e) {
       final sanitized = _sanitizeError(e);
@@ -3523,6 +3549,15 @@ class AudioPlayerService {
     final remaining = dur - pos;
     if (remaining > Duration.zero &&
         remaining.inMilliseconds <= effectiveFadeOutMs) {
+      final upcomingSong = _queue[nextIdx];
+      if (upcomingSong.filePath.startsWith('ytm://')) {
+        unawaited(
+          YouTubeBackend.instance.prefetchStream(
+            upcomingSong,
+            quality: _streamQuality,
+          ),
+        );
+      }
       unawaited(
         _performEndOfTrackCrossfade(
           nextIndex: nextIdx,
@@ -3606,6 +3641,7 @@ class AudioPlayerService {
       }
 
       final transitionToken = _beginTrackTransition();
+      var handoffSucceeded = false;
       try {
         await _loadIndex(nextIndex, skipFadeOut: true);
         if (_isDisposed ||
@@ -3615,7 +3651,19 @@ class AudioPlayerService {
           return;
         }
         await play();
+        handoffSucceeded = !_isDisposed &&
+            interruptGen == _playbackInterruptGeneration &&
+            _stateController.value.lastError == null;
       } finally {
+        if (!handoffSucceeded &&
+            !_isDisposed &&
+            !_isSleepFading &&
+            _pendingFadeInGeneration == null &&
+            _crossfadeTimer == null &&
+            _crossfadeEnvelope < 1.0) {
+          _crossfadeEnvelope = 1.0;
+          unawaited(_applyEffectiveVolumeAndLoudness());
+        }
         _endTrackTransition(transitionToken);
       }
     } finally {
@@ -4211,6 +4259,7 @@ class AudioPlayerService {
     final s = _stateController.value;
     if (!_willAutoAdvanceOnComplete(s)) {
       _clearTrackTransition();
+      _cancelCrossfade(resetEnvelope: true);
       try {
         await _player.pause();
       } catch (_) {}
