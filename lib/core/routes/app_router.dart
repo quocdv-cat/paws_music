@@ -14,6 +14,7 @@ import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/download_progress_pill.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/mini_player.dart';
@@ -110,20 +111,20 @@ class AppRouter {
         if (_shouldReduceMotion(context)) return child;
         final curved = CurvedAnimation(
           parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
+          curve: AppMotion.decelerate,
+          reverseCurve: AppMotion.accelerate,
         );
         final slide = Tween<Offset>(
-          begin: const Offset(0, 0.18),
+          begin: const Offset(0, 0.14),
           end: Offset.zero,
         ).animate(curved);
         final scale = Tween<double>(
-          begin: 0.94,
+          begin: 0.95,
           end: 1.0,
         ).animate(curved);
         final fade = CurvedAnimation(
           parent: animation,
-          curve: const Interval(0.0, 0.70, curve: Curves.easeOut),
+          curve: const Interval(0.0, 0.65, curve: Curves.easeOut),
           reverseCurve: Curves.easeIn,
         );
         return FadeTransition(
@@ -490,27 +491,157 @@ class _AppShellState extends ConsumerState<AppShell>
       strings.navSearch,
     ];
 
+    void handleDestinationSelected(int index) {
+      HapticFeedback.selectionClick();
+      ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+      final destination = appNavigationItems[index];
+      context.go(destination.route);
+    }
+
+    final width = MediaQuery.sizeOf(context).width;
+    final useNavigationRail = width >= 600;
+    final isExtendedRail = width >= 840;
+
+    final authBanner = ytmAuthExpired
+        ? Align(
+            alignment: Alignment.topCenter,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: _YtmAuthExpiredBanner(
+                  isVi: strings.language == AppLanguage.vi,
+                  closeTooltip: strings.close,
+                  onSignIn: () => context.push(AppRoutes.settings),
+                  onDismiss: () =>
+                      ref.read(ytmAuthExpiredProvider.notifier).clear(),
+                ),
+              ),
+            ),
+          )
+        : null;
+
+    if (useNavigationRail) {
+      final colorScheme = Theme.of(context).colorScheme;
+      final semantic = AppSemanticColors.of(context);
+
+      return Scaffold(
+        body: Row(
+          children: [
+            Material(
+              color: semantic.surfaceElevated,
+              child: SafeArea(
+                right: false,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    return SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: IntrinsicHeight(
+                          child: NavigationRail(
+                            key: const ValueKey('adaptive_navigation_rail'),
+                            extended: isExtendedRail,
+                            backgroundColor: semantic.surfaceElevated,
+                            selectedIndex: selectedIndex,
+                            labelType: isExtendedRail
+                                ? NavigationRailLabelType.none
+                                : NavigationRailLabelType.all,
+                            minWidth: 72,
+                            minExtendedWidth: 200,
+                            indicatorColor:
+                                colorScheme.primary.withValues(alpha: 0.16),
+                            selectedIconTheme: IconThemeData(
+                              color: colorScheme.primary,
+                            ),
+                            unselectedIconTheme: IconThemeData(
+                              color: semantic.textSecondary,
+                            ),
+                            selectedLabelTextStyle: TextStyle(
+                              color: semantic.textPrimary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
+                            unselectedLabelTextStyle: TextStyle(
+                              color: semantic.textSecondary,
+                              fontWeight: FontWeight.w500,
+                              fontSize: 12,
+                            ),
+                            onDestinationSelected: handleDestinationSelected,
+                            destinations: [
+                              for (var i = 0;
+                                  i < appNavigationItems.length;
+                                  i++)
+                                NavigationRailDestination(
+                                  icon: Tooltip(
+                                    message: labels[i],
+                                    child: Icon(appNavigationItems[i].icon),
+                                  ),
+                                  selectedIcon: Tooltip(
+                                    message: labels[i],
+                                    child: Icon(
+                                      appNavigationItems[i].selectedIcon,
+                                    ),
+                                  ),
+                                  label: Text(
+                                    labels[i],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: semantic.borderSubtle,
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  widget.child,
+                  ?authBanner,
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: SafeArea(
+                      top: false,
+                      child: ConstrainedBox(
+                        key: const ValueKey('rail_dock_constraints'),
+                        constraints: const BoxConstraints(maxWidth: 680),
+                        child: const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              DownloadProgressPill(),
+                              MiniPlayer(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       body: Stack(
         children: [
           widget.child,
-          if (ytmAuthExpired)
-            Align(
-              alignment: Alignment.topCenter,
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                  child: _YtmAuthExpiredBanner(
-                    isVi: strings.language == AppLanguage.vi,
-                    closeTooltip: strings.close,
-                    onSignIn: () => context.push(AppRoutes.settings),
-                    onDismiss: () =>
-                        ref.read(ytmAuthExpiredProvider.notifier).clear(),
-                  ),
-                ),
-              ),
-            ),
+          ?authBanner,
           Align(
             alignment: Alignment.bottomCenter,
             child: SafeArea(
@@ -551,19 +682,13 @@ class _AppShellState extends ConsumerState<AppShell>
                         key: const ValueKey('dock_expanded'),
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          const DownloadProgressPill(),
                           const MiniPlayer(),
                           _FloatingPillNavBar(
                             selectedIndex: selectedIndex,
                             labels: labels,
                             reduceMotion: reduceMotion,
-                            onDestinationSelected: (index) {
-                              HapticFeedback.selectionClick();
-                              ref
-                                  .read(shellNavCollapsedProvider.notifier)
-                                  .setCollapsed(false);
-                              final destination = appNavigationItems[index];
-                              context.go(destination.route);
-                            },
+                            onDestinationSelected: handleDestinationSelected,
                           ),
                         ],
                       ),

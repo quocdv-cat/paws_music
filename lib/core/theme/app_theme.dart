@@ -227,60 +227,96 @@ abstract final class AppTheme {
     );
   }
 
-  static final ThemeData lightTheme = _buildTheme(
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: _brandSeed,
-      brightness: Brightness.light,
-    ),
-    scaffoldBackground: const Color(0xFFF6F7FB),
-    cardColor: Colors.white,
-    cardBorderColor: const Color(0xFFE6E8EF),
-    semanticColors: AppSemanticColors.light,
-  );
+  /// Builds the Material 3 light theme seeded from [seedColor] (defaults to
+  /// Pawse [brandSeed]) while keeping [AppSemanticColors] contrast-compliant.
+  static ThemeData buildLightTheme({Color? seedColor}) {
+    final effectiveSeed = seedColor ?? _brandSeed;
+    final semantic = seedColor == null
+        ? AppSemanticColors.light
+        : AppSemanticColors.light.copyWith(
+            accentGlow: effectiveSeed.withValues(alpha: 0.20),
+          );
+    return _buildTheme(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: effectiveSeed,
+        brightness: Brightness.light,
+      ),
+      scaffoldBackground: const Color(0xFFF6F7FB),
+      cardColor: Colors.white,
+      cardBorderColor: const Color(0xFFE6E8EF),
+      semanticColors: semantic,
+    );
+  }
 
-  static final ThemeData darkTheme = _buildTheme(
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: _brandSeed,
-      brightness: Brightness.dark,
-      surface: darkBackground,
-      surfaceContainerLowest: const Color(0xFF060608),
-      surfaceContainerLow: const Color(0xFF121216),
-      surfaceContainer: darkSurface,
-      surfaceContainerHigh: darkSurfaceElevated,
-      surfaceContainerHighest: darkSurfaceHighest,
-      onSurface: textPrimaryDark,
-      onSurfaceVariant: textSecondaryDark,
-      outlineVariant: const Color(0xFF2B2B36),
-    ),
-    scaffoldBackground: darkBackground,
-    cardColor: darkSurface,
-    cardBorderColor: Colors.white.withValues(alpha: 0.06),
-    semanticColors: AppSemanticColors.dark,
-    dialogBg: darkSurfaceElevated,
-    bottomSheetBg: darkSurface,
-  );
+  /// Builds the Material 3 dark theme seeded from [seedColor] (defaults to
+  /// Pawse [brandSeed]) while keeping dark surface & text contrast tokens.
+  static ThemeData buildDarkTheme({Color? seedColor}) {
+    final effectiveSeed = seedColor ?? _brandSeed;
+    final semantic = seedColor == null
+        ? AppSemanticColors.dark
+        : AppSemanticColors.dark.copyWith(
+            accentGlow: effectiveSeed.withValues(alpha: 0.30),
+          );
+    return _buildTheme(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: effectiveSeed,
+        brightness: Brightness.dark,
+        surface: darkBackground,
+        surfaceContainerLowest: const Color(0xFF060608),
+        surfaceContainerLow: const Color(0xFF121216),
+        surfaceContainer: darkSurface,
+        surfaceContainerHigh: darkSurfaceElevated,
+        surfaceContainerHighest: darkSurfaceHighest,
+        onSurface: textPrimaryDark,
+        onSurfaceVariant: textSecondaryDark,
+        outlineVariant: const Color(0xFF2B2B36),
+      ),
+      scaffoldBackground: darkBackground,
+      cardColor: darkSurface,
+      cardBorderColor: Colors.white.withValues(alpha: 0.06),
+      semanticColors: semantic,
+      dialogBg: darkSurfaceElevated,
+      bottomSheetBg: darkSurface,
+    );
+  }
 
-  static final ThemeData oledDarkTheme = _buildTheme(
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: _brandSeed,
-      brightness: Brightness.dark,
-      surface: oledBackground,
-      surfaceContainerLowest: oledBackground,
-      surfaceContainerLow: const Color(0xFF08080A),
-      surfaceContainer: oledSurface,
-      surfaceContainerHigh: oledSurfaceElevated,
-      surfaceContainerHighest: oledSurfaceHighest,
-      onSurface: textPrimaryDark,
-      onSurfaceVariant: textSecondaryDark,
-      outlineVariant: const Color(0xFF24242D),
-    ),
-    scaffoldBackground: oledBackground,
-    cardColor: oledSurface,
-    cardBorderColor: Colors.white.withValues(alpha: 0.09),
-    semanticColors: AppSemanticColors.oled,
-    navigationBarBg: oledBackground,
-    appBarBg: oledBackground,
-    dialogBg: oledSurfaceElevated,
-    bottomSheetBg: oledSurface,
-  );
+  /// Builds the Material 3 OLED Pure Black theme seeded from [seedColor]
+  /// (defaults to Pawse [brandSeed]) while preserving pure black backgrounds.
+  static ThemeData buildOledDarkTheme({Color? seedColor}) {
+    final effectiveSeed = seedColor ?? _brandSeed;
+    final semantic = seedColor == null
+        ? AppSemanticColors.oled
+        : AppSemanticColors.oled.copyWith(
+            accentGlow: effectiveSeed.withValues(alpha: 0.30),
+          );
+    return _buildTheme(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: effectiveSeed,
+        brightness: Brightness.dark,
+        surface: oledBackground,
+        surfaceContainerLowest: oledBackground,
+        surfaceContainerLow: const Color(0xFF08080A),
+        surfaceContainer: oledSurface,
+        surfaceContainerHigh: oledSurfaceElevated,
+        surfaceContainerHighest: oledSurfaceHighest,
+        onSurface: textPrimaryDark,
+        onSurfaceVariant: textSecondaryDark,
+        outlineVariant: const Color(0xFF24242D),
+      ),
+      scaffoldBackground: oledBackground,
+      cardColor: oledSurface,
+      cardBorderColor: Colors.white.withValues(alpha: 0.09),
+      semanticColors: semantic,
+      navigationBarBg: oledBackground,
+      appBarBg: oledBackground,
+      dialogBg: oledSurfaceElevated,
+      bottomSheetBg: oledSurface,
+    );
+  }
+
+  static final ThemeData lightTheme = buildLightTheme();
+
+  static final ThemeData darkTheme = buildDarkTheme();
+
+  static final ThemeData oledDarkTheme = buildOledDarkTheme();
 }

@@ -25,6 +25,7 @@ import '../../providers/advanced_features_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/device_tier_provider.dart';
 import '../../providers/discovery_provider.dart';
+import '../../providers/download_progress_provider.dart';
 import '../../providers/jam_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
@@ -919,6 +920,22 @@ class SettingsScreen extends ConsumerWidget {
             value: appearance.usePureBlack,
             onChanged: (_) =>
                 ref.read(appearanceSettingsProvider.notifier).togglePureBlack(),
+          ),
+          SwitchListTile(
+            key: const ValueKey('settings_dynamic_color_switch'),
+            title: Text(
+              strings.language == AppLanguage.vi
+                  ? 'Màu động Material You'
+                  : 'Material You Dynamic Color',
+            ),
+            subtitle: Text(
+              strings.language == AppLanguage.vi
+                  ? 'Đồng bộ màu nhấn theo hình nền trên Android 12+. Tự động dùng màu xanh Pawse trên phiên bản cũ hơn.'
+                  : 'Match accent colors to your wallpaper on Android 12+. Falls back to Pawse green on older Android versions.',
+            ),
+            value: ref.watch(useDynamicColorProvider).value ?? true,
+            onChanged: (next) =>
+                ref.read(useDynamicColorProvider.notifier).setEnabled(next),
           ),
           SwitchListTile(
             title: Text(strings.liquidGlassUi),

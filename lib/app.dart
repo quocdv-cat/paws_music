@@ -19,6 +19,7 @@ import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
 import 'models/song.dart';
 import 'providers/database_provider.dart';
+import 'providers/download_progress_provider.dart';
 import 'providers/library_provider.dart';
 import 'providers/online_music_provider.dart';
 import 'providers/player_provider.dart';
@@ -464,14 +465,28 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
     final appearance =
         ref.watch(appearanceSettingsProvider).value ?? const AppearanceSettings();
+    final useDynamicColor = ref.watch(useDynamicColorProvider).value ?? true;
+    final dynamicSeed = useDynamicColor
+        ? ref.watch(materialYouSeedColorProvider).asData?.value
+        : null;
+
+    final lightTheme = dynamicSeed == null
+        ? AppTheme.lightTheme
+        : AppTheme.buildLightTheme(seedColor: dynamicSeed);
+    final darkTheme = appearance.usePureBlack
+        ? (dynamicSeed == null
+            ? AppTheme.oledDarkTheme
+            : AppTheme.buildOledDarkTheme(seedColor: dynamicSeed))
+        : (dynamicSeed == null
+            ? AppTheme.darkTheme
+            : AppTheme.buildDarkTheme(seedColor: dynamicSeed));
 
     return MaterialApp.router(
       title: 'Pawse',
       debugShowCheckedModeBanner: false,
       scaffoldMessengerKey: _scaffoldMessengerKey,
-      theme: AppTheme.lightTheme,
-      darkTheme:
-          appearance.usePureBlack ? AppTheme.oledDarkTheme : AppTheme.darkTheme,
+      theme: lightTheme,
+      darkTheme: darkTheme,
       themeMode: themeMode,
       routerConfig: AppRouter.router,
     );

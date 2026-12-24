@@ -530,7 +530,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             return LayoutBuilder(
               builder: (context, constraints) {
                 final screenHeight = constraints.maxHeight;
+                final screenWidth = constraints.maxWidth;
+                final isTwoColumn = screenWidth >= 600 ||
+                    (screenWidth > screenHeight && screenHeight < 520);
                 final isCompact = screenHeight < 650;
+                final isLandscapeCompact = isTwoColumn && screenHeight < 520;
                 final heroHeight = screenHeight * (isCompact ? 0.46 : 0.60);
 
                 return TweenAnimationBuilder<double>(
@@ -627,7 +631,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       begin: Alignment.topCenter,
                                       end: Alignment.bottomCenter,
                                       stops: const [0.0, 0.55, 1.0],
-                                      colors: showHeroArtwork
+                                      colors: (showHeroArtwork && !isTwoColumn)
                                           ? [
                                               Colors.black
                                                   .withValues(alpha: 0.12),
@@ -653,6 +657,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         ),
                       ),
 
+                    if (!isTwoColumn) ...[
                     // Full-bleed Hero Artwork on upper half (Tab 0), smoothly fading out on Tabs 1..4
                     Positioned(
                       top: 0,
@@ -752,10 +757,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         ),
                       ),
                     ),
+                    ],
 
                     // Foreground controls layout
                     SafeArea(
-                      child: Column(
+                      child: isTwoColumn
+                          ? _buildTwoColumnPlayerLayout(
+                              context,
+                              song: song,
+                              heroArtworkPath: heroArtworkPath,
+                              strings: strings,
+                              playerSvc: playerSvc,
+                              accentColor: effectiveAccentColor,
+                              appearance: appearance,
+                              isCompact: isCompact,
+                              isLandscapeCompact: isLandscapeCompact,
+                              reduceMotion: reduceMotion,
+                              transitionDuration: paletteTransitionDuration,
+                            )
+                          : Column(
                         children: [
                           GestureDetector(
                             behavior: HitTestBehavior.translucent,
@@ -895,6 +915,332 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
+  Widget _buildTwoColumnPlayerLayout(
+    BuildContext context, {
+    required Song song,
+    required String? heroArtworkPath,
+    required AppStrings strings,
+    required AudioPlayerService playerSvc,
+    required Color accentColor,
+    required AppearanceSettings appearance,
+    required bool isCompact,
+    required bool isLandscapeCompact,
+    required bool reduceMotion,
+    required Duration transitionDuration,
+  }) {
+    final effectiveSideTab = _activeTabIndex == 0 ? 1 : _activeTabIndex;
+    final compactControls = isCompact || isLandscapeCompact;
+
+    Widget buildSideTabContent() {
+      return switch (effectiveSideTab) {
+        2 => KeyedSubtree(
+            key: const ValueKey('player_tab_queue'),
+            child: PlayerQueueTab(currentSong: song),
+          ),
+        3 => KeyedSubtree(
+            key: const ValueKey('player_tab_effects'),
+            child: PlayerEffectsTab(
+              accentColor: accentColor,
+              onOpenEqualizer: () => _pushRoute(context, AppRoutes.equalizer),
+            ),
+          ),
+        4 => KeyedSubtree(
+            key: const ValueKey('player_tab_credits'),
+            child: PlayerCreditsTab(song: song),
+          ),
+        _ => KeyedSubtree(
+            key: const ValueKey('player_tab_lyrics'),
+            child: PlayerLyricsTab(
+              song: song,
+              accentColor: accentColor,
+              onOpenFullLyrics: () => _pushRoute(context, AppRoutes.lyrics),
+              enableAnimation: appearance.enableLyricsAnimation,
+              reduceMotion: reduceMotion,
+              glowIntensity: appearance.glowIntensity,
+              animationSpeed: appearance.lyricsAnimationSpeed,
+            ),
+          ),
+      };
+    }
+
+    return Row(
+      key: const ValueKey('player_two_column_layout'),
+      children: [
+        Expanded(
+          flex: 5,
+          child: Column(
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onVerticalDragStart: _handleVerticalDragStart,
+                onVerticalDragUpdate: _handleVerticalDragUpdate,
+                onVerticalDragEnd: _handleVerticalDragEnd,
+                onVerticalDragCancel: _handleVerticalDragCancel,
+                child: _buildImmersiveTopHeader(
+                  context,
+                  song: song,
+                  strings: strings,
+                  playerSvc: playerSvc,
+                  accentColor: accentColor,
+                  reduceMotion: reduceMotion,
+                  compact: isLandscapeCompact,
+                ),
+              ),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onHorizontalDragEnd: (d) =>
+                      _handleHorizontalSwipe(d, playerSvc),
+                  onVerticalDragStart: _handleVerticalDragStart,
+                  onVerticalDragUpdate: _handleVerticalDragUpdate,
+                  onVerticalDragEnd: _handleVerticalDragEnd,
+                  onVerticalDragCancel: _handleVerticalDragCancel,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isLandscapeCompact ? 20 : 28,
+                      vertical: isLandscapeCompact ? 6 : 16,
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, artBox) {
+                        final artSide = math
+                            .min(artBox.maxWidth, artBox.maxHeight)
+                            .clamp(0.0, 440.0);
+                        if (artSide <= 0) {
+                          return const SizedBox.shrink();
+                        }
+                        final radius =
+                            BorderRadius.circular(isLandscapeCompact ? 16 : 24);
+                        return Center(
+                          child: SizedBox(
+                            width: artSide,
+                            height: artSide,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: radius,
+                                  child: Hero(
+                                    tag: 'artwork-${song.id}',
+                                    child: Consumer(
+                                      builder: (context, ref, _) {
+                                        final playing =
+                                            (appearance.animatedArtwork &&
+                                                    !reduceMotion)
+                                                ? (ref
+                                                        .watch(
+                                                          isPlayingProvider,
+                                                        )
+                                                        .asData
+                                                        ?.value ??
+                                                    false)
+                                                : false;
+                                        return AnimatedArtworkMotionWrapper(
+                                          isPlaying: playing,
+                                          enabled: appearance.animatedArtwork,
+                                          reduceMotion: reduceMotion,
+                                          child: AnimatedArtworkSwitcher(
+                                            artworkKey: ValueKey(
+                                              'hero_art_2col_${song.id}_${heroArtworkPath ?? ''}',
+                                            ),
+                                            artworkPath: heroArtworkPath,
+                                            width: artSide,
+                                            height: artSide,
+                                            fit: BoxFit.cover,
+                                            iconSize:
+                                                (artSide * 0.36).clamp(32, 96),
+                                            borderRadius: radius,
+                                            duration:
+                                                AppMotion.resolveDuration(
+                                              AppMotion.pageTransition,
+                                              reduceMotion: reduceMotion,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                _buildHeroGestureOverlay(
+                                  song: song,
+                                  reduceMotion: reduceMotion,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              _buildTrackInfoPill(
+                context,
+                song: song,
+                strings: strings,
+                playerSvc: playerSvc,
+                accentColor: accentColor,
+                isCompact: compactControls,
+                transitionDuration: transitionDuration,
+              ),
+              SizedBox(height: isLandscapeCompact ? 2 : 10),
+              RepaintBoundary(
+                child: PlayerProgressBar(
+                  immersiveLight: true,
+                  accentColor: Colors.white,
+                  compact: isLandscapeCompact,
+                ),
+              ),
+              SizedBox(height: isLandscapeCompact ? 0 : 8),
+              _buildImmersiveTransportBar(
+                context,
+                playerSvc: playerSvc,
+                isCompact: compactControls,
+              ),
+              SizedBox(height: isLandscapeCompact ? 6 : 16),
+            ],
+          ),
+        ),
+        Container(
+          width: 1,
+          margin: EdgeInsets.symmetric(
+            vertical: isLandscapeCompact ? 10 : 18,
+          ),
+          color: Colors.white.withValues(alpha: 0.12),
+        ),
+        Expanded(
+          flex: 5,
+          child: Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  isLandscapeCompact ? 4 : 12,
+                  16,
+                  isLandscapeCompact ? 4 : 8,
+                ),
+                child: _buildSidePanelModeBar(
+                  context,
+                  strings: strings,
+                  accentColor: accentColor,
+                  activeSideTab: effectiveSideTab,
+                  reduceMotion: reduceMotion,
+                  transitionDuration: transitionDuration,
+                ),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: AppMotion.resolveDuration(
+                    AppMotion.medium,
+                    reduceMotion: reduceMotion,
+                  ),
+                  reverseDuration: AppMotion.resolveDuration(
+                    AppMotion.fast,
+                    reduceMotion: reduceMotion,
+                  ),
+                  switchInCurve: AppMotion.standard,
+                  switchOutCurve: AppMotion.accelerate,
+                  child: buildSideTabContent(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSidePanelModeBar(
+    BuildContext context, {
+    required AppStrings strings,
+    required Color accentColor,
+    required int activeSideTab,
+    required bool reduceMotion,
+    required Duration transitionDuration,
+  }) {
+    final tabDuration = AppMotion.resolveDuration(
+      AppMotion.fast,
+      reduceMotion: reduceMotion,
+    );
+    Color tabColor(int index) => activeSideTab == index
+        ? Colors.white
+        : Colors.white.withValues(alpha: 0.72);
+
+    return _ImmersiveFrostedSurface(
+      key: const ValueKey('player_side_panel_tab_bar'),
+      borderRadius: BorderRadius.circular(28),
+      accentTint: accentColor,
+      transitionDuration: transitionDuration,
+      padding: const EdgeInsets.all(4),
+      child: SizedBox(
+        height: 48,
+        child: Row(
+          children: [
+            Expanded(
+              child: _BottomModeTab(
+                key: const ValueKey('player_mode_tab_1'),
+                tooltip: strings.lyricsTabTitle,
+                isActive: activeSideTab == 1,
+                duration: tabDuration,
+                onTap: () => _selectTab(1),
+                child: Text(
+                  'Aa',
+                  style: TextStyle(
+                    color: tabColor(1),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _BottomModeTab(
+                key: const ValueKey('player_mode_tab_2'),
+                tooltip: strings.queueTabTitle,
+                isActive: activeSideTab == 2,
+                duration: tabDuration,
+                onTap: () => _selectTab(2),
+                child: Icon(
+                  Icons.playlist_play_rounded,
+                  size: 22,
+                  color: tabColor(2),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _BottomModeTab(
+                key: const ValueKey('player_mode_tab_3'),
+                tooltip: strings.effectsTabTitle,
+                isActive: activeSideTab == 3,
+                duration: tabDuration,
+                onTap: () => _selectTab(3),
+                child: Icon(
+                  Icons.tune_rounded,
+                  size: 20,
+                  color: tabColor(3),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _BottomModeTab(
+                key: const ValueKey('player_mode_tab_4'),
+                tooltip: strings.creditsTabTitle,
+                isActive: activeSideTab == 4,
+                duration: tabDuration,
+                onTap: () => _selectTab(4),
+                child: Icon(
+                  Icons.info_outline_rounded,
+                  size: 20,
+                  color: tabColor(4),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildImmersiveTopHeader(
     BuildContext context, {
     required Song? song,
@@ -902,16 +1248,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required AudioPlayerService playerSvc,
     required Color accentColor,
     required bool reduceMotion,
+    bool compact = false,
   }) {
     final headerLabel = _headerTitleForTab(song, strings);
+    final btnSize = compact ? 38.0 : 44.0;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 12 : 16,
+        compact ? 2 : 8,
+        compact ? 12 : 16,
+        compact ? 0 : 4,
+      ),
       child: Row(
         children: [
           _ImmersiveCircleButton(
             icon: Icons.keyboard_arrow_down_rounded,
             tooltip: strings.close,
+            size: btnSize,
             fillColor: Colors.black.withValues(alpha: 0.24),
             borderColor: Colors.white.withValues(alpha: 0.22),
             onPressed: () => _handleDismiss(context),
@@ -931,7 +1285,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       color: Colors.white,
-                      fontSize: 15,
+                      fontSize: compact ? 13.5 : 15,
                       fontWeight: FontWeight.w600,
                       shadows: const [
                         Shadow(
@@ -953,6 +1307,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               return _ImmersiveCircleButton(
                 icon: Icons.group_rounded,
                 tooltip: 'Jam',
+                size: btnSize,
                 fillColor: isJamActive
                     ? accentColor.withValues(alpha: 0.34)
                     : Colors.black.withValues(alpha: 0.24),
@@ -969,6 +1324,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             tooltip: strings.language == AppLanguage.vi
                 ? 'Tùy chọn khác'
                 : 'More options',
+            size: btnSize,
             fillColor: Colors.black.withValues(alpha: 0.24),
             borderColor: Colors.white.withValues(alpha: 0.22),
             onPressed: song == null
@@ -2310,6 +2666,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
 class _ImmersiveFrostedSurface extends StatelessWidget {
   const _ImmersiveFrostedSurface({
+    super.key,
     required this.child,
     required this.borderRadius,
     this.padding = EdgeInsets.zero,
@@ -2555,10 +2912,12 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
     super.key,
     this.accentColor,
     this.immersiveLight = false,
+    this.compact = false,
   });
 
   final Color? accentColor;
   final bool immersiveLight;
+  final bool compact;
 
   @override
   ConsumerState<PlayerProgressBar> createState() => _PlayerProgressBarState();
@@ -2602,52 +2961,58 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
         ? Duration(milliseconds: sliderValue.round())
         : position;
 
+    final slider = SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: widget.immersiveLight ? 3.5 : 4,
+        activeTrackColor: activeTrackColor,
+        inactiveTrackColor: inactiveTrackColor,
+        thumbColor: activeTrackColor,
+        overlayColor: activeTrackColor.withValues(alpha: 0.16),
+        thumbShape: RoundSliderThumbShape(
+          enabledThumbRadius: widget.immersiveLight
+              ? (widget.compact ? 6.0 : 7.0)
+              : 6.5,
+        ),
+        overlayShape: RoundSliderOverlayShape(
+          overlayRadius: widget.compact ? 11 : 15,
+        ),
+        trackShape: const RoundedRectSliderTrackShape(),
+      ),
+      child: Slider(
+        value: sliderValue,
+        max: durMs,
+        onChangeStart: (v) {
+          setState(() {
+            _isDragging = true;
+            _dragValue = v;
+          });
+        },
+        onChanged: (v) {
+          setState(() {
+            _isDragging = true;
+            _dragValue = v;
+          });
+        },
+        onChangeEnd: (v) {
+          final target = Duration(milliseconds: v.round());
+          setState(() {
+            _isDragging = false;
+            _dragValue = v;
+          });
+          playerSvc.seek(target);
+        },
+      ),
+    );
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20.0),
+      padding: EdgeInsets.symmetric(horizontal: widget.compact ? 16.0 : 20.0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Stack(
             alignment: Alignment.center,
             children: [
-              SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: widget.immersiveLight ? 3.5 : 4,
-                  activeTrackColor: activeTrackColor,
-                  inactiveTrackColor: inactiveTrackColor,
-                  thumbColor: activeTrackColor,
-                  overlayColor: activeTrackColor.withValues(alpha: 0.16),
-                  thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: widget.immersiveLight ? 7.0 : 6.5,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
-                  trackShape: const RoundedRectSliderTrackShape(),
-                ),
-                child: Slider(
-                  value: sliderValue,
-                  max: durMs,
-                  onChangeStart: (v) {
-                    setState(() {
-                      _isDragging = true;
-                      _dragValue = v;
-                    });
-                  },
-                  onChanged: (v) {
-                    setState(() {
-                      _isDragging = true;
-                      _dragValue = v;
-                    });
-                  },
-                  onChangeEnd: (v) {
-                    final target = Duration(milliseconds: v.round());
-                    setState(() {
-                      _isDragging = false;
-                      _dragValue = v;
-                    });
-                    playerSvc.seek(target);
-                  },
-                ),
-              ),
+              widget.compact ? SizedBox(height: 28, child: slider) : slider,
               if (duration > Duration.zero &&
                   (sponsorSegments.isNotEmpty || abLoop.hasStart))
                 Positioned.fill(
@@ -2656,7 +3021,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                       painter: _ProgressOverlayPainter(
                         durationMs: durMs,
                         trackHeight: widget.immersiveLight ? 3.5 : 4.0,
-                        horizontalInset: 15.0,
+                        horizontalInset: widget.compact ? 11.0 : 15.0,
                         sponsorSegments: sponsorSegments,
                         abLoop: abLoop,
                         abColor: activeTrackColor,
