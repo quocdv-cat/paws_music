@@ -895,11 +895,6 @@ void main() {
         const MethodChannel('com.example.paws_music/media_scanner'),
         null,
       );
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(
-        const MethodChannel('com.lucasjosino.on_audio_query'),
-        null,
-      );
       await db.close();
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
@@ -907,7 +902,7 @@ void main() {
     });
 
     test(
-      'REGRESSION-FIX: MusicLibraryService.scanDevice falls back to on_audio_query on empty [] or SCAN_ERROR',
+      'REGRESSION-FIX: MusicLibraryService.scanDevice falls back to fallbackScanner on empty [] or SCAN_ERROR',
       () async {
         final validAudio = File('${tempDir.path}/valid_track.mp3')
           ..writeAsBytesSync([1, 2, 3, 4]);
@@ -916,7 +911,7 @@ void main() {
         final missingAudioPath = '${tempDir.path}/deleted.mp3';
 
         var mediaScannerCalled = 0;
-        var audioQueryCalled = 0;
+        var fallbackCalled = 0;
         var throwScanError = false;
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -931,61 +926,53 @@ void main() {
           },
         );
 
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-          const MethodChannel('com.lucasjosino.on_audio_query'),
-          (call) async {
-            if (call.method == 'querySongs') {
-              audioQueryCalled++;
-              return <Map<String, dynamic>>[
-                {
-                  '_id': 1,
-                  '_data': validAudio.path,
-                  '_display_name': 'valid_track.mp3',
-                  '_display_name_wo_ext': 'valid_track',
-                  '_size': 4,
-                  'title': '',
-                  'artist': '<unknown>',
-                  'album': '<unknown>',
-                  'genre': '',
-                  'track': 3,
-                  'duration': 123000,
-                  'file_extension': 'mp3',
-                },
-                {
-                  '_id': 2,
-                  '_data': unsupportedFile.path,
-                  '_display_name': 'notes.txt',
-                  '_display_name_wo_ext': 'notes',
-                  '_size': 9,
-                  'title': 'Notes',
-                  'file_extension': 'txt',
-                },
-                {
-                  '_id': 3,
-                  '_data': missingAudioPath,
-                  '_display_name': 'deleted.mp3',
-                  '_display_name_wo_ext': 'deleted',
-                  '_size': 0,
-                  'title': 'Deleted',
-                  'file_extension': 'mp3',
-                },
-              ];
-            }
-            return <dynamic>[];
-          },
-        );
-
-        // Case 1: Native MediaStore returns empty [] -> falls back to on_audio_query
+        // Case 1: Native MediaStore returns empty [] -> falls back to fallbackScanner
         final service = MusicLibraryService(
           songRepo,
           checkPermission: () async => true,
           isAndroidOverride: true,
+          fallbackScanner: () async {
+            fallbackCalled++;
+            return <Map<String, dynamic>>[
+              {
+                '_id': 1,
+                '_data': validAudio.path,
+                '_display_name': 'valid_track.mp3',
+                '_display_name_wo_ext': 'valid_track',
+                '_size': 4,
+                'title': '',
+                'artist': '<unknown>',
+                'album': '<unknown>',
+                'genre': '',
+                'track': 3,
+                'duration': 123000,
+                'file_extension': 'mp3',
+              },
+              {
+                '_id': 2,
+                '_data': unsupportedFile.path,
+                '_display_name': 'notes.txt',
+                '_display_name_wo_ext': 'notes',
+                '_size': 9,
+                'title': 'Notes',
+                'file_extension': 'txt',
+              },
+              {
+                '_id': 3,
+                '_data': missingAudioPath,
+                '_display_name': 'deleted.mp3',
+                '_display_name_wo_ext': 'deleted',
+                '_size': 0,
+                'title': 'Deleted',
+                'file_extension': 'mp3',
+              },
+            ];
+          },
         );
         final scanned = await service.scanDevice();
 
         expect(mediaScannerCalled, 1);
-        expect(audioQueryCalled, 1);
+        expect(fallbackCalled, 1);
         expect(scanned, hasLength(1));
         expect(scanned.first.title, 'valid_track');
         expect(scanned.first.artist, 'Unknown Artist');
@@ -994,11 +981,11 @@ void main() {
         final stored = await songRepo.getAllSongs();
         expect(stored, hasLength(1));
 
-        // Case 2: Native MediaStore throws SCAN_ERROR -> also falls back to on_audio_query
+        // Case 2: Native MediaStore throws SCAN_ERROR -> also falls back to fallbackScanner
         throwScanError = true;
         final scannedAfterError = await service.scanDevice();
         expect(mediaScannerCalled, 2);
-        expect(audioQueryCalled, 2);
+        expect(fallbackCalled, 2);
         expect(scannedAfterError, hasLength(1));
       },
     );

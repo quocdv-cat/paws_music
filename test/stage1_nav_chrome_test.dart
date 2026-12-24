@@ -178,6 +178,13 @@ void main() {
       testWidgets(
         'compact dock on ${caseEntry.route} is ${caseEntry.expectsCompact ? "enabled" : "disabled"}',
         (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
           final db = AppDatabase.forTesting(NativeDatabase.memory());
           addTearDown(db.close);
 

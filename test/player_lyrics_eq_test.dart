@@ -260,6 +260,9 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 400));
 
+          final logicalWidth = viewport.size.width / viewport.dpr;
+          final isTwoColumn = logicalWidth >= 600;
+
           expect(tester.takeException(), isNull);
           expect(find.text('Midnight Horizon'), findsOneWidget);
           expect(find.text('Pawse Ensemble'), findsOneWidget);
@@ -267,13 +270,16 @@ void main() {
           expect(find.byType(AnimatedPlayPauseButton), findsOneWidget);
           expect(find.byType(PlayerProgressBar), findsOneWidget);
           expect(find.text('Aa'), findsOneWidget);
-          expect(find.byTooltip('Now Playing'), findsOneWidget);
+          expect(
+            find.byTooltip('Now Playing'),
+            isTwoColumn ? findsNothing : findsOneWidget,
+          );
           expect(find.byTooltip('Lyrics'), findsOneWidget);
           expect(find.byTooltip('Queue'), findsOneWidget);
           expect(find.byTooltip('Effects'), findsOneWidget);
           expect(find.byTooltip('Credits'), findsOneWidget);
 
-          // Switch through all 5 tabs on this viewport and confirm zero overflow
+          // Switch through all tabs on this viewport and confirm zero overflow
           await tester.tap(find.byTooltip('Lyrics'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
@@ -295,10 +301,12 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(find.byType(PlayerCreditsTab), findsOneWidget);
 
-          await tester.tap(find.byTooltip('Now Playing'));
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull);
-          expect(find.text('OLED Sessions'), findsOneWidget);
+          if (!isTwoColumn) {
+            await tester.tap(find.byTooltip('Now Playing'));
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+            expect(find.text('OLED Sessions'), findsOneWidget);
+          }
         }
       },
     );

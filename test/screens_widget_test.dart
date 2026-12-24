@@ -376,6 +376,13 @@ void main() {
 
   group('Widget Tests - Full Player Screen', () {
     testWidgets('Renders PlayerScreen controls and progress bar', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
       final song = createSampleSong('full_1', title: 'Epic Song', artist: 'Rock Star');
 
       await tester.pumpWidget(

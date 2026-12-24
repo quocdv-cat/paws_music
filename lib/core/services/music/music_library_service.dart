@@ -346,9 +346,10 @@ class MusicLibraryService {
 
       final stat = dataPath.isNotEmpty ? fileStats[dataPath] : null;
       final hasReadableFile = stat?.exists ?? false;
+      if (!hasReadableFile && contentUri.isEmpty) continue;
       final effectivePath = hasReadableFile
           ? dataPath
-          : (contentUri.isNotEmpty ? contentUri : dataPath);
+          : contentUri;
       if (effectivePath.isEmpty) continue;
 
       final fileName = displayName.isNotEmpty
