@@ -12,6 +12,29 @@ import '../../../core/services/lyrics/lrc_parser.dart';
 import '../../../providers/settings_provider.dart';
 import '../../../repositories/settings_repository.dart';
 
+/// Singing voice alignment parsed from duet markers such as `v2:`.
+enum LyricVoice { primary, secondary }
+
+/// Parsed visual representation of a lyric line supporting duet alignment
+/// (`v2:` prefix) and parenthetical background vocals (`(...)`).
+class ParsedLyricDisplay {
+  const ParsedLyricDisplay({
+    required this.voice,
+    required this.mainText,
+    this.backgroundVocals = const <String>[],
+    this.isBackgroundOnly = false,
+    this.hasPrefix = false,
+  });
+
+  final LyricVoice voice;
+  final String mainText;
+  final List<String> backgroundVocals;
+  final bool isBackgroundOnly;
+  final bool hasPrefix;
+
+  bool get isDuetSecondary => voice == LyricVoice.secondary;
+}
+
 /// High-performance, 60fps synced lyrics motion engine.
 ///
 /// - Scopes [ValueListenableBuilder<Duration>] strictly to the active line so
@@ -39,6 +62,7 @@ class LyricsMotionEngine extends StatefulWidget {
     this.immersiveLightText = true,
     this.padding = const EdgeInsets.fromLTRB(24, 36, 24, 120),
     this.onTapLine,
+    this.onLongPressLine,
     this.scrollController,
     this.showSyncPill = true,
     this.syncPillLabel = 'Sync',
@@ -60,12 +84,79 @@ class LyricsMotionEngine extends StatefulWidget {
   final bool immersiveLightText;
   final EdgeInsetsGeometry padding;
   final ValueChanged<LyricLine>? onTapLine;
+  final ValueChanged<int>? onLongPressLine;
   final ScrollController? scrollController;
   final bool showSyncPill;
   final String syncPillLabel;
   final double syncPillBottomOffset;
   final AlignmentGeometry syncPillAlignment;
   final List<String?>? secondaryLines;
+
+  static final RegExp _duetPrefixRegex = RegExp(
+    r'^\s*(v[12])\s*:\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _standaloneBgRegex = RegExp(r'^\(([^()]+)\)$');
+  static final RegExp _trailingBgRegex = RegExp(r'\s*\(([^()]+)\)\s*$');
+
+  /// Parses duet voice markers (`v2:` -> secondary / right-aligned) and
+  /// parenthetical background vocals (`(...)` at end or standalone).
+  static ParsedLyricDisplay parseLyricDisplay(String rawText) {
+    var working = rawText.trim();
+    var voice = LyricVoice.primary;
+    var hasPrefix = false;
+
+    final prefixMatch = _duetPrefixRegex.firstMatch(working);
+    if (prefixMatch != null) {
+      hasPrefix = true;
+      if (prefixMatch.group(1)!.toLowerCase() == 'v2') {
+        voice = LyricVoice.secondary;
+      }
+      working = working.substring(prefixMatch.end).trim();
+    }
+
+    if (working.isEmpty) {
+      return ParsedLyricDisplay(
+        voice: voice,
+        mainText: '',
+        hasPrefix: hasPrefix,
+      );
+    }
+
+    final standaloneMatch = _standaloneBgRegex.firstMatch(working);
+    if (standaloneMatch != null) {
+      final inner = standaloneMatch.group(1)!.trim();
+      if (inner.isNotEmpty) {
+        return ParsedLyricDisplay(
+          voice: voice,
+          mainText: '',
+          backgroundVocals: <String>[inner],
+          isBackgroundOnly: true,
+          hasPrefix: hasPrefix,
+        );
+      }
+    }
+
+    final bgVocals = <String>[];
+    var main = working;
+    while (true) {
+      final match = _trailingBgRegex.firstMatch(main);
+      if (match == null) break;
+      final before = main.substring(0, match.start).trim();
+      final inner = match.group(1)!.trim();
+      if (before.isEmpty || inner.isEmpty) break;
+      bgVocals.insert(0, inner);
+      main = before;
+    }
+
+    return ParsedLyricDisplay(
+      voice: voice,
+      mainText: main,
+      backgroundVocals: bgVocals,
+      isBackgroundOnly: false,
+      hasPrefix: hasPrefix,
+    );
+  }
 
   @override
   State<LyricsMotionEngine> createState() => _LyricsMotionEngineState();
@@ -380,6 +471,9 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                       onTap: widget.onTapLine == null
                           ? null
                           : () => widget.onTapLine!(line),
+                      onLongPress: widget.onLongPressLine == null
+                          ? null
+                          : () => widget.onLongPressLine!(index),
                     ),
                   );
                 },
@@ -451,30 +545,78 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                 index < widget.secondaryLines!.length)
             ? widget.secondaryLines![index]
             : null;
-        final mainText = Text(
-          line.text,
-          textAlign: TextAlign.left,
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-            height: 1.45,
-            letterSpacing: -0.2,
-            color: baseColor.withValues(alpha: 0.90),
-          ),
-        );
-        return RepaintBoundary(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: (secondaryText != null && secondaryText.trim().isNotEmpty)
+        final parsed = LyricsMotionEngine.parseLyricDisplay(line.text);
+        final alignRight = parsed.isDuetSecondary;
+        final textAlign = alignRight ? TextAlign.right : TextAlign.left;
+        final crossAlign =
+            alignRight ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+        final lineColor = alignRight
+            ? (Color.lerp(baseColor, widget.accentColor, 0.22) ?? baseColor)
+            : baseColor;
+
+        final Widget mainWidget;
+        if (parsed.isBackgroundOnly) {
+          mainWidget = Text(
+            '(${parsed.backgroundVocals.first})',
+            textAlign: textAlign,
+            style: TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w500,
+              fontStyle: FontStyle.italic,
+              height: 1.40,
+              letterSpacing: -0.1,
+              color: lineColor.withValues(alpha: 0.68),
+            ),
+          );
+        } else {
+          final primaryText = Text(
+            parsed.mainText,
+            textAlign: textAlign,
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              height: 1.45,
+              letterSpacing: -0.2,
+              color: lineColor.withValues(alpha: 0.90),
+            ),
+          );
+          if (parsed.backgroundVocals.isEmpty) {
+            mainWidget = primaryText;
+          } else {
+            mainWidget = Column(
+              crossAxisAlignment: crossAlign,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                primaryText,
+                const SizedBox(height: 2),
+                for (final vocal in parsed.backgroundVocals)
+                  Text(
+                    '($vocal)',
+                    textAlign: textAlign,
+                    style: TextStyle(
+                      fontSize: 15.0,
+                      fontWeight: FontWeight.w500,
+                      fontStyle: FontStyle.italic,
+                      height: 1.32,
+                      color: lineColor.withValues(alpha: 0.62),
+                    ),
+                  ),
+              ],
+            );
+          }
+        }
+
+        final rowContent =
+            (secondaryText != null && secondaryText.trim().isNotEmpty)
                 ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: crossAlign,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      mainText,
+                      mainWidget,
                       const SizedBox(height: 4),
                       Text(
                         secondaryText,
-                        textAlign: TextAlign.left,
+                        textAlign: textAlign,
                         style: TextStyle(
                           fontSize: 13.0,
                           fontWeight: FontWeight.w500,
@@ -484,7 +626,29 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                       ),
                     ],
                   )
-                : mainText,
+                : SizedBox(
+                    width: double.infinity,
+                    child: Align(
+                      alignment: alignRight
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: mainWidget,
+                    ),
+                  );
+
+        return RepaintBoundary(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPress: widget.onLongPressLine == null
+                ? null
+                : () {
+                    HapticFeedback.mediumImpact();
+                    widget.onLongPressLine!(index);
+                  },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: rowContent,
+            ),
           ),
         );
       },
@@ -510,6 +674,7 @@ class _LyricLineRow extends StatelessWidget {
     required this.immersiveLightText,
     this.secondaryText,
     this.onTap,
+    this.onLongPress,
   });
 
   final int lineIndex;
@@ -529,20 +694,44 @@ class _LyricLineRow extends StatelessWidget {
   final bool immersiveLightText;
   final String? secondaryText;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  LyricLine _toDisplayLine(ParsedLyricDisplay parsed) {
+    if (!parsed.hasPrefix && parsed.backgroundVocals.isEmpty) {
+      return line;
+    }
+    return LyricLine(
+      timestamp: line.timestamp,
+      text: parsed.mainText,
+      words: line.hasWordTimings ? const <LyricWord>[] : line.words,
+      endTimestamp: line.endTimestamp,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isCompact = screenWidth < 360;
-    final baseColor = immersiveLightText
+    final parsed = LyricsMotionEngine.parseLyricDisplay(line.text);
+    final isSecondaryVoice = parsed.isDuetSecondary;
+    final textAlign = isSecondaryVoice ? TextAlign.right : TextAlign.left;
+    final crossAlign =
+        isSecondaryVoice ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    final alignment =
+        isSecondaryVoice ? Alignment.centerRight : Alignment.centerLeft;
+
+    final rawBaseColor = immersiveLightText
         ? Colors.white
         : theme.colorScheme.onSurface;
+    final baseColor = isSecondaryVoice
+        ? (Color.lerp(rawBaseColor, accentColor, 0.22) ?? rawBaseColor)
+        : rawBaseColor;
 
-    final double targetOpacity;
+    double targetOpacity;
     final double blurSigma;
-    final double fontSize;
-    final FontWeight fontWeight;
+    double fontSize;
+    FontWeight fontWeight;
 
     if (!karaokeFocusMode) {
       targetOpacity = isActive ? 1.0 : 0.84;
@@ -566,6 +755,12 @@ class _LyricLineRow extends StatelessWidget {
       fontWeight = FontWeight.w700;
     }
 
+    if (parsed.isBackgroundOnly) {
+      fontSize *= 0.78;
+      fontWeight = isActive ? FontWeight.w600 : FontWeight.w500;
+      targetOpacity *= 0.82;
+    }
+
     final transitionDuration = animate
         ? Duration(milliseconds: (260 / animationSpeed).round().clamp(160, 420))
         : Duration.zero;
@@ -578,20 +773,37 @@ class _LyricLineRow extends StatelessWidget {
       fontFamily: theme.textTheme.headlineSmall?.fontFamily,
       fontSize: fontSize,
       fontWeight: fontWeight,
+      fontStyle: parsed.isBackgroundOnly ? FontStyle.italic : FontStyle.normal,
       height: 1.30,
       letterSpacing: -0.35,
       color: baseColor,
     );
 
+    final displayLine = _toDisplayLine(parsed);
+
     Widget content;
-    if (isActive && karaokeFocusMode && line.text.trim().isNotEmpty) {
+    if (parsed.isBackgroundOnly) {
+      content = Text(
+        '(${parsed.backgroundVocals.first})',
+        textAlign: textAlign,
+        style: TextStyle(
+          fontFamily: theme.textTheme.headlineSmall?.fontFamily,
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          fontStyle: FontStyle.italic,
+          height: 1.30,
+          letterSpacing: -0.15,
+          color: inactiveColor,
+        ),
+      );
+    } else if (isActive && karaokeFocusMode && displayLine.text.trim().isNotEmpty) {
       // ValueListenableBuilder<Duration> is scoped strictly to the single active line.
       content = ValueListenableBuilder<Duration>(
         valueListenable: positionController,
         builder: (context, position, _) {
           return _ActiveKaraokeLineText(
             lineIndex: lineIndex,
-            line: line,
+            line: displayLine,
             lineEnd: lineEnd,
             resolveWords: resolveWords,
             position: position,
@@ -602,13 +814,14 @@ class _LyricLineRow extends StatelessWidget {
             accentColor: accentColor,
             animate: animate,
             glowIntensity: glowIntensity,
+            textAlign: textAlign,
           );
         },
       );
     } else {
       content = Text(
-        line.text,
-        textAlign: TextAlign.left,
+        parsed.mainText,
+        textAlign: textAlign,
         style: TextStyle(
           fontFamily: theme.textTheme.headlineSmall?.fontFamily,
           fontSize: fontSize,
@@ -620,21 +833,45 @@ class _LyricLineRow extends StatelessWidget {
       );
     }
 
+    if (!parsed.isBackgroundOnly && parsed.backgroundVocals.isNotEmpty) {
+      content = Column(
+        crossAxisAlignment: crossAlign,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          content,
+          const SizedBox(height: 3),
+          for (final vocal in parsed.backgroundVocals)
+            Text(
+              '($vocal)',
+              textAlign: textAlign,
+              style: TextStyle(
+                fontFamily: theme.textTheme.headlineSmall?.fontFamily,
+                fontSize: fontSize * 0.72,
+                fontWeight: FontWeight.w500,
+                fontStyle: FontStyle.italic,
+                height: 1.28,
+                color: baseColor.withValues(alpha: isActive ? 0.76 : 0.54),
+              ),
+            ),
+        ],
+      );
+    }
+
     if (secondaryText != null && secondaryText!.trim().isNotEmpty) {
       content = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: crossAlign,
         mainAxisSize: MainAxisSize.min,
         children: [
           content,
           const SizedBox(height: 4),
           Text(
             secondaryText!,
-            textAlign: TextAlign.left,
+            textAlign: textAlign,
             style: TextStyle(
               fontSize: isActive ? 14.0 : 12.5,
               fontWeight: FontWeight.w500,
               height: 1.32,
-              color: baseColor.withValues(alpha: isActive ? 0.78 : 0.56),
+              color: rawBaseColor.withValues(alpha: isActive ? 0.78 : 0.56),
             ),
           ),
         ],
@@ -648,6 +885,16 @@ class _LyricLineRow extends StatelessWidget {
       );
     }
 
+    if (isSecondaryVoice) {
+      content = SizedBox(
+        width: double.infinity,
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: content,
+        ),
+      );
+    }
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap == null
@@ -655,6 +902,12 @@ class _LyricLineRow extends StatelessWidget {
           : () {
               HapticFeedback.selectionClick();
               onTap!();
+            },
+      onLongPress: onLongPress == null
+          ? null
+          : () {
+              HapticFeedback.mediumImpact();
+              onLongPress!();
             },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 11),
@@ -664,7 +917,7 @@ class _LyricLineRow extends StatelessWidget {
           curve: Curves.easeOutCubic,
           child: AnimatedScale(
             scale: (isActive && animate && karaokeFocusMode) ? 1.02 : 1.0,
-            alignment: Alignment.centerLeft,
+            alignment: alignment,
             duration: transitionDuration,
             curve: Curves.easeOutCubic,
             child: content,
@@ -689,6 +942,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
     required this.accentColor,
     required this.animate,
     required this.glowIntensity,
+    this.textAlign = TextAlign.left,
   });
 
   final int lineIndex;
@@ -704,6 +958,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
   final Color accentColor;
   final bool animate;
   final double glowIntensity;
+  final TextAlign textAlign;
 
   static const int _longWordMinChars = 4;
   static const int _longWordMinDurationMs = 380;
@@ -715,7 +970,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
     if (!animate) {
       return Text(
         line.text,
-        textAlign: TextAlign.left,
+        textAlign: textAlign,
         style: baseStyle.copyWith(color: activeColor, shadows: null),
       );
     }
@@ -724,7 +979,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
     if (words.isEmpty) {
       return Text(
         line.text,
-        textAlign: TextAlign.left,
+        textAlign: textAlign,
         style: baseStyle.copyWith(
           color: activeColor,
           shadows: _buildGlowShadows(1.0),
@@ -806,7 +1061,7 @@ class _ActiveKaraokeLineText extends StatelessWidget {
       label: line.text,
       child: Text.rich(
         TextSpan(children: spans),
-        textAlign: TextAlign.left,
+        textAlign: textAlign,
       ),
     );
   }

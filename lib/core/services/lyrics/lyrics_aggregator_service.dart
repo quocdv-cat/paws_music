@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'instrumental_filter.dart';
 import 'lrclib_service.dart';
 import 'ttml_parser.dart';
 
@@ -55,9 +56,11 @@ class LyricsAggregatorService {
   /// - `3`: word-synced Enhanced LRC (`<mm:ss.xx>`)
   /// - `2`: line-synced LRC (`[mm:ss.xx]`)
   /// - `1`: non-empty plain text
-  /// - `0`: empty
+  /// - `0`: empty or instrumental placeholder
   static int scoreLrcQuality(String? text) {
     if (text == null || text.trim().isEmpty) return 0;
+    if (InstrumentalFilter.stripTimestamps(text).trim().isEmpty) return 0;
+    if (InstrumentalFilter.isPlaceholder(text)) return 0;
     if (_wordTagRegex.hasMatch(text)) return 3;
     if (_lineTagRegex.hasMatch(text)) return 2;
     return 1;
@@ -168,7 +171,7 @@ class LyricsAggregatorService {
         final ttml = decoded['ttml'];
         if (ttml is String && ttml.trim().isNotEmpty) {
           final converted = TtmlParser.toEnhancedLrc(ttml);
-          if (converted != null && converted.trim().isNotEmpty) {
+          if (converted != null && scoreLrcQuality(converted) > 0) {
             return converted;
           }
         }
@@ -176,7 +179,7 @@ class LyricsAggregatorService {
         final lyricsArray = decoded['lyrics'];
         if (lyricsArray is List<dynamic> && lyricsArray.isNotEmpty) {
           final converted = _serializeLyricsPlusArray(lyricsArray);
-          if (converted != null && converted.trim().isNotEmpty) {
+          if (converted != null && scoreLrcQuality(converted) > 0) {
             return converted;
           }
         }
@@ -282,7 +285,10 @@ class LyricsAggregatorService {
       if (decoded is! Map<String, dynamic>) return null;
       final ttml = decoded['ttml'];
       if (ttml is String && ttml.trim().isNotEmpty) {
-        return TtmlParser.toEnhancedLrc(ttml);
+        final converted = TtmlParser.toEnhancedLrc(ttml);
+        if (converted != null && scoreLrcQuality(converted) > 0) {
+          return converted;
+        }
       }
     } catch (_) {}
     return null;
@@ -332,6 +338,7 @@ class LyricsAggregatorService {
         if (candidate == null) continue;
 
         final quality = scoreLrcQuality(candidate);
+        if (quality == 0) continue;
         if (quality > bestQuality ||
             (quality == bestQuality && vote > bestVote)) {
           bestQuality = quality;
