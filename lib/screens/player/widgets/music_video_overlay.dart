@@ -36,6 +36,11 @@ abstract class VideoOverlayController {
 typedef VideoStreamResolver = Future<ResolvedVideoStream?> Function(
   String videoId,
 );
+typedef VideoStreamResolverWithHeight = Future<ResolvedVideoStream?> Function(
+  String videoId, {
+  int maxHeight,
+  bool forceRefresh,
+});
 typedef VideoControllerFactory = VideoOverlayController Function(
   ResolvedVideoStream stream,
 );
@@ -52,6 +57,9 @@ class _PlatformVideoOverlayController implements VideoOverlayController {
   }) : _controller = VideoPlayerController.networkUrl(
           uri,
           httpHeaders: httpHeaders,
+          viewType: Platform.isAndroid
+              ? VideoViewType.platformView
+              : VideoViewType.textureView,
           videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
         );
 
@@ -128,6 +136,7 @@ class MusicVideoOverlay extends ConsumerStatefulWidget {
     this.reduceMotion = false,
     this.compact = false,
     this.videoStreamResolver,
+    this.fallbackVideoStreamResolver,
     this.videoControllerFactory,
     this.videoSurfaceBuilder,
     this.onEnterPip,
@@ -141,6 +150,7 @@ class MusicVideoOverlay extends ConsumerStatefulWidget {
   final bool reduceMotion;
   final bool compact;
   final VideoStreamResolver? videoStreamResolver;
+  final VideoStreamResolverWithHeight? fallbackVideoStreamResolver;
   final VideoControllerFactory? videoControllerFactory;
   final VideoSurfaceBuilder? videoSurfaceBuilder;
   final EnterPipCallback? onEnterPip;
@@ -332,7 +342,11 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
     }
   }
 
-  Future<void> _loadVideoForCurrentSong({bool forceRefresh = false}) async {
+  Future<void> _loadVideoForCurrentSong({
+    bool forceRefresh = false,
+    int maxHeight = 720,
+    bool allowDecoderFallback = true,
+  }) async {
     final generation = ++_loadGeneration;
     _cancelToken?.cancel();
     final token = YouTubeCancelToken();
@@ -369,13 +383,42 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
 
     try {
       final resolver = widget.videoStreamResolver;
-      final resolved = resolver != null
-          ? await resolver(videoId)
-          : await YouTubeMusicService.instance.resolveVideoStreamUrl(
-              videoId,
-              cancelToken: token,
-              forceRefresh: forceRefresh,
-            );
+      final fallbackResolver = widget.fallbackVideoStreamResolver;
+      Future<ResolvedVideoStream?> resolveStream({
+        required int targetMaxHeight,
+        required bool refresh,
+        YouTubeCancelToken? requestCancelToken,
+      }) {
+        if (targetMaxHeight <= 360 && fallbackResolver != null) {
+          return fallbackResolver(
+            videoId,
+            maxHeight: targetMaxHeight,
+            forceRefresh: refresh,
+          );
+        }
+        if (resolver != null) {
+          return resolver(videoId);
+        }
+        if (fallbackResolver != null) {
+          return fallbackResolver(
+            videoId,
+            maxHeight: targetMaxHeight,
+            forceRefresh: refresh,
+          );
+        }
+        return YouTubeMusicService.instance.resolveVideoStreamUrl(
+          videoId,
+          cancelToken: requestCancelToken,
+          maxHeight: targetMaxHeight,
+          forceRefresh: refresh,
+        );
+      }
+
+      final resolved = await resolveStream(
+        targetMaxHeight: maxHeight,
+        refresh: forceRefresh,
+        requestCancelToken: token,
+      );
 
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
         return;
@@ -422,12 +465,10 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
             stream: toProxiedStream(resolved),
             onRefreshStream: (_) async {
               if (_isDisposed || token.isCancelled) return null;
-              final refreshed = resolver != null
-                  ? await resolver(videoId)
-                  : await YouTubeMusicService.instance.resolveVideoStreamUrl(
-                      videoId,
-                      forceRefresh: true,
-                    );
+              final refreshed = await resolveStream(
+                targetMaxHeight: maxHeight,
+                refresh: true,
+              );
               if (refreshed == null || refreshed.url.trim().isEmpty) {
                 return null;
               }
@@ -447,7 +488,35 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
         );
       }
 
-      await ctrl.initialize();
+      try {
+        await ctrl.initialize();
+      } on PlatformException catch (e) {
+        await ctrl.dispose().catchError((_) {});
+        if (allowDecoderFallback &&
+            maxHeight > 360 &&
+            !_isDisposed &&
+            !token.isCancelled &&
+            generation == _loadGeneration) {
+          unawaited(
+            AppLogger.w(
+              'Decoder init failed for $videoId at ${maxHeight}p '
+              '(${e.code}: ${e.message}); retrying at 360p',
+              tag: 'MusicVideoOverlay',
+            ),
+          );
+          if (resolver == null && fallbackResolver == null) {
+            YouTubeMusicService.instance.invalidateVideoStreamCache(videoId);
+          }
+          await _loadVideoForCurrentSong(
+            forceRefresh: true,
+            maxHeight: 360,
+            allowDecoderFallback: false,
+          );
+          return;
+        }
+        rethrow;
+      }
+
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
         await ctrl.dispose().catchError((_) {});
         return;
@@ -494,7 +563,8 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
         return;
       }
-      if (widget.videoStreamResolver == null) {
+      if (widget.videoStreamResolver == null &&
+          widget.fallbackVideoStreamResolver == null) {
         YouTubeMusicService.instance.invalidateVideoStreamCache(videoId);
       }
       unawaited(

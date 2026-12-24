@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -59,8 +60,9 @@ class _FakeAudioPlayerService implements AudioPlayerService {
 }
 
 class _FakeVideoController implements VideoOverlayController {
-  _FakeVideoController();
+  _FakeVideoController({this.initException});
 
+  final Object? initException;
   bool initialized = false;
   bool disposed = false;
   int disposeCount = 0;
@@ -72,6 +74,9 @@ class _FakeVideoController implements VideoOverlayController {
 
   @override
   Future<void> initialize() async {
+    if (initException != null) {
+      throw initException!;
+    }
     initialized = true;
   }
 
@@ -443,6 +448,130 @@ void main() {
       expect(candidates[1].contentLength, isNull);
     });
 
+    test('selectVideoFormatCandidates(maxHeight: 360) prefers itag 18 / baseline MP4 and falls back to VP9/WebM without H.264', () {
+      final jsonWithItag18 = <String, dynamic>{
+        'streamingData': {
+          'formats': [
+            {
+              'itag': 18,
+              'url': 'https://cdn.example.com/muxed_360_itag18.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 500000,
+            },
+          ],
+          'adaptiveFormats': [
+            {
+              'itag': 136,
+              'url': 'https://cdn.example.com/video_720_high.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.64001F"',
+              'width': 1280,
+              'height': 720,
+              'bitrate': 1800000,
+            },
+            {
+              'itag': 134,
+              'url': 'https://cdn.example.com/video_360_main.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.4D401E"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 700000,
+            },
+            {
+              'itag': 243,
+              'url': 'https://cdn.example.com/video_360_vp9.webm',
+              'mimeType': 'video/webm; codecs="vp9"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 450000,
+            },
+          ],
+        },
+      };
+
+      final ranked = YouTubeMusicService.selectVideoFormatCandidates(
+        jsonWithItag18,
+        maxHeight: 360,
+      );
+      expect(ranked.map((c) => c.url).toList(), [
+        'https://cdn.example.com/muxed_360_itag18.mp4',
+        'https://cdn.example.com/video_360_main.mp4',
+        'https://cdn.example.com/video_360_vp9.webm',
+        'https://cdn.example.com/video_720_high.mp4',
+      ]);
+
+      final jsonWithoutItag18 = <String, dynamic>{
+        'streamingData': {
+          'adaptiveFormats': [
+            {
+              'itag': 134,
+              'url': 'https://cdn.example.com/video_360_main.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.4D401E"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 800000,
+            },
+            {
+              'url': 'https://cdn.example.com/video_360_baseline.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.42001E"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 500000,
+            },
+            {
+              'itag': 243,
+              'url': 'https://cdn.example.com/video_360_vp9.webm',
+              'mimeType': 'video/webm; codecs="vp9"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 450000,
+            },
+          ],
+        },
+      };
+      final baselineRanked = YouTubeMusicService.selectVideoFormatCandidates(
+        jsonWithoutItag18,
+        maxHeight: 360,
+      );
+      expect(
+        baselineRanked.first.url,
+        'https://cdn.example.com/video_360_baseline.mp4',
+      );
+
+      final jsonWithoutH264 = <String, dynamic>{
+        'streamingData': {
+          'adaptiveFormats': [
+            {
+              'itag': 396,
+              'url': 'https://cdn.example.com/video_360_av1.mp4',
+              'mimeType': 'video/mp4; codecs="av01.0.01M.08"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 600000,
+            },
+            {
+              'itag': 243,
+              'url': 'https://cdn.example.com/video_360_vp9.webm',
+              'mimeType': 'video/webm; codecs="vp9"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 450000,
+            },
+          ],
+        },
+      };
+      final webmFallback = YouTubeMusicService.selectVideoFormatCandidates(
+        jsonWithoutH264,
+        maxHeight: 360,
+      );
+      expect(
+        webmFallback.first.url,
+        'https://cdn.example.com/video_360_vp9.webm',
+      );
+      expect(webmFallback.first.mimeType, 'video/webm');
+    });
+
     test('YouTubeStreamProxy serves registered video/mp4 stream with bounded Range requests and refresh on 403', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
         final payload = List<int>.generate(150000, (i) => i % 251);
@@ -557,6 +686,7 @@ void main() {
       required Song song,
       required _FakeAudioPlayerService player,
       required VideoStreamResolver resolver,
+      VideoStreamResolverWithHeight? fallbackResolver,
       required VideoControllerFactory controllerFactory,
       required VoidCallback onClose,
       EnterPipCallback? onEnterPip,
@@ -580,6 +710,7 @@ void main() {
                   onCloseVideo: onClose,
                   reduceMotion: true,
                   videoStreamResolver: resolver,
+                  fallbackVideoStreamResolver: fallbackResolver,
                   videoControllerFactory: controllerFactory,
                   videoSurfaceBuilder: (_, _) => const ColoredBox(
                     key: ValueKey('fake_video_surface'),
@@ -757,6 +888,121 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(ctrl!.disposed, isTrue);
+    });
+
+    testWidgets('retries once at 360p on PlatformException decoder init failure and plays fallback',
+        (tester) async {
+      final song = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: song, isPlaying: true),
+      );
+      addTearDown(player.dispose);
+
+      final createdControllers = <_FakeVideoController>[];
+      final requestedUrls = <String>[];
+      int? fallbackMaxHeight;
+      bool? fallbackForceRefresh;
+
+      await pumpOverlay(
+        tester,
+        song: song,
+        player: player,
+        resolver: (_) async => const ResolvedVideoStream(
+          url: 'https://cdn.example.com/v720_mtk_fail.mp4',
+          width: 1280,
+          height: 720,
+        ),
+        fallbackResolver: (_, {int maxHeight = 720, bool forceRefresh = false}) async {
+          fallbackMaxHeight = maxHeight;
+          fallbackForceRefresh = forceRefresh;
+          return const ResolvedVideoStream(
+            url: 'https://cdn.example.com/v360_baseline.mp4',
+            width: 640,
+            height: 360,
+          );
+        },
+        controllerFactory: (stream) {
+          requestedUrls.add(stream.url);
+          final ctrl = _FakeVideoController(
+            initException: stream.height > 360
+                ? PlatformException(
+                    code: 'VideoError',
+                    message: 'Decoder init failed: OMX.MTK.VIDEO.DECODER.AVC',
+                  )
+                : null,
+          );
+          createdControllers.add(ctrl);
+          return ctrl;
+        },
+        onClose: () {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(requestedUrls, [
+        'https://cdn.example.com/v720_mtk_fail.mp4',
+        'https://cdn.example.com/v360_baseline.mp4',
+      ]);
+      expect(fallbackMaxHeight, 360);
+      expect(fallbackForceRefresh, isTrue);
+      expect(createdControllers, hasLength(2));
+      expect(createdControllers.first.disposed, isTrue);
+      expect(createdControllers.last.initialized, isTrue);
+      expect(find.byKey(const ValueKey('music_video_playing')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music_video_error')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(createdControllers.last.disposed, isTrue);
+    });
+
+    testWidgets('shows error state after single automatic retry if PlatformException persists',
+        (tester) async {
+      final song = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: song, isPlaying: false),
+      );
+      addTearDown(player.dispose);
+
+      final createdControllers = <_FakeVideoController>[];
+      var fallbackCalls = 0;
+
+      await pumpOverlay(
+        tester,
+        song: song,
+        player: player,
+        resolver: (_) async => const ResolvedVideoStream(
+          url: 'https://cdn.example.com/v720_fail.mp4',
+          width: 1280,
+          height: 720,
+        ),
+        fallbackResolver: (_, {int maxHeight = 720, bool forceRefresh = false}) async {
+          fallbackCalls++;
+          return const ResolvedVideoStream(
+            url: 'https://cdn.example.com/v360_fail.mp4',
+            width: 640,
+            height: 360,
+          );
+        },
+        controllerFactory: (_) {
+          final ctrl = _FakeVideoController(
+            initException: PlatformException(
+              code: 'VideoError',
+              message: 'MediaCodec start failed',
+            ),
+          );
+          createdControllers.add(ctrl);
+          return ctrl;
+        },
+        onClose: () {},
+      );
+      await tester.pumpAndSettle();
+
+      expect(fallbackCalls, 1);
+      expect(createdControllers, hasLength(2));
+      expect(createdControllers[0].disposed, isTrue);
+      expect(createdControllers[1].disposed, isTrue);
+      expect(find.byKey(const ValueKey('music_video_error')), findsOneWidget);
     });
   });
 

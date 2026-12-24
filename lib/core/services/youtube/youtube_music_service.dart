@@ -905,9 +905,97 @@ class YouTubeMusicService {
     }
   }
 
+  static int _lowResCodecTier({
+    required int? itag,
+    required String mimeType,
+    required String rawMime,
+  }) {
+    final isMp4 = mimeType == 'video/mp4';
+    final isAvc = rawMime.contains('avc1');
+    final isBaselineAvc = rawMime.contains('avc1.42');
+    final isWebmOrVp = mimeType == 'video/webm' ||
+        rawMime.contains('vp9') ||
+        rawMime.contains('vp09') ||
+        rawMime.contains('vp8');
+    if (itag == 18 && isMp4 && (isAvc || !rawMime.contains('codecs='))) {
+      return 0;
+    }
+    if (isMp4 && isBaselineAvc) return 1;
+    if (isMp4 && isAvc) return 2;
+    if (isWebmOrVp) return 3;
+    return 4;
+  }
+
+  static int _compareVideoCandidates(
+    ({
+      String url,
+      int? itag,
+      int width,
+      int height,
+      String mimeType,
+      String rawMime,
+      int bitrate,
+      int? contentLength,
+      bool isMuxed,
+    }) a,
+    ({
+      String url,
+      int? itag,
+      int width,
+      int height,
+      String mimeType,
+      String rawMime,
+      int bitrate,
+      int? contentLength,
+      bool isMuxed,
+    }) b, {
+    required int maxHeight,
+  }) {
+    final aWithin = a.height <= maxHeight;
+    final bWithin = b.height <= maxHeight;
+    if (aWithin != bWithin) return aWithin ? -1 : 1;
+
+    if (maxHeight <= 360) {
+      final aTier = _lowResCodecTier(
+        itag: a.itag,
+        mimeType: a.mimeType,
+        rawMime: a.rawMime,
+      );
+      final bTier = _lowResCodecTier(
+        itag: b.itag,
+        mimeType: b.mimeType,
+        rawMime: b.rawMime,
+      );
+      if (aTier != bTier) return aTier.compareTo(bTier);
+    } else {
+      final aMp4 = a.mimeType == 'video/mp4';
+      final bMp4 = b.mimeType == 'video/mp4';
+      if (aMp4 != bMp4) return aMp4 ? -1 : 1;
+
+      final aAvc = a.rawMime.contains('avc1');
+      final bAvc = b.rawMime.contains('avc1');
+      if (aAvc != bAvc) return aAvc ? -1 : 1;
+    }
+
+    if (a.height != b.height) {
+      // Within cap: prefer highest resolution up to maxHeight.
+      // Above cap: prefer lowest resolution above maxHeight to save memory.
+      return aWithin
+          ? b.height.compareTo(a.height)
+          : a.height.compareTo(b.height);
+    }
+
+    if (a.isMuxed != b.isMuxed) return a.isMuxed ? -1 : 1;
+    return b.bitrate.compareTo(a.bitrate);
+  }
+
   /// Returns ranked playable video stream candidates from an InnerTube
   /// `/player` JSON response, preferring MP4 (and H.264 `avc1` when present)
   /// at or below [maxHeight] (default 720p) to keep memory and GPU usage low.
+  ///
+  /// When [maxHeight] is `<= 360`, prefers `itag 18` and baseline H.264 MP4
+  /// (`avc1.42*`) for legacy hardware decoder compatibility, with VP9/WebM
+  /// kept as a secondary fallback when H.264 is unavailable.
   static List<ResolvedVideoStream> selectVideoFormatCandidates(
     Map<String, dynamic> playerJson, {
     int maxHeight = 720,
@@ -921,6 +1009,7 @@ class YouTubeMusicService {
         int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
     final candidates = <({
       String url,
+      int? itag,
       int width,
       int height,
       String mimeType,
@@ -953,6 +1042,7 @@ class YouTubeMusicService {
             (parsedLength != null && parsedLength > 0) ? parsedLength : null;
         candidates.add((
           url: rawUrl,
+          itag: _parseFormatItag(entry),
           width: width,
           height: height,
           mimeType: mimeBase,
@@ -969,30 +1059,7 @@ class YouTubeMusicService {
 
     if (candidates.isEmpty) return const [];
 
-    candidates.sort((a, b) {
-      final aWithin = a.height <= maxHeight;
-      final bWithin = b.height <= maxHeight;
-      if (aWithin != bWithin) return aWithin ? -1 : 1;
-
-      final aMp4 = a.mimeType == 'video/mp4';
-      final bMp4 = b.mimeType == 'video/mp4';
-      if (aMp4 != bMp4) return aMp4 ? -1 : 1;
-
-      final aAvc = a.rawMime.contains('avc1');
-      final bAvc = b.rawMime.contains('avc1');
-      if (aAvc != bAvc) return aAvc ? -1 : 1;
-
-      if (a.height != b.height) {
-        // Within cap: prefer highest resolution up to maxHeight.
-        // Above cap: prefer lowest resolution above maxHeight to save memory.
-        return aWithin
-            ? b.height.compareTo(a.height)
-            : a.height.compareTo(b.height);
-      }
-
-      if (a.isMuxed != b.isMuxed) return a.isMuxed ? -1 : 1;
-      return b.bitrate.compareTo(a.bitrate);
-    });
+    candidates.sort((a, b) => _compareVideoCandidates(a, b, maxHeight: maxHeight));
 
     return candidates
         .map(
@@ -1210,6 +1277,7 @@ class YouTubeMusicService {
 
         final candidates = <({
           String url,
+          int? itag,
           int width,
           int height,
           String mimeType,
@@ -1225,6 +1293,7 @@ class YouTubeMusicService {
           final bytes = s.size.totalBytes;
           candidates.add((
             url: urlStr,
+            itag: s.tag,
             width: s.videoResolution.width,
             height: s.videoResolution.height,
             mimeType: s.codec.mimeType.toLowerCase(),
@@ -1240,6 +1309,7 @@ class YouTubeMusicService {
           final bytes = s.size.totalBytes;
           candidates.add((
             url: urlStr,
+            itag: s.tag,
             width: s.videoResolution.width,
             height: s.videoResolution.height,
             mimeType: s.codec.mimeType.toLowerCase(),
@@ -1251,28 +1321,9 @@ class YouTubeMusicService {
         }
 
         if (candidates.isEmpty) continue;
-        candidates.sort((a, b) {
-          final aWithin = a.height <= maxHeight;
-          final bWithin = b.height <= maxHeight;
-          if (aWithin != bWithin) return aWithin ? -1 : 1;
-
-          final aMp4 = a.mimeType == 'video/mp4';
-          final bMp4 = b.mimeType == 'video/mp4';
-          if (aMp4 != bMp4) return aMp4 ? -1 : 1;
-
-          final aAvc = a.rawMime.contains('avc1');
-          final bAvc = b.rawMime.contains('avc1');
-          if (aAvc != bAvc) return aAvc ? -1 : 1;
-
-          if (a.height != b.height) {
-            return aWithin
-                ? b.height.compareTo(a.height)
-                : a.height.compareTo(b.height);
-          }
-
-          if (a.isMuxed != b.isMuxed) return a.isMuxed ? -1 : 1;
-          return b.bitrate.compareTo(a.bitrate);
-        });
+        candidates.sort(
+          (a, b) => _compareVideoCandidates(a, b, maxHeight: maxHeight),
+        );
 
         final clientInfo = clients.first.payload['context']?['client'];
         final ua = clientInfo is Map ? clientInfo['userAgent'] as String? : null;
