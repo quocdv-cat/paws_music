@@ -1,30 +1,49 @@
 import 'package:flutter/material.dart';
 
+import '../core/l10n/app_strings.dart';
+import '../core/utils/user_friendly_error.dart';
+
 class ErrorStateView extends StatelessWidget {
   const ErrorStateView({
     super.key,
-    this.title = 'Something Went Wrong',
+    this.title,
     required this.message,
+    this.error,
     this.onRetry,
-    this.retryLabel = 'Try Again',
+    this.retryLabel,
     this.icon = Icons.error_outline_rounded,
+    this.language = AppLanguage.en,
+    this.strings,
   });
 
-  final String title;
+  final String? title;
   final String message;
+  final Object? error;
   final VoidCallback? onRetry;
-  final String retryLabel;
+  final String? retryLabel;
   final IconData icon;
+  final AppLanguage language;
+  final AppStrings? strings;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final effectiveStrings = strings ?? AppStrings.of(language);
+    final effectiveLanguage = effectiveStrings.language;
+    final displayTitle = title ?? effectiveStrings.errorStateTitle;
+    final displayRetryLabel = retryLabel ?? effectiveStrings.errorStateRetry;
 
-    // Clean up raw exception prefix if present
-    var displayMessage = message;
-    if (displayMessage.startsWith('Exception: ')) {
-      displayMessage = displayMessage.substring(11);
-    }
+    final displayMessage = error != null
+        ? UserFriendlyError.format(
+            error!,
+            language: effectiveLanguage,
+            fallback: effectiveStrings.errorGeneric,
+          )
+        : UserFriendlyError.formatMessage(
+            message,
+            language: effectiveLanguage,
+            fallback: effectiveStrings.errorGeneric,
+          );
 
     return Center(
       child: SingleChildScrollView(
@@ -48,7 +67,7 @@ class ErrorStateView extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             Text(
-              title,
+              displayTitle,
               textAlign: TextAlign.center,
               style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.bold,
@@ -74,7 +93,7 @@ class ErrorStateView extends StatelessWidget {
                   minimumSize: const Size(120, kMinInteractiveDimension),
                 ),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: Text(retryLabel),
+                label: Text(displayRetryLabel),
               ),
             ],
           ],

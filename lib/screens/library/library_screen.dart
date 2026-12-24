@@ -11,6 +11,8 @@ import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/music/music_library_service.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/user_friendly_error.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
@@ -141,7 +143,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       });
     } catch (error) {
       if (!mounted) return;
-      setState(() => _errorMessage = 'Unable to scan device music: $error');
+      final strings = ref.read(appStringsProvider);
+      final friendly = UserFriendlyError.format(
+        error,
+        language: strings.language,
+      );
+      setState(
+        () => _errorMessage =
+            strings.scanDeviceError.replaceFirst('{error}', friendly),
+      );
     } finally {
       if (mounted) {
         setState(() => _isScanning = false);
@@ -167,7 +177,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     } on MusicLibraryException catch (error) {
       setState(() => _errorMessage = error.message);
     } catch (error) {
-      setState(() => _errorMessage = 'Import failed: $error');
+      final strings = ref.read(appStringsProvider);
+      final friendly = UserFriendlyError.format(
+        error,
+        language: strings.language,
+      );
+      setState(
+        () => _errorMessage =
+            strings.importFailedError.replaceFirst('{error}', friendly),
+      );
     }
   }
 
@@ -188,10 +206,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             children: [
               ListTile(
                 leading: const Icon(Icons.playlist_add_rounded),
-                title: const Text('New Playlist'),
+                title: Text(strings.newPlaylist),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _showCreatePlaylistDialog();
+                  _showCreatePlaylistDialog(strings);
                 },
               ),
               ListTile(
@@ -204,7 +222,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               ),
               ListTile(
                 leading: const Icon(Icons.library_add_rounded),
-                title: const Text('Import Audio Files'),
+                title: Text(strings.importAudioFiles),
                 onTap: () {
                   Navigator.pop(ctx);
                   _importMusic();
@@ -217,27 +235,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
-  void _showCreatePlaylistDialog() {
+  void _showCreatePlaylistDialog(AppStrings strings) {
     final nameCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
 
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('New Playlist'),
+        title: Text(strings.newPlaylist),
         content: Form(
           key: formKey,
           child: TextFormField(
             controller: nameCtrl,
-            decoration: const InputDecoration(labelText: 'Name'),
+            decoration: InputDecoration(labelText: strings.nameLabel),
             validator: (v) =>
-                (v == null || v.trim().isEmpty) ? 'Please enter a name' : null,
+                (v == null || v.trim().isEmpty) ? strings.nameRequiredError : null,
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            child: Text(strings.cancel),
           ),
           FilledButton(
             onPressed: () async {
@@ -248,30 +266,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               ref.invalidate(playlistsProvider);
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Create'),
+            child: Text(strings.create),
           ),
         ],
       ),
     );
   }
 
-  void _showSortSheet() {
+  void _showSortSheet(AppStrings strings) {
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
+            Padding(
+              padding: const EdgeInsets.all(16),
               child: Text(
-                'Sort Library',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                strings.sortLibraryTitle,
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
               ),
             ),
             ListTile(
               leading: const Icon(Icons.schedule_rounded),
-              title: const Text('Recently Added'),
+              title: Text(strings.sortRecentlyAdded),
               trailing: _sortMode == _LibrarySort.recentlyAdded
                   ? const Icon(Icons.check_rounded)
                   : null,
@@ -282,7 +300,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             ),
             ListTile(
               leading: const Icon(Icons.sort_by_alpha_rounded),
-              title: const Text('Title (A → Z)'),
+              title: Text(strings.sortTitleAZ),
               trailing: _sortMode == _LibrarySort.titleAZ
                   ? const Icon(Icons.check_rounded)
                   : null,
@@ -293,7 +311,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             ),
             ListTile(
               leading: const Icon(Icons.trending_up_rounded),
-              title: const Text('Most Played'),
+              title: Text(strings.sortMostPlayed),
               trailing: _sortMode == _LibrarySort.mostPlayed
                   ? const Icon(Icons.check_rounded)
                   : null,
@@ -428,7 +446,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
     final localSongCountAsync = ref.watch(localSongCountProvider);
     final mediaPermissionAsync = ref.watch(permissionsStatusProvider);
@@ -497,21 +515,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         ),
                         _CircleIconButton(
                           icon: Icons.bar_chart_rounded,
-                          tooltip: 'Listening Statistics',
+                          tooltip: strings.listeningStatsTooltip,
                           onTap: () => context.push(AppRoutes.statistics),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                         _CircleIconButton(
                           icon: Icons.add_rounded,
-                          tooltip: 'Add or Scan Music',
+                          tooltip: strings.addOrScanMusicTooltip,
                           onTap: () => _showAddActionSheet(strings),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                         _CircleIconButton(
                           icon: _isGridView
                               ? Icons.format_list_bulleted_rounded
                               : Icons.grid_view_rounded,
-                          tooltip: _isGridView ? 'List View' : 'Grid View',
+                          tooltip: _isGridView
+                              ? strings.listViewTooltip
+                              : strings.gridViewTooltip,
                           onTap: () => setState(() => _isGridView = !_isGridView),
                         ),
                       ],
@@ -523,7 +543,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       children: [
                         Expanded(
                           child: SizedBox(
-                            height: 38,
+                            height: 48,
                             child: ListView(
                               scrollDirection: Axis.horizontal,
                               children: [
@@ -536,39 +556,41 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                 ])
                                   Padding(
                                     padding: const EdgeInsets.only(right: 8),
-                                    child: ChoiceChip(
-                                      label: Text(entry.$2),
-                                      selected: _selectedFilter == entry.$1,
-                                      showCheckmark: false,
-                                      backgroundColor: isDark
-                                          ? const Color(0xFF1A1A22)
-                                          : theme.colorScheme.surfaceContainerHigh,
-                                      selectedColor: theme.colorScheme.onSurface,
-                                      labelStyle: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        color: _selectedFilter == entry.$1
-                                            ? theme.colorScheme.surface
-                                            : theme.colorScheme.onSurface,
+                                    child: Center(
+                                      child: ChoiceChip(
+                                        label: Text(entry.$2),
+                                        selected: _selectedFilter == entry.$1,
+                                        showCheckmark: false,
+                                        materialTapTargetSize:
+                                            MaterialTapTargetSize.padded,
+                                        backgroundColor: semantic.surfaceElevated,
+                                        selectedColor: theme.colorScheme.onSurface,
+                                        labelStyle: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: _selectedFilter == entry.$1
+                                              ? theme.colorScheme.surface
+                                              : theme.colorScheme.onSurface,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(20),
+                                        ),
+                                        side: BorderSide.none,
+                                        onSelected: (_) {
+                                          HapticFeedback.selectionClick();
+                                          setState(() => _selectedFilter = entry.$1);
+                                        },
                                       ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      side: BorderSide.none,
-                                      onSelected: (_) {
-                                        HapticFeedback.selectionClick();
-                                        setState(() => _selectedFilter = entry.$1);
-                                      },
                                     ),
                                   ),
                               ],
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                         _CircleIconButton(
                           icon: Icons.swap_vert_rounded,
-                          tooltip: 'Sort',
-                          onTap: _showSortSheet,
+                          tooltip: strings.sortTooltip,
+                          onTap: () => _showSortSheet(strings),
                         ),
                       ],
                     ),
@@ -576,12 +598,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
                     // Inline Pill Search Bar
                     Container(
-                      height: 44,
+                      constraints: const BoxConstraints(minHeight: 48),
                       decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1A1A22)
-                            : theme.colorScheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(22),
+                        color: semantic.surfaceElevated,
+                        borderRadius: BorderRadius.circular(24),
                       ),
                       child: TextField(
                         controller: _searchController,
@@ -599,6 +619,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                           ),
                           suffixIcon: _searchQuery.isNotEmpty
                               ? IconButton(
+                                  tooltip: strings.clear,
                                   icon: const Icon(Icons.close_rounded, size: 18),
                                   onPressed: () {
                                     _searchController.clear();
@@ -607,7 +628,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                 )
                               : null,
                           border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 13,
+                            horizontal: 4,
+                          ),
                         ),
                       ),
                     ),
@@ -690,14 +714,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               ),
             ] else if (_selectedFilter == _LibraryFilter.artists)
               _buildArtistsFilterSliver(
+                strings: strings,
                 localArtists: localArtists,
                 ytmSongs: [...ytmLikedSongs, ...ytmHomeSongs],
                 queryLower: queryLower,
               )
             else if (_selectedFilter == _LibraryFilter.albums)
-              _buildAlbumsFilterSliver(localAlbums, queryLower)
+              _buildAlbumsFilterSliver(strings, localAlbums, queryLower)
             else if (_selectedFilter == _LibraryFilter.songs)
-              _buildSongsFilterSliver(queryLower),
+              _buildSongsFilterSliver(strings, queryLower),
           ],
         ),
       ),
@@ -760,6 +785,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     if (artistItems.isEmpty) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
+    final labelHeight = MediaQuery.textScalerOf(context).scale(22);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -772,7 +798,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         ),
         const SizedBox(height: 12),
         SizedBox(
-          height: 106,
+          height: 82 + labelHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: artistItems.length.clamp(0, 15),
@@ -818,8 +844,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       builder: (context, constraints) {
         final itemWidth = ((constraints.crossAxisExtent - 14) / 2)
             .clamp(80.0, double.infinity);
-        final textScaleHeight = MediaQuery.textScalerOf(context).scale(46);
-        final mainAxisExtent = itemWidth + 10 + textScaleHeight;
+        final textScaleHeight = MediaQuery.textScalerOf(context).scale(52);
+        final mainAxisExtent = itemWidth + 12 + textScaleHeight;
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
@@ -847,6 +873,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required String queryLower,
     required bool includeDeviceCards,
   }) {
+    final theme = Theme.of(context);
     final cards = <_LibrarySquareCardData>[];
 
     if (includeDeviceCards) {
@@ -876,9 +903,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             '{count}',
                             '$localSongsCount',
                           ),
-            cardColor: const Color(0xFF1F306E),
+            cardColor: theme.colorScheme.primaryContainer,
             icon: Icons.folder_outlined,
-            iconColor: const Color(0xFF2CE06D),
+            iconColor: theme.colorScheme.onPrimaryContainer,
             onTap: _openLocalFilesPage,
           ),
         );
@@ -889,10 +916,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         cards.add(
           _LibrarySquareCardData(
             title: strings.downloadedSongs,
-            subtitle: '$downloadedCount ${strings.filterSongs.toLowerCase()}',
-            cardColor: const Color(0xFF1F306E),
+            subtitle: '$downloadedCount ${strings.songsLowerWord}',
+            cardColor: theme.colorScheme.secondaryContainer,
             icon: Icons.arrow_circle_down_outlined,
-            iconColor: const Color(0xFF3DA5F4),
+            iconColor: theme.colorScheme.onSecondaryContainer,
             onTap: _openDownloadedSongsPage,
           ),
         );
@@ -907,7 +934,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       cards.add(
         _LibrarySquareCardData(
           title: pl.title,
-          subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : 'YouTube Music',
+          subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : strings.tabYouTubeMusic,
           artworkPath: pl.thumbnailUrl,
           onTap: () => _openYtmPlaylistSheet(pl),
         ),
@@ -922,10 +949,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       cards.add(
         _LibrarySquareCardData(
           title: pl.name,
-          subtitle: pl.description.isNotEmpty ? pl.description : 'Playlist',
-          cardColor: const Color(0xFF232533),
+          subtitle: pl.description.isNotEmpty
+              ? pl.description
+              : strings.playlistFallback,
+          cardColor: theme.colorScheme.surfaceContainerHigh,
           icon: Icons.queue_music_rounded,
-          iconColor: Theme.of(context).colorScheme.primary,
+          iconColor: theme.colorScheme.primary,
           onTap: () =>
               context.push('${AppRoutes.playlistDetail}?playlistId=${pl.id}'),
         ),
@@ -938,10 +967,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       cards.add(
         _LibrarySquareCardData(
           title: strings.favorites,
-          subtitle: '$favoritesCount ${strings.filterSongs.toLowerCase()}',
-          cardColor: const Color(0xFF3A1D2E),
+          subtitle: '$favoritesCount ${strings.songsLowerWord}',
+          cardColor: theme.colorScheme.tertiaryContainer,
           icon: Icons.favorite_rounded,
-          iconColor: const Color(0xFFFF6B8B),
+          iconColor: theme.colorScheme.onTertiaryContainer,
           onTap: () => context.push(AppRoutes.favorites),
         ),
       );
@@ -951,7 +980,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       return SliverPadding(
         padding: const EdgeInsets.fromLTRB(16, 32, 16, 185),
         sliver: SliverToBoxAdapter(
-          child: EmptyStateView.playlists(onAction: _showCreatePlaylistDialog),
+          child: EmptyStateView.playlists(
+            strings: strings,
+            onAction: () => _showCreatePlaylistDialog(strings),
+          ),
         ),
       );
     }
@@ -1002,6 +1034,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   }
 
   Widget _buildArtistsFilterSliver({
+    required AppStrings strings,
     required List<ArtistInfo> localArtists,
     required List<Song> ytmSongs,
     required String queryLower,
@@ -1018,7 +1051,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           _ArtistCircleItem(
             name: a.name,
             artworkPath: a.artworkPath,
-            subtitle: '${a.songCount} songs',
+            subtitle:
+                strings.songsCountTemplate.replaceFirst('{count}', '${a.songCount}'),
             onTap: () => context.push(
               '${AppRoutes.artist}?artistName=${Uri.encodeComponent(a.name)}',
             ),
@@ -1043,7 +1077,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           _ArtistCircleItem(
             name: e.key,
             artworkPath: e.value.first.artworkPath,
-            subtitle: 'YouTube Music • ${e.value.length} tracks',
+            subtitle: strings.ytmTracksCountTemplate
+                .replaceFirst('{count}', '${e.value.length}'),
             onTap: () => _openYtmArtistSheet(e.key, e.value),
           ),
         );
@@ -1056,9 +1091,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         sliver: SliverToBoxAdapter(
           child: EmptyStateView(
             icon: Icons.person_outline_rounded,
-            title: 'No Artists Found',
-            message: 'Scan your device or sign in to YouTube Music to see artists.',
-            actionLabel: 'Scan Device',
+            title: strings.emptyArtistsTitle,
+            message: strings.emptyArtistsMessage,
+            actionLabel: strings.emptyLibraryActionScan,
             onAction: _scanDevice,
           ),
         ),
@@ -1086,7 +1121,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
-  Widget _buildAlbumsFilterSliver(List<AlbumInfo> albums, String queryLower) {
+  Widget _buildAlbumsFilterSliver(
+    AppStrings strings,
+    List<AlbumInfo> albums,
+    String queryLower,
+  ) {
     final filtered = queryLower.isEmpty
         ? albums
         : albums
@@ -1101,9 +1140,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         sliver: SliverToBoxAdapter(
           child: EmptyStateView(
             icon: Icons.album_outlined,
-            title: 'No Albums Found',
-            message: 'Scan your device storage to group local tracks into albums.',
-            actionLabel: 'Scan Device',
+            title: strings.emptyAlbumsTitle,
+            message: strings.emptyAlbumsMessage,
+            actionLabel: strings.emptyLibraryActionScan,
             onAction: _scanDevice,
           ),
         ),
@@ -1128,7 +1167,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 album.name,
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-              subtitle: Text('${album.artist} • ${album.songCount} songs'),
+              subtitle: Text(
+                '${album.artist} • ${strings.songsCountTemplate.replaceFirst('{count}', '${album.songCount}')}',
+              ),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => context.push(
                 '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
@@ -1158,7 +1199,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
-  Widget _buildSongsFilterSliver(String queryLower) {
+  Widget _buildSongsFilterSliver(AppStrings strings, String queryLower) {
     if (queryLower.isEmpty) {
       final paginatedState = ref.watch(paginatedLibrarySongsProvider);
       if (paginatedState.isLoadingInitial && paginatedState.songs.isEmpty) {
@@ -1175,7 +1216,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         return SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
           sliver: SliverToBoxAdapter(
-            child: EmptyStateView.library(onAction: _scanDevice),
+            child: EmptyStateView.library(
+              strings: strings,
+              onAction: _scanDevice,
+            ),
           ),
         );
       }
@@ -1226,7 +1270,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           return SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 185),
             sliver: SliverToBoxAdapter(
-              child: EmptyStateView.library(onAction: _scanDevice),
+              child: EmptyStateView.library(
+                strings: strings,
+                onAction: _scanDevice,
+              ),
             ),
           );
         }
@@ -1272,27 +1319,36 @@ class _CircleIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: isDark
-                ? const Color(0xFF1A1A22)
-                : theme.colorScheme.surfaceContainerHigh,
+    return Semantics(
+      button: true,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(24),
+          child: SizedBox(
+            width: kMinInteractiveDimension,
+            height: kMinInteractiveDimension,
+            child: Center(
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: semantic.surfaceElevated,
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 19, color: theme.colorScheme.onSurface),
+              ),
+            ),
           ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 19, color: theme.colorScheme.onSurface),
         ),
       ),
     );
@@ -1319,17 +1375,17 @@ class _LibrarySquareCardData {
     required this.onTap,
     this.subtitle,
     this.artworkPath,
-    this.cardColor = const Color(0xFF1F306E),
+    this.cardColor,
     this.icon = Icons.music_note_rounded,
-    this.iconColor = Colors.white,
+    this.iconColor,
   });
 
   final String title;
   final String? subtitle;
   final String? artworkPath;
-  final Color cardColor;
+  final Color? cardColor;
   final IconData icon;
-  final Color iconColor;
+  final Color? iconColor;
   final VoidCallback onTap;
 }
 
@@ -1362,14 +1418,15 @@ class _LibraryBigSquareCard extends StatelessWidget {
                   )
                 : Container(
                     decoration: BoxDecoration(
-                      color: data.cardColor,
+                      color: data.cardColor ?? theme.colorScheme.primaryContainer,
                       borderRadius: BorderRadius.circular(24),
                     ),
                     alignment: Alignment.center,
                     child: Icon(
                       data.icon,
                       size: 56,
-                      color: data.iconColor,
+                      color: data.iconColor ??
+                          theme.colorScheme.onPrimaryContainer,
                     ),
                   ),
           ),
@@ -1416,7 +1473,7 @@ class _SubSongListPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
     final strings = ref.watch(appStringsProvider);
 
     Widget buildBody() {
@@ -1425,13 +1482,15 @@ class _SubSongListPage extends ConsumerWidget {
         return downloadedAsync.when(
           loading: () => const SongListSkeleton(itemCount: 6),
           error: (e, _) => ErrorStateView(
-            title: 'Unable to Load Songs',
+            title: strings.libraryLoadSongsError,
             message: e.toString(),
+            error: e,
+            strings: strings,
             onRetry: () => invalidateLibrarySongLists(ref),
           ),
           data: (list) {
             if (list.isEmpty) {
-              return EmptyStateView.library(onAction: null);
+              return EmptyStateView.library(strings: strings, onAction: null);
             }
             return ListView.builder(
               padding: const EdgeInsets.only(bottom: 32),
@@ -1531,7 +1590,7 @@ class _SubSongListPage extends ConsumerWidget {
       }
 
       if (list.isEmpty) {
-        return EmptyStateView.library(onAction: onScan);
+        return EmptyStateView.library(strings: strings, onAction: onScan);
       }
 
       return NotificationListener<ScrollNotification>(
@@ -1582,22 +1641,35 @@ class _SubSongListPage extends ConsumerWidget {
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
               child: Row(
                 children: [
-                  InkWell(
-                    onTap: () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(24),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isDark
-                            ? const Color(0xFF1A1A22)
-                            : theme.colorScheme.surfaceContainerHighest,
+                  Semantics(
+                    button: true,
+                    label: strings.back,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      borderRadius: BorderRadius.circular(24),
+                      child: SizedBox(
+                        width: kMinInteractiveDimension,
+                        height: kMinInteractiveDimension,
+                        child: Center(
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: semantic.surfaceElevated,
+                            ),
+                            child: Icon(
+                              Icons.arrow_back_rounded,
+                              size: 20,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
                       ),
-                      child: const Icon(Icons.arrow_back_rounded, size: 20),
                     ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       title,
@@ -1609,13 +1681,13 @@ class _SubSongListPage extends ConsumerWidget {
                   if (!downloadedOnly) ...[
                     _CircleIconButton(
                       icon: Icons.library_add_rounded,
-                      tooltip: 'Import Files',
+                      tooltip: strings.emptyLibraryImportFiles,
                       onTap: onImport,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     _CircleIconButton(
                       icon: Icons.sync_rounded,
-                      tooltip: 'Scan Device',
+                      tooltip: strings.emptyLibraryActionScan,
                       onTap: onScan,
                     ),
                   ],

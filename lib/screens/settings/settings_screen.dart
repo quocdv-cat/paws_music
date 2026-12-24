@@ -19,6 +19,8 @@ import '../../core/services/scrobble/scrobble_service.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/user_friendly_error.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
@@ -51,13 +53,12 @@ class SettingsScreen extends ConsumerWidget {
 
     final isSignedIn = ytmAccount != null && ytmAccount.isValid;
     final initials = _initialsFromName(ytmAccount?.accountName);
-    final versionLabel = updateState.currentVersion?.versionName ?? '1.6.0';
+    final versionLabel = updateState.currentVersion?.versionName ?? '1.8.8';
 
     final updateCardSubtitle = switch (updateState.status) {
       UpdateStatus.idle => strings.checkForUpdates,
       _ => _formatUpdateStatusSubtitle(updateState, strings),
     };
-    final isVi = strings.language == AppLanguage.vi;
     final jamSummary = ref.watch(
       jamProvider.select(
         (s) => (
@@ -68,10 +69,10 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     final jamSubtitle = jamSummary.isActive && jamSummary.code != null
-        ? (isVi
-            ? '${jamSummary.code} · ${jamSummary.count} người nghe'
-            : '${jamSummary.code} · ${jamSummary.count} listeners')
-        : (isVi ? 'Nghe nhạc cùng bạn bè' : 'Jam session with friends');
+        ? strings.settingsJamSubActive
+            .replaceFirst('{code}', jamSummary.code!)
+            .replaceFirst('{count}', '${jamSummary.count}')
+        : strings.settingsJamSubIdle;
 
     final bentoItems = <_BentoItem>[
       _BentoItem(
@@ -106,13 +107,13 @@ class SettingsScreen extends ConsumerWidget {
       ),
       _BentoItem(
         icon: Icons.podcasts_rounded,
-        title: 'Scrobbling',
-        subtitle: 'Last.fm & ListenBrainz',
+        title: strings.settingsScrobblingTitle,
+        subtitle: strings.settingsScrobblingSub,
         onTap: () => _openScrobblingPage(context),
       ),
       _BentoItem(
         icon: Icons.group_rounded,
-        title: isVi ? 'Nghe cùng nhau' : 'Listen Together',
+        title: strings.settingsJamTitle,
         subtitle: jamSubtitle,
         highlightBadge: jamSummary.isActive,
         onTap: () => showJamSessionSheet(context),
@@ -149,6 +150,7 @@ class SettingsScreen extends ConsumerWidget {
           children: [
             _SettingsHeader(
               title: strings.settingsTitle,
+              backTooltip: strings.back,
               onBack: () {
                 if (Navigator.of(context).canPop()) {
                   context.pop();
@@ -160,7 +162,7 @@ class SettingsScreen extends ConsumerWidget {
             const SizedBox(height: 18),
             _AccountBentoCard(
               title: isSignedIn
-                  ? (ytmAccount.accountName ?? 'YouTube Music')
+                  ? (ytmAccount.accountName ?? strings.tabYouTubeMusic)
                   : strings.ytmSignIn,
               subtitle: isSignedIn
                   ? (playlistsCount > 0
@@ -173,24 +175,27 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 14),
             for (var i = 0; i < bentoItems.length; i += 2) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: 148,
-                      child: _BentoCard(item: bentoItems[i]),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 148),
+                        child: _BentoCard(item: bentoItems[i]),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: i + 1 < bentoItems.length
-                        ? SizedBox(
-                            height: 148,
-                            child: _BentoCard(item: bentoItems[i + 1]),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: i + 1 < bentoItems.length
+                          ? ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 148),
+                              child: _BentoCard(item: bentoItems[i + 1]),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
               ),
               if (i + 2 < bentoItems.length) const SizedBox(height: 12),
             ],
@@ -266,7 +271,7 @@ class SettingsScreen extends ConsumerWidget {
                   size: 52,
                 ),
                 title: Text(
-                  ytmAccount.accountName ?? 'YouTube Music',
+                  ytmAccount.accountName ?? strings.tabYouTubeMusic,
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 subtitle: Text(ytmAccount.accountHandle ?? strings.ytmSignedInAs),
@@ -276,11 +281,12 @@ class SettingsScreen extends ConsumerWidget {
             if (channels.length > 1)
               ListTile(
                 leading: const Icon(Icons.switch_account_rounded),
-                title: const Text('Switch Channel'),
+                title: Text(strings.switchChannel),
                 subtitle: Text(
                   ytmAccount.accountHandle ??
                       ytmAccount.accountName ??
-                      '${channels.length} channels available',
+                      strings.channelsAvailableCount
+                          .replaceFirst('{count}', '${channels.length}'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -293,31 +299,27 @@ class SettingsScreen extends ConsumerWidget {
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () {
                 Navigator.pop(ctx);
-                context.go(AppRoutes.explore);
+                context.go(AppRoutes.library);
               },
             ),
             ListTile(
               leading: const Icon(Icons.refresh_rounded),
-              title: const Text('Refresh Profile'),
+              title: Text(strings.refreshProfile),
               onTap: () => ref.read(ytmAccountProvider.notifier).refreshProfile(),
             ),
             const Divider(),
             SwitchListTile(
               secondary: const Icon(Icons.history_rounded),
-              title: const Text('Sync listening history to YouTube Music'),
-              subtitle: const Text(
-                'Report playback history and watchtime to your YouTube Music account',
-              ),
+              title: Text(strings.syncHistoryTitle),
+              subtitle: Text(strings.syncHistorySub),
               value: syncHistory,
               onChanged: (value) =>
                   ref.read(ytmSyncHistoryProvider.notifier).setEnabled(value),
             ),
             SwitchListTile(
               secondary: const Icon(Icons.devices_rounded),
-              title: const Text('Pick up queue from other devices'),
-              subtitle: const Text(
-                'Offer to resume a recent YouTube Music queue from another device',
-              ),
+              title: Text(strings.serverQueueHandoffTitle),
+              subtitle: Text(strings.serverQueueHandoffSub),
               value: serverQueueHandoff,
               onChanged: (value) => ref
                   .read(ytmServerQueueHandoffProvider.notifier)
@@ -325,10 +327,8 @@ class SettingsScreen extends ConsumerWidget {
             ),
             SwitchListTile(
               secondary: const Icon(Icons.album_rounded),
-              title: const Text('Prefer studio audio over music videos'),
-              subtitle: const Text(
-                'Swap music-video tracks in playlists for the studio version when available',
-              ),
+              title: Text(strings.preferStudioAudioTitle),
+              subtitle: Text(strings.preferStudioAudioSub),
               value: preferStudioAudio,
               onChanged: (value) => ref
                   .read(ytmPreferStudioAudioProvider.notifier)
@@ -345,7 +345,7 @@ class SettingsScreen extends ConsumerWidget {
                 await ref.read(ytmAccountProvider.notifier).signOut();
                 if (ctx.mounted) {
                   ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(content: Text('Signed out of YouTube Music')),
+                    SnackBar(content: Text(strings.signedOutOfYtm)),
                   );
                 }
               },
@@ -377,6 +377,11 @@ class SettingsScreen extends ConsumerWidget {
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(
+                          kMinInteractiveDimension,
+                        ),
+                      ),
                       onPressed: () async {
                         try {
                           final session = await ref
@@ -386,7 +391,10 @@ class SettingsScreen extends ConsumerWidget {
                             ScaffoldMessenger.of(ctx).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Signed in as ${session.accountName ?? "YouTube Music"}',
+                                  strings.signedInAsName.replaceFirst(
+                                    '{name}',
+                                    session.accountName ?? strings.tabYouTubeMusic,
+                                  ),
                                 ),
                               ),
                             );
@@ -394,7 +402,14 @@ class SettingsScreen extends ConsumerWidget {
                         } catch (e) {
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('$e')),
+                              SnackBar(
+                                content: Text(
+                                  UserFriendlyError.format(
+                                    e,
+                                    language: strings.language,
+                                  ),
+                                ),
+                              ),
                             );
                           }
                         }
@@ -407,9 +422,21 @@ class SettingsScreen extends ConsumerWidget {
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(
+                          kMinInteractiveDimension,
+                        ),
+                      ),
                       onPressed: () => _showCookieSignInDialog(ctx, ref, strings),
                       icon: const Icon(Icons.cookie_outlined),
                       label: Text(strings.ytmSignInWithCookie),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    strings.cookieHelperNote,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -426,6 +453,7 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     List<YtmAccountChannel> channels,
   ) async {
+    final strings = ref.read(appStringsProvider);
     int? switchingIndex;
     await showModalBottomSheet<void>(
       context: ctx,
@@ -444,7 +472,7 @@ class SettingsScreen extends ConsumerWidget {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                       child: Text(
-                        'Switch Channel',
+                        strings.switchChannel,
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.bold,
                         ),
@@ -510,7 +538,8 @@ class SettingsScreen extends ConsumerWidget {
                                   ScaffoldMessenger.of(ctx).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'Switched to ${channel.name}',
+                                        strings.switchedToChannel
+                                            .replaceFirst('{name}', channel.name),
                                       ),
                                     ),
                                   );
@@ -520,10 +549,15 @@ class SettingsScreen extends ConsumerWidget {
                                   setSheetState(() => switchingIndex = null);
                                 }
                                 if (ctx.mounted) {
+                                  final friendly = UserFriendlyError.format(
+                                    e,
+                                    language: strings.language,
+                                  );
                                   ScaffoldMessenger.of(ctx).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'Failed to switch channel: $e',
+                                        strings.failedSwitchChannel
+                                            .replaceFirst('{error}', friendly),
                                       ),
                                     ),
                                   );
@@ -558,24 +592,32 @@ class SettingsScreen extends ConsumerWidget {
           title: Text(strings.ytmSignInWithCookie),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                strings.cookieHelperNote,
+                style: Theme.of(dialogCtx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(dialogCtx).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: cookieController,
                 maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Cookie (music.youtube.com)',
-                  hintText: 'SAPISID=...; ...',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: strings.cookieInputLabel,
+                  hintText: strings.cookieInputHint,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: authUserController,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'AuthUser index (optional)',
+                decoration: InputDecoration(
+                  labelText: strings.authUserLabel,
                   hintText: '0',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
@@ -583,7 +625,7 @@ class SettingsScreen extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogCtx).pop(true),
@@ -602,7 +644,10 @@ class SettingsScreen extends ConsumerWidget {
         ScaffoldMessenger.of(ctx).showSnackBar(
           SnackBar(
             content: Text(
-              'Signed in as ${session.accountName ?? "YouTube Music"}',
+              strings.signedInAsName.replaceFirst(
+                '{name}',
+                session.accountName ?? strings.tabYouTubeMusic,
+              ),
             ),
           ),
         );
@@ -610,7 +655,11 @@ class SettingsScreen extends ConsumerWidget {
     } catch (e) {
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
-          SnackBar(content: Text('$e')),
+          SnackBar(
+            content: Text(
+              UserFriendlyError.format(e, language: strings.language),
+            ),
+          ),
         );
       }
     } finally {
@@ -620,175 +669,161 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openPlaybackPage(BuildContext context) {
+    final title = ProviderScope.containerOf(context, listen: false)
+        .read(appStringsProvider)
+        .playbackSection;
     _pushSubPage(
       context,
-      title: 'Playback',
+      title: title,
       builder: (ctx, ref, strings) {
         final playbackSettings =
             ref.watch(playbackSettingsProvider).value ?? const PlaybackSettings();
         final advancedPlayback = ref.watch(advancedPlaybackSettingsProvider);
         final sleepTimerRemaining = ref.watch(sleepTimerRemainingProvider).value;
-        final isVi = strings.language == AppLanguage.vi;
 
         return [
           SwitchListTile(
             title: Text(strings.resumePlayback),
-            subtitle: const Text('Remember and continue from last played position'),
+            subtitle: Text(strings.resumePlaybackSub),
             value: playbackSettings.resumePlayback,
             onChanged: (_) =>
                 ref.read(playbackSettingsProvider.notifier).toggleResumePlayback(),
           ),
           SwitchListTile(
-            title: const Text('Auto Play'),
-            subtitle: const Text('Start playback automatically when tracks are selected'),
+            title: Text(strings.autoPlay),
+            subtitle: Text(strings.autoPlaySub),
             value: playbackSettings.autoPlay,
             onChanged: (_) =>
                 ref.read(playbackSettingsProvider.notifier).toggleAutoPlay(),
           ),
           SwitchListTile(
-            title: const Text('Remember Queue'),
-            subtitle: const Text('Keep playback queue saved across app restarts'),
+            title: Text(strings.rememberQueue),
+            subtitle: Text(strings.rememberQueueSub),
             value: playbackSettings.rememberQueue,
             onChanged: (_) =>
                 ref.read(playbackSettingsProvider.notifier).toggleRememberQueue(),
           ),
           SwitchListTile(
-            title: const Text('Default Shuffle'),
-            subtitle: const Text('Start queues in shuffle mode by default'),
+            title: Text(strings.defaultShuffle),
+            subtitle: Text(strings.defaultShuffleSub),
             value: playbackSettings.defaultShuffle,
             onChanged: (_) =>
                 ref.read(playbackSettingsProvider.notifier).toggleDefaultShuffle(),
           ),
           ListTile(
-            title: const Text('Default Repeat Mode'),
-            subtitle: Text(_getRepeatModeName(playbackSettings.defaultRepeat)),
+            title: Text(strings.defaultRepeatMode),
+            subtitle: Text(_getRepeatModeName(playbackSettings.defaultRepeat, strings)),
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () =>
-                _showRepeatModeDialog(ctx, ref, playbackSettings.defaultRepeat),
+            onTap: () => _showRepeatModeDialog(
+              ctx,
+              ref,
+              playbackSettings.defaultRepeat,
+              strings,
+            ),
           ),
           const Divider(),
           SwitchListTile(
-            title: const Text('Gapless Playback'),
-            subtitle: const Text('Eliminate silent gaps between songs'),
+            title: Text(strings.gaplessPlaybackTitle),
+            subtitle: Text(strings.gaplessPlaybackSub),
             value: advancedPlayback.gaplessPlayback,
             onChanged: (_) => ref
                 .read(advancedPlaybackSettingsProvider.notifier)
                 .toggleGaplessPlayback(),
           ),
           SwitchListTile(
-            title: const Text('Volume Normalization (ReplayGain)'),
-            subtitle: const Text('Balance audio levels across different tracks'),
+            title: Text(strings.volumeNormalizationTitle),
+            subtitle: Text(strings.volumeNormalizationSub),
             value: advancedPlayback.volumeNormalization,
             onChanged: (_) => ref
                 .read(advancedPlaybackSettingsProvider.notifier)
                 .toggleVolumeNormalization(),
           ),
           ListTile(
-            title: const Text('ReplayGain Mode'),
-            subtitle: Text(_getReplayGainModeName(advancedPlayback.replayGainMode)),
+            title: Text(strings.replayGainModeTitle),
+            subtitle: Text(
+              _getReplayGainModeName(advancedPlayback.replayGainMode, strings),
+            ),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => _showReplayGainModeDialog(
               ctx,
               ref,
               advancedPlayback.replayGainMode,
+              strings,
             ),
           ),
           ListTile(
-            title: const Text('Crossfade Duration'),
+            title: Text(strings.crossfadeDurationTitle),
             subtitle: Text(
               advancedPlayback.crossfadeSeconds == 0
-                  ? 'Disabled'
-                  : '${advancedPlayback.crossfadeSeconds} seconds',
+                  ? strings.disabled
+                  : strings.secondsTemplate.replaceFirst(
+                      '{count}',
+                      '${advancedPlayback.crossfadeSeconds}',
+                    ),
             ),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => _showCrossfadeDialog(
               ctx,
               ref,
               advancedPlayback.crossfadeSeconds,
+              strings,
             ),
           ),
           SwitchListTile(
-            title: const Text('Smart Queue (Auto-Radio)'),
-            subtitle: const Text(
-              'Automatically append related tracks when the queue ends',
-            ),
+            title: Text(strings.smartQueueTitle),
+            subtitle: Text(strings.smartQueueSub),
             value: advancedPlayback.smartQueueEnabled,
             onChanged: (_) => ref
                 .read(advancedPlaybackSettingsProvider.notifier)
                 .toggleSmartQueue(),
           ),
           ListTile(
-            title: const Text('Default Playback Speed'),
+            title: Text(strings.defaultPlaybackSpeedTitle),
             subtitle: Text('${advancedPlayback.playbackSpeed}x'),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => _showPlaybackSpeedDialog(
               ctx,
               ref,
               advancedPlayback.playbackSpeed,
+              strings,
             ),
           ),
           ExpansionTile(
             tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-            title: Text(
-              isVi
-                  ? 'Âm thanh & YouTube nâng cao'
-                  : 'Audio & YouTube Enhancements',
-            ),
+            title: Text(strings.audioEnhancementsTitle),
             subtitle: Text(
               [
                 if (advancedPlayback.preferNonDrcAudio) 'Non-DRC',
-                if (advancedPlayback.skipSilence)
-                  (isVi ? 'Bỏ lặng' : 'Skip Silence'),
+                if (advancedPlayback.skipSilence) strings.skipSilenceTitle,
                 if (advancedPlayback.sponsorBlockEnabled) 'SponsorBlock',
               ].isEmpty
-                  ? (isVi ? 'Tắt' : 'Off')
+                  ? strings.off
                   : [
                       if (advancedPlayback.preferNonDrcAudio) 'Non-DRC',
-                      if (advancedPlayback.skipSilence)
-                        (isVi ? 'Bỏ lặng' : 'Skip Silence'),
+                      if (advancedPlayback.skipSilence) strings.skipSilenceTitle,
                       if (advancedPlayback.sponsorBlockEnabled) 'SponsorBlock',
                     ].join(' · '),
             ),
             children: [
               SwitchListTile(
-                title: Text(isVi ? 'Bỏ qua khoảng lặng' : 'Skip Silence'),
-                subtitle: Text(
-                  isVi
-                      ? 'Tự động bỏ qua các đoạn im lặng khi phát nhạc'
-                      : 'Automatically skip silent pauses during playback',
-                ),
+                title: Text(strings.skipSilenceTitle),
+                subtitle: Text(strings.skipSilenceSub),
                 value: advancedPlayback.skipSilence,
                 onChanged: (_) => ref
                     .read(advancedPlaybackSettingsProvider.notifier)
                     .toggleSkipSilence(),
               ),
               SwitchListTile(
-                title: Text(
-                  isVi
-                      ? 'Âm thanh gốc (Tắt DRC)'
-                      : 'Original Dynamic Range (Disable DRC)',
-                ),
-                subtitle: Text(
-                  isVi
-                      ? 'Ưu tiên luồng âm thanh YouTube không nén dải động (DRC)'
-                      : 'Prefer uncompressed non-DRC YouTube audio streams',
-                ),
+                title: Text(strings.nonDrcTitle),
+                subtitle: Text(strings.nonDrcSub),
                 value: advancedPlayback.preferNonDrcAudio,
                 onChanged: (_) => ref
                     .read(advancedPlaybackSettingsProvider.notifier)
                     .togglePreferNonDrcAudio(),
               ),
               SwitchListTile(
-                title: Text(
-                  isVi
-                      ? 'SponsorBlock (Bỏ qua đoạn ngoài nhạc)'
-                      : 'SponsorBlock (Skip Non-Music)',
-                ),
-                subtitle: Text(
-                  isVi
-                      ? 'Tự động bỏ qua đoạn nói chuyện, intro/outro trên YouTube'
-                      : 'Auto-skip non-music intros, outros & sponsors on YouTube',
-                ),
+                title: Text(strings.sponsorBlockTitle),
+                subtitle: Text(strings.sponsorBlockSub),
                 value: advancedPlayback.sponsorBlockEnabled,
                 onChanged: (_) => ref
                     .read(advancedPlaybackSettingsProvider.notifier)
@@ -801,27 +836,30 @@ class SettingsScreen extends ConsumerWidget {
             title: Text(strings.sleepTimer),
             subtitle: Text(
               SleepTimerService.instance.isStopAfterCurrentSong
-                  ? 'Stop after current song'
+                  ? strings.stopAfterCurrentSong
                   : sleepTimerRemaining != null
-                      ? 'Stopping in ${_formatDuration(sleepTimerRemaining)}'
-                      : 'Off',
+                      ? strings.stoppingInTemplate.replaceFirst(
+                          '{time}',
+                          _formatDuration(sleepTimerRemaining),
+                        )
+                      : strings.off,
             ),
             trailing: SleepTimerService.instance.isActive
                 ? TextButton(
                     onPressed: () {
                       SleepTimerService.instance.cancel();
                       ScaffoldMessenger.of(ctx).showSnackBar(
-                        const SnackBar(content: Text('Sleep timer canceled')),
+                        SnackBar(content: Text(strings.sleepTimerCanceled)),
                       );
                     },
-                    child: const Text('Cancel'),
+                    child: Text(strings.cancel),
                   )
                 : const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showSleepTimerSheet(ctx, ref),
+            onTap: () => _showSleepTimerSheet(ctx, ref, strings),
           ),
           SwitchListTile(
-            title: const Text('Media Notification'),
-            subtitle: const Text('Show playback controls in system notification area'),
+            title: Text(strings.mediaNotificationTitle),
+            subtitle: Text(strings.mediaNotificationSub),
             value: playbackSettings.enableNotification,
             onChanged: (_) => ref
                 .read(playbackSettingsProvider.notifier)
@@ -833,22 +871,24 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openGlassPage(BuildContext context) {
+    final title = ProviderScope.containerOf(context, listen: false)
+        .read(appStringsProvider)
+        .settingsGlassPageTitle;
     _pushSubPage(
       context,
-      title: 'Glass & Appearance',
+      title: title,
       builder: (ctx, ref, strings) {
         final theme = Theme.of(ctx);
         final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
         final appearance = ref.watch(appearanceSettingsProvider).value ??
             const AppearanceSettings();
-        final isVi = strings.language == AppLanguage.vi;
 
         return [
           ListTile(
             title: Text(strings.themeMode),
-            subtitle: Text(_getThemeModeName(themeMode)),
+            subtitle: Text(_getThemeModeName(themeMode, strings)),
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showThemeModeDialog(ctx, ref, themeMode),
+            onTap: () => _showThemeModeDialog(ctx, ref, themeMode, strings),
           ),
           SwitchListTile(
             title: Text(strings.pureBlackOled),
@@ -871,7 +911,7 @@ class SettingsScreen extends ConsumerWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(strings.glassBlur),
+                  Expanded(child: Text(strings.glassBlur)),
                   Text('${appearance.glassBlur.round()} px'),
                 ],
               ),
@@ -889,7 +929,7 @@ class SettingsScreen extends ConsumerWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(strings.glassOpacity),
+                  Expanded(child: Text(strings.glassOpacity)),
                   Text('${(appearance.glassOpacity * 100).round()}%'),
                 ],
               ),
@@ -907,7 +947,7 @@ class SettingsScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
-              isVi ? 'Chuyển động & Lời bài hát' : 'Motion & Lyrics',
+              strings.motionAndLyricsHeader,
               style: theme.textTheme.titleSmall?.copyWith(
                 color: theme.colorScheme.primary,
                 fontWeight: FontWeight.w700,
@@ -916,12 +956,8 @@ class SettingsScreen extends ConsumerWidget {
           ),
           SwitchListTile(
             key: const ValueKey('settings_lyrics_animation_switch'),
-            title: Text(isVi ? 'Hiệu ứng lời bài hát' : 'Lyrics Animation'),
-            subtitle: Text(
-              isVi
-                  ? 'Chuyển động từng từ và dòng mượt mà theo nhạc'
-                  : 'Smooth word and line motion synced with playback',
-            ),
+            title: Text(strings.lyricsAnimationTitle),
+            subtitle: Text(strings.lyricsAnimationSub),
             value: appearance.enableLyricsAnimation,
             onChanged: (_) => ref
                 .read(appearanceSettingsProvider.notifier)
@@ -929,12 +965,8 @@ class SettingsScreen extends ConsumerWidget {
           ),
           SwitchListTile(
             key: const ValueKey('settings_reduce_motion_switch'),
-            title: Text(isVi ? 'Giảm chuyển động' : 'Reduce Motion'),
-            subtitle: Text(
-              isVi
-                  ? 'Giảm hiệu ứng đàn hồi, làm mờ và chuyển động lời bài hát'
-                  : 'Minimize spring physics, blur, and lyrics motion effects',
-            ),
+            title: Text(strings.reduceMotionTitle),
+            subtitle: Text(strings.reduceMotionSub),
             value: appearance.reduceMotion,
             onChanged: (_) => ref
                 .read(appearanceSettingsProvider.notifier)
@@ -946,7 +978,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(isVi ? 'Độ phát sáng' : 'Glow Intensity'),
+                Expanded(child: Text(strings.glowIntensityTitle)),
                 Text('${(appearance.glowIntensity * 100).round()}%'),
               ],
             ),
@@ -966,7 +998,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(isVi ? 'Tốc độ hiệu ứng lời' : 'Lyrics Animation Speed'),
+                Expanded(child: Text(strings.lyricsAnimSpeedTitle)),
                 Text('${appearance.lyricsAnimationSpeed.toStringAsFixed(2)}x'),
               ],
             ),
@@ -986,7 +1018,7 @@ class SettingsScreen extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(isVi ? 'Độ mờ nền' : 'Background Blur Intensity'),
+                Expanded(child: Text(strings.bgBlurIntensityTitle)),
                 Text('${(appearance.backgroundBlurIntensity * 100).round()}%'),
               ],
             ),
@@ -1003,14 +1035,8 @@ class SettingsScreen extends ConsumerWidget {
           ),
           SwitchListTile(
             key: const ValueKey('settings_animated_artwork_switch'),
-            title: Text(
-              isVi ? 'Ảnh bìa chuyển động' : 'Animated Artwork Canvas',
-            ),
-            subtitle: Text(
-              isVi
-                  ? 'Hiệu ứng nền ambient và chuyển động nhẹ khi đang phát'
-                  : 'Subtle ambient backdrop and breathing cover motion while playing',
-            ),
+            title: Text(strings.animatedArtworkTitle),
+            subtitle: Text(strings.animatedArtworkSub),
             value: appearance.animatedArtwork,
             onChanged: (_) => ref
                 .read(appearanceSettingsProvider.notifier)
@@ -1022,9 +1048,12 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openStoragePage(BuildContext context) {
+    final title = ProviderScope.containerOf(context, listen: false)
+        .read(appStringsProvider)
+        .settingsStoragePageTitle;
     _pushSubPage(
       context,
-      title: 'Downloads & Storage',
+      title: title,
       builder: (ctx, ref, strings) {
         final theme = Theme.of(ctx);
         final storageStatsAsync = ref.watch(storageStatsProvider);
@@ -1034,7 +1063,12 @@ class SettingsScreen extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: storageStatsAsync.when(
               loading: () => const Center(child: LinearProgressIndicator()),
-              error: (e, _) => Text('Error loading storage info: $e'),
+              error: (e, _) => Text(
+                strings.storageLoadError.replaceFirst(
+                  '{error}',
+                  UserFriendlyError.format(e, language: strings.language),
+                ),
+              ),
               data: (stats) => Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -1046,10 +1080,14 @@ class SettingsScreen extends ConsumerWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        _buildStatItem(ctx, 'Songs', '${stats.songCount}'),
-                        _buildStatItem(ctx, 'Albums', '${stats.albumCount}'),
-                        _buildStatItem(ctx, 'Artists', '${stats.artistCount}'),
-                        _buildStatItem(ctx, 'Playlists', '${stats.playlistCount}'),
+                        _buildStatItem(ctx, strings.filterSongs, '${stats.songCount}'),
+                        _buildStatItem(ctx, strings.filterAlbums, '${stats.albumCount}'),
+                        _buildStatItem(ctx, strings.filterArtists, '${stats.artistCount}'),
+                        _buildStatItem(
+                          ctx,
+                          strings.filterPlaylists,
+                          '${stats.playlistCount}',
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -1058,7 +1096,7 @@ class SettingsScreen extends ConsumerWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Audio Files Storage:'),
+                        Expanded(child: Text(strings.audioFilesStorageLabel)),
                         Text(
                           stats.formattedStorageSize,
                           style: TextStyle(
@@ -1075,51 +1113,50 @@ class SettingsScreen extends ConsumerWidget {
           ),
           ListTile(
             leading: const Icon(Icons.sync_rounded),
-            title: const Text('Scan / Rescan Music'),
-            subtitle: const Text('Discover new or modified audio files on device'),
-            onTap: () => _rescanMusic(ctx, ref),
+            title: Text(strings.rescanMusicTitle),
+            subtitle: Text(strings.rescanMusicSub),
+            onTap: () => _rescanMusic(ctx, ref, strings),
           ),
           ListTile(
             leading: const Icon(Icons.folder_open_rounded),
-            title: const Text('Music Folders'),
-            subtitle: const Text('View device directories containing your audio tracks'),
-            onTap: () => _showMusicFoldersSheet(ctx, ref),
+            title: Text(strings.musicFoldersTitle),
+            subtitle: Text(strings.musicFoldersSub),
+            onTap: () => _showMusicFoldersSheet(ctx, ref, strings),
           ),
           ListTile(
             leading: const Icon(Icons.cleaning_services_rounded),
-            title: const Text('Remove Missing Songs'),
-            subtitle: const Text('Prune library tracks that no longer exist on disk'),
-            onTap: () => _removeMissingSongs(ctx, ref),
+            title: Text(strings.removeMissingSongsTitle),
+            subtitle: Text(strings.removeMissingSongsSub),
+            onTap: () => _removeMissingSongs(ctx, ref, strings),
           ),
           ListTile(
             leading: const Icon(Icons.copy_all_rounded),
-            title: const Text('Deduplicate Songs'),
-            subtitle: const Text('Find and remove duplicate track entries'),
+            title: Text(strings.deduplicateSongsTitle),
+            subtitle: Text(strings.deduplicateSongsSub),
             onTap: () => _deduplicateSongs(ctx, ref),
           ),
           ListTile(
             leading: const Icon(Icons.image_not_supported_outlined),
-            title: const Text('Clear Artwork Cache'),
-            subtitle: const Text('Delete temporary cached artwork files'),
-            onTap: () => _clearArtworkCache(ctx, ref),
+            title: Text(strings.clearArtworkCacheTitle),
+            subtitle: Text(strings.clearArtworkCacheSub),
+            onTap: () => _clearArtworkCache(ctx, ref, strings),
           ),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.backup_rounded),
-            title: const Text('Export Library Backup'),
-            subtitle: const Text('Save playlists, favorites & EQ presets to JSON'),
-            onTap: () => _exportBackup(ctx, ref),
+            title: Text(strings.exportBackupTitle),
+            subtitle: Text(strings.exportBackupSub),
+            onTap: () => _exportBackup(ctx, ref, strings),
           ),
           ListTile(
             leading: const Icon(Icons.restore_rounded),
-            title: const Text('Restore from Backup'),
-            subtitle: const Text('Import playlists & favorites from a JSON backup'),
-            onTap: () => _importBackup(ctx, ref),
+            title: Text(strings.restoreBackupTitle),
+            subtitle: Text(strings.restoreBackupSub),
+            onTap: () => _importBackup(ctx, ref, strings),
           ),
           const Divider(),
           Builder(
             builder: (smartCtx) {
-              final isVi = strings.language == AppLanguage.vi;
               final smartConfig = ref.watch(smartDownloadConfigProvider);
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1127,14 +1164,8 @@ class SettingsScreen extends ConsumerWidget {
                   SwitchListTile(
                     key: const ValueKey('settings_smart_downloads_switch'),
                     secondary: const Icon(Icons.downloading_rounded),
-                    title: Text(
-                      isVi ? 'Tự động tải thông minh' : 'Smart Auto-Downloads',
-                    ),
-                    subtitle: Text(
-                      isVi
-                          ? 'Lưu cache các bài YouTube nghe nhiều trong hạn mức'
-                          : 'Cache your top YouTube tracks within quota',
-                    ),
+                    title: Text(strings.smartDownloadsTitle),
+                    subtitle: Text(strings.smartDownloadsSub),
                     value: smartConfig.enabled,
                     onChanged: (_) => ref
                         .read(smartDownloadConfigProvider.notifier)
@@ -1142,13 +1173,11 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                   ListTile(
                     leading: const Icon(Icons.library_music_outlined),
-                    title: Text(
-                      isVi ? 'Giới hạn số bài thông minh' : 'Smart Cache Limit',
-                    ),
+                    title: Text(strings.smartCacheLimitTitle),
                     subtitle: Text(
-                      isVi
-                          ? '${smartConfig.maxTracks} bài · ${smartConfig.maxQuotaMb} MB'
-                          : '${smartConfig.maxTracks} tracks · ${smartConfig.maxQuotaMb} MB',
+                      strings.smartCacheLimitSub
+                          .replaceFirst('{tracks}', '${smartConfig.maxTracks}')
+                          .replaceFirst('{mb}', '${smartConfig.maxQuotaMb}'),
                     ),
                     onTap: () {
                       final next = smartConfig.maxTracks == 10
@@ -1161,11 +1190,7 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                   ListTile(
                     leading: const Icon(Icons.sync_alt_rounded),
-                    title: Text(
-                      isVi
-                          ? 'Đồng bộ tải thông minh ngay'
-                          : 'Sync Smart Downloads Now',
-                    ),
+                    title: Text(strings.syncSmartDownloadsTitle),
                     onTap: () async {
                       final result = await ref
                           .read(smartDownloadServiceProvider)
@@ -1174,9 +1199,15 @@ class SettingsScreen extends ConsumerWidget {
                       ScaffoldMessenger.of(smartCtx).showSnackBar(
                         SnackBar(
                           content: Text(
-                            isVi
-                                ? 'Đã tải ${result.downloadedCount} · Đã dọn ${result.evictedCount}'
-                                : 'Downloaded ${result.downloadedCount} · Cleaned ${result.evictedCount}',
+                            strings.syncSmartDownloadsResult
+                                .replaceFirst(
+                                  '{downloaded}',
+                                  '${result.downloadedCount}',
+                                )
+                                .replaceFirst(
+                                  '{evicted}',
+                                  '${result.evictedCount}',
+                                ),
                           ),
                         ),
                       );
@@ -1192,10 +1223,14 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openAppPage(BuildContext context) {
+    final title = ProviderScope.containerOf(context, listen: false)
+        .read(appStringsProvider)
+        .settingsAppTitle;
     _pushSubPage(
       context,
-      title: 'App',
+      title: title,
       builder: (ctx, ref, strings) {
+        final theme = Theme.of(ctx);
         final language = ref.watch(appLanguageProvider).value ?? AppLanguage.en;
         final permissionsStatusAsync = ref.watch(permissionsStatusProvider);
         final manifestUrlAsync = ref.watch(updateManifestUrlProvider);
@@ -1210,20 +1245,20 @@ class SettingsScreen extends ConsumerWidget {
           ),
           ListTile(
             leading: const Icon(Icons.analytics_outlined),
-            title: const Text('Listening Statistics'),
-            subtitle: const Text('Total listening time, most played songs & artists'),
+            title: Text(strings.listeningStatsTitle),
+            subtitle: Text(strings.listeningStatsSub),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.statistics),
           ),
           ListTile(
             leading: const Icon(Icons.history_rounded),
-            title: const Text('Listening History'),
-            subtitle: const Text('View timeline by Today, This Week or All Time'),
+            title: Text(strings.listeningHistoryTitle),
+            subtitle: Text(strings.listeningHistorySub),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.history),
           ),
-          _CrashReportsTile(isVi: strings.language == AppLanguage.vi),
-          _DiagnosticLogsTile(isVi: strings.language == AppLanguage.vi),
+          _CrashReportsTile(strings: strings),
+          _DiagnosticLogsTile(strings: strings),
           if (!kReleaseMode)
             ListTile(
               leading: const Icon(Icons.link_rounded),
@@ -1260,11 +1295,22 @@ class SettingsScreen extends ConsumerWidget {
                             audioGranted
                                 ? Icons.check_circle_rounded
                                 : Icons.warning_rounded,
-                            color: audioGranted ? Colors.green : Colors.orange,
+                            color: audioGranted
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.error,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          Text('Storage / Audio: ${audioGranted ? "Granted" : "Denied"}'),
+                          Expanded(
+                            child: Text(
+                              strings.storageAudioPermLabel.replaceFirst(
+                                '{status}',
+                                audioGranted
+                                    ? strings.permGranted
+                                    : strings.permDenied,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 8),
@@ -1274,18 +1320,32 @@ class SettingsScreen extends ConsumerWidget {
                             notificationGranted
                                 ? Icons.check_circle_rounded
                                 : Icons.info_outline_rounded,
-                            color: notificationGranted ? Colors.green : Colors.grey,
+                            color: notificationGranted
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          Text('Notifications: ${notificationGranted ? "Granted" : "Optional"}'),
+                          Expanded(
+                            child: Text(
+                              strings.notificationsPermLabel.replaceFirst(
+                                '{status}',
+                                notificationGranted
+                                    ? strings.permGranted
+                                    : strings.permOptional,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       if (!audioGranted) ...[
                         const SizedBox(height: 10),
                         FilledButton.tonal(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, kMinInteractiveDimension),
+                          ),
                           onPressed: () => openAppSettings(),
-                          child: const Text('Open Android Settings'),
+                          child: Text(strings.openAndroidSettings),
                         ),
                       ],
                     ],
@@ -1300,9 +1360,12 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openAboutPage(BuildContext context) {
+    final title = ProviderScope.containerOf(context, listen: false)
+        .read(appStringsProvider)
+        .settingsAboutTitle;
     _pushSubPage(
       context,
-      title: 'About',
+      title: title,
       builder: (ctx, ref, strings) {
         final updateState = ref.watch(updateStateProvider);
         return [
@@ -1334,7 +1397,7 @@ class SettingsScreen extends ConsumerWidget {
                         const SizedBox(height: 4),
                         Text(
                           updateState.currentVersion?.displayVersion ??
-                              '1.6.0 (Build 10)',
+                              '1.8.8 (Build 20)',
                           style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
                                 color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                               ),
@@ -1347,19 +1410,19 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          const ListTile(
-            title: Text('Supported Formats'),
-            subtitle: Text('MP3, FLAC, WAV, AAC, M4A, OGG, OPUS, WEBM'),
+          ListTile(
+            title: Text(strings.supportedFormatsTitle),
+            subtitle: const Text('MP3, FLAC, WAV, AAC, M4A, OGG, OPUS, WEBM'),
           ),
           ListTile(
-            title: const Text('Open Source Licenses'),
-            subtitle: const Text('Third-party software & license notices'),
+            title: Text(strings.openSourceLicensesTitle),
+            subtitle: Text(strings.openSourceLicensesSub),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => showLicensePage(
               context: ctx,
               applicationName: strings.appTitle,
               applicationVersion:
-                  updateState.currentVersion?.displayVersion ?? '1.6.0+10',
+                  updateState.currentVersion?.displayVersion ?? '1.8.8+20',
               applicationIcon: Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: ClipRRect(
@@ -1394,26 +1457,26 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  String _getThemeModeName(ThemeMode mode) {
+  String _getThemeModeName(ThemeMode mode, AppStrings strings) {
     switch (mode) {
       case ThemeMode.dark:
-        return 'Dark';
+        return strings.themeModeDark;
       case ThemeMode.light:
-        return 'Light';
+        return strings.themeModeLight;
       case ThemeMode.system:
-        return 'System Default';
+        return strings.themeModeSystem;
     }
   }
 
-  String _getRepeatModeName(String mode) {
+  String _getRepeatModeName(String mode, AppStrings strings) {
     switch (mode) {
       case 'all':
-        return 'Repeat All';
+        return strings.repeatAll;
       case 'one':
-        return 'Repeat One';
+        return strings.repeatOne;
       case 'off':
       default:
-        return 'Off';
+        return strings.repeatOff;
     }
   }
 
@@ -1461,12 +1524,17 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  void _showThemeModeDialog(BuildContext context, WidgetRef ref, ThemeMode current) {
+  void _showThemeModeDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ThemeMode current,
+    AppStrings strings,
+  ) {
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Theme Mode'),
+          title: Text(strings.themeMode),
           content: RadioGroup<ThemeMode>(
             groupValue: current,
             onChanged: (val) {
@@ -1475,19 +1543,19 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.pop(context);
               }
             },
-            child: const Column(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 RadioListTile<ThemeMode>(
-                  title: Text('System Default'),
+                  title: Text(strings.themeModeSystem),
                   value: ThemeMode.system,
                 ),
                 RadioListTile<ThemeMode>(
-                  title: Text('Light'),
+                  title: Text(strings.themeModeLight),
                   value: ThemeMode.light,
                 ),
                 RadioListTile<ThemeMode>(
-                  title: Text('Dark'),
+                  title: Text(strings.themeModeDark),
                   value: ThemeMode.dark,
                 ),
               ],
@@ -1498,12 +1566,17 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  void _showRepeatModeDialog(BuildContext context, WidgetRef ref, String current) {
+  void _showRepeatModeDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String current,
+    AppStrings strings,
+  ) {
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Default Repeat Mode'),
+          title: Text(strings.defaultRepeatMode),
           content: RadioGroup<String>(
             groupValue: current,
             onChanged: (val) {
@@ -1512,19 +1585,19 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.pop(context);
               }
             },
-            child: const Column(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 RadioListTile<String>(
-                  title: Text('Off'),
+                  title: Text(strings.repeatOff),
                   value: 'off',
                 ),
                 RadioListTile<String>(
-                  title: Text('Repeat All'),
+                  title: Text(strings.repeatAll),
                   value: 'all',
                 ),
                 RadioListTile<String>(
-                  title: Text('Repeat One'),
+                  title: Text(strings.repeatOne),
                   value: 'one',
                 ),
               ],
@@ -1535,14 +1608,14 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  String _getReplayGainModeName(ReplayGainMode mode) {
+  String _getReplayGainModeName(ReplayGainMode mode, AppStrings strings) {
     switch (mode) {
       case ReplayGainMode.off:
-        return 'Off';
+        return strings.off;
       case ReplayGainMode.track:
-        return 'Track Gain';
+        return strings.replayGainTrackGain;
       case ReplayGainMode.album:
-        return 'Album Gain';
+        return strings.replayGainAlbumGain;
     }
   }
 
@@ -1550,12 +1623,13 @@ class SettingsScreen extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     ReplayGainMode currentMode,
+    AppStrings strings,
   ) {
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('ReplayGain Mode'),
+          title: Text(strings.replayGainModeTitle),
           content: RadioGroup<ReplayGainMode>(
             groupValue: currentMode,
             onChanged: (val) {
@@ -1566,19 +1640,19 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.pop(context);
               }
             },
-            child: const Column(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 RadioListTile<ReplayGainMode>(
-                  title: Text('Off'),
+                  title: Text(strings.off),
                   value: ReplayGainMode.off,
                 ),
                 RadioListTile<ReplayGainMode>(
-                  title: Text('Track Gain'),
+                  title: Text(strings.replayGainTrackGain),
                   value: ReplayGainMode.track,
                 ),
                 RadioListTile<ReplayGainMode>(
-                  title: Text('Album Gain'),
+                  title: Text(strings.replayGainAlbumGain),
                   value: ReplayGainMode.album,
                 ),
               ],
@@ -1589,13 +1663,18 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  void _showCrossfadeDialog(BuildContext context, WidgetRef ref, int currentSeconds) {
+  void _showCrossfadeDialog(
+    BuildContext context,
+    WidgetRef ref,
+    int currentSeconds,
+    AppStrings strings,
+  ) {
     final options = [0, 2, 4, 6, 8, 10, 12];
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Crossfade Duration'),
+          title: Text(strings.crossfadeDurationTitle),
           content: RadioGroup<int>(
             groupValue: currentSeconds,
             onChanged: (val) {
@@ -1608,7 +1687,11 @@ class SettingsScreen extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: options.map((sec) {
                 return RadioListTile<int>(
-                  title: Text(sec == 0 ? 'Disabled' : '$sec seconds'),
+                  title: Text(
+                    sec == 0
+                        ? strings.disabled
+                        : strings.secondsTemplate.replaceFirst('{count}', '$sec'),
+                  ),
                   value: sec,
                 );
               }).toList(),
@@ -1619,13 +1702,18 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  void _showPlaybackSpeedDialog(BuildContext context, WidgetRef ref, double currentSpeed) {
+  void _showPlaybackSpeedDialog(
+    BuildContext context,
+    WidgetRef ref,
+    double currentSpeed,
+    AppStrings strings,
+  ) {
     final speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Default Playback Speed'),
+          title: Text(strings.defaultPlaybackSpeedTitle),
           content: RadioGroup<double>(
             groupValue: currentSpeed,
             onChanged: (val) {
@@ -1638,7 +1726,9 @@ class SettingsScreen extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: speeds.map((spd) {
                 return RadioListTile<double>(
-                  title: Text('${spd}x${spd == 1.0 ? ' (Normal)' : ''}'),
+                  title: Text(
+                    '${spd}x${spd == 1.0 ? strings.speedNormalSuffix : ''}',
+                  ),
                   value: spd,
                 );
               }).toList(),
@@ -1649,7 +1739,11 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  void _showSleepTimerSheet(BuildContext context, WidgetRef ref) {
+  void _showSleepTimerSheet(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) {
     final customMinutesController = TextEditingController();
 
     showModalBottomSheet(
@@ -1668,7 +1762,7 @@ class SettingsScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Set Sleep Timer',
+                strings.setSleepTimerTitle,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
@@ -1680,12 +1774,20 @@ class SettingsScreen extends ConsumerWidget {
                 alignment: WrapAlignment.center,
                 children: [15, 30, 45, 60, 90].map((mins) {
                   return ActionChip(
-                    label: Text('$mins min'),
+                    label: Text(
+                      strings.sleepTimerMinTemplate
+                          .replaceFirst('{count}', '$mins'),
+                    ),
                     onPressed: () {
                       SleepTimerService.instance.setTimer(Duration(minutes: mins));
                       Navigator.pop(context);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Sleep timer set for $mins minutes')),
+                        SnackBar(
+                          content: Text(
+                            strings.sleepTimerSetTemplate
+                                .replaceFirst('{count}', '$mins'),
+                          ),
+                        ),
                       );
                     },
                   );
@@ -1694,12 +1796,12 @@ class SettingsScreen extends ConsumerWidget {
               const SizedBox(height: 12),
               ListTile(
                 leading: const Icon(Icons.music_off_rounded),
-                title: const Text('Stop after current song'),
+                title: Text(strings.stopAfterCurrentSong),
                 onTap: () {
                   SleepTimerService.instance.setStopAfterCurrentSong();
                   Navigator.pop(context);
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Playback will stop after current song finishes')),
+                    SnackBar(content: Text(strings.stopAfterSongSnack)),
                   );
                 },
               ),
@@ -1710,26 +1812,37 @@ class SettingsScreen extends ConsumerWidget {
                     child: TextField(
                       controller: customMinutesController,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Custom minutes',
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: InputDecoration(
+                        labelText: strings.customMinutesLabel,
+                        border: const OutlineInputBorder(),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
                     onPressed: () {
                       final val = int.tryParse(customMinutesController.text.trim());
                       if (val != null && val > 0) {
                         SleepTimerService.instance.setTimer(Duration(minutes: val));
                         Navigator.pop(context);
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Sleep timer set for $val minutes')),
+                          SnackBar(
+                            content: Text(
+                              strings.sleepTimerSetTemplate
+                                  .replaceFirst('{count}', '$val'),
+                            ),
+                          ),
                         );
                       }
                     },
-                    child: const Text('Set'),
+                    child: Text(strings.setAction),
                   ),
                 ],
               ),
@@ -1740,9 +1853,13 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _rescanMusic(BuildContext context, WidgetRef ref) async {
+  Future<void> _rescanMusic(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Scanning music files on device...')),
+      SnackBar(content: Text(strings.scanningMusicFiles)),
     );
     try {
       final repository = ref.read(songRepositoryProvider);
@@ -1759,19 +1876,26 @@ class SettingsScreen extends ConsumerWidget {
       ref.invalidate(scannedFoldersProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Music library scan complete')),
+          SnackBar(content: Text(strings.scanComplete)),
         );
       }
     } catch (e) {
       if (context.mounted) {
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Scan error: $e')),
+          SnackBar(
+            content: Text(strings.scanError.replaceFirst('{error}', friendly)),
+          ),
         );
       }
     }
   }
 
-  void _showMusicFoldersSheet(BuildContext context, WidgetRef ref) {
+  void _showMusicFoldersSheet(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1790,7 +1914,7 @@ class SettingsScreen extends ConsumerWidget {
                     Padding(
                       padding: const EdgeInsets.all(16.0),
                       child: Text(
-                        'Music Folders',
+                        strings.musicFoldersTitle,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                               fontWeight: FontWeight.bold,
                             ),
@@ -1799,10 +1923,22 @@ class SettingsScreen extends ConsumerWidget {
                     Expanded(
                       child: foldersAsync.when(
                         loading: () => const Center(child: CircularProgressIndicator()),
-                        error: (e, _) => Center(child: Text('Error loading folders: $e')),
+                        error: (e, _) => Center(
+                          child: Text(
+                            strings.errorLoadingFolders.replaceFirst(
+                              '{error}',
+                              UserFriendlyError.format(
+                                e,
+                                language: strings.language,
+                              ),
+                            ),
+                          ),
+                        ),
                         data: (folders) {
                           if (folders.isEmpty) {
-                            return const Center(child: Text('No music folders scanned yet.'));
+                            return Center(
+                              child: Text(strings.noMusicFoldersScanned),
+                            );
                           }
                           return ListView.builder(
                             controller: scrollController,
@@ -1812,7 +1948,9 @@ class SettingsScreen extends ConsumerWidget {
                               return ListTile(
                                 leading: const Icon(Icons.folder_rounded),
                                 title: Text(folder.name),
-                                subtitle: Text('${folder.path}\n${folder.songCount} songs'),
+                                subtitle: Text(
+                                  '${folder.path}\n${strings.songsCountTemplate.replaceFirst('{count}', '${folder.songCount}')}',
+                                ),
                                 isThreeLine: true,
                               );
                             },
@@ -1830,22 +1968,24 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _removeMissingSongs(BuildContext context, WidgetRef ref) async {
+  Future<void> _removeMissingSongs(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Remove Missing Songs'),
-        content: const Text(
-          'This will check all songs in the database and remove any songs whose audio files have been deleted from your device storage.',
-        ),
+        title: Text(strings.removeMissingSongsTitle),
+        content: Text(strings.removeMissingSongsBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(strings.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Clean up'),
+            child: Text(strings.cleanUpAction),
           ),
         ],
       ),
@@ -1863,20 +2003,22 @@ class SettingsScreen extends ConsumerWidget {
 
       if (context.mounted) {
         final count = report.prunedCount;
+        final isVi = strings.language == AppLanguage.vi;
+        final noun = isVi ? 'bài hát' : (count == 1 ? 'track' : 'tracks');
         final String message;
         if (report.abortedReason == 'permission_denied') {
-          message =
-              'Storage permission is required before removing missing tracks';
+          message = strings.prunePermissionRequired;
         } else if (report.abortedReason == 'storage_inaccessible') {
-          message =
-              'Cleanup paused: storage appears inaccessible (no tracks removed)';
+          message = strings.pruneStorageInaccessible;
         } else if (report.skippedReferencedCount > 0) {
-          message =
-              'Pruned $count missing track${count == 1 ? '' : 's'} '
-              '(${report.skippedReferencedCount} in playlists/history preserved)';
+          message = strings.pruneSuccessSkippedTemplate
+              .replaceFirst('{count}', '$count')
+              .replaceFirst('{noun}', noun)
+              .replaceFirst('{skipped}', '${report.skippedReferencedCount}');
         } else {
-          message =
-              'Pruned $count missing track${count == 1 ? '' : 's'} from library';
+          message = strings.pruneSuccessTemplate
+              .replaceFirst('{count}', '$count')
+              .replaceFirst('{noun}', noun);
         }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(message)),
@@ -1889,30 +2031,47 @@ class SettingsScreen extends ConsumerWidget {
     await showDuplicateSongsSheet(context, ref);
   }
 
-  Future<void> _clearArtworkCache(BuildContext context, WidgetRef ref) async {
+  Future<void> _clearArtworkCache(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
     final repo = ref.read(settingsRepositoryProvider);
     await repo.clearArtworkCache();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Temporary artwork cache cleared')),
+        SnackBar(content: Text(strings.artworkCacheCleared)),
       );
     }
   }
 
-  Future<void> _exportBackup(BuildContext context, WidgetRef ref) async {
+  Future<void> _exportBackup(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
     try {
       final service = BackupService(ref.read(appDatabaseProvider));
       await service.exportAndShareBackup();
     } catch (e) {
       if (context.mounted) {
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Backup failed: $e')),
+          SnackBar(
+            content: Text(
+              strings.backupFailed.replaceFirst('{error}', friendly),
+            ),
+          ),
         );
       }
     }
   }
 
-  Future<void> _importBackup(BuildContext context, WidgetRef ref) async {
+  Future<void> _importBackup(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings strings,
+  ) async {
     try {
       final service = BackupService(ref.read(appDatabaseProvider));
       final result = await service.importBackupFromPicker();
@@ -1931,22 +2090,29 @@ class SettingsScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Restored ${result.playlistsRestored} playlists and ${result.favoritesRestored} favorites',
+              strings.restoreSuccessTemplate
+                  .replaceFirst('{playlists}', '${result.playlistsRestored}')
+                  .replaceFirst('{favorites}', '${result.favoritesRestored}'),
             ),
           ),
         );
       }
     } catch (e) {
       if (context.mounted) {
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Restore failed: $e')),
+          SnackBar(
+            content: Text(
+              strings.restoreFailed.replaceFirst('{error}', friendly),
+            ),
+          ),
         );
       }
     }
   }
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
-    final current = state.currentVersion?.displayVersion ?? '1.6.0 (Build 10)';
+    final current = state.currentVersion?.displayVersion ?? '1.8.8 (Build 20)';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''
@@ -1966,9 +2132,9 @@ class SettingsScreen extends ConsumerWidget {
       UpdateStatus.installing =>
         strings.readyToInstall,
       UpdateStatus.awaitingPermission => strings.permissionRequiredTitle,
-      UpdateStatus.updateCancelled => 'Update paused/cancelled ($current)',
-      UpdateStatus.error =>
-        state.errorMessage ?? 'Unable to check for updates',
+      UpdateStatus.updateCancelled =>
+        strings.updatePausedTemplate.replaceFirst('{version}', current),
+      UpdateStatus.error => state.errorMessage ?? strings.updateCheckFailed,
       UpdateStatus.idle => strings.checkForUpdates,
     };
   }
@@ -2026,7 +2192,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             validator: (val) {
               if (val == null || !UpdateManifest.isValidUpdateUrl(val)) {
-                return 'Must be a valid direct HTTPS URL';
+                return ref.read(appStringsProvider).invalidManifestUrl;
               }
               return null;
             },
@@ -2039,7 +2205,7 @@ class SettingsScreen extends ConsumerWidget {
               ref.invalidate(updateManifestUrlProvider);
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Reset Default'),
+            child: Text(ref.read(appStringsProvider).resetDefault),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -2054,7 +2220,7 @@ class SettingsScreen extends ConsumerWidget {
               ref.invalidate(updateManifestUrlProvider);
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Save'),
+            child: Text(ref.read(appStringsProvider).save),
           ),
         ],
       ),
@@ -2067,44 +2233,59 @@ class _SettingsHeader extends StatelessWidget {
   const _SettingsHeader({
     required this.title,
     required this.onBack,
+    this.backTooltip = 'Back',
   });
 
   final String title;
   final VoidCallback onBack;
+  final String backTooltip;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
     return Row(
       children: [
-        InkWell(
-          onTap: () {
-            HapticFeedback.lightImpact();
-            onBack();
-          },
-          borderRadius: BorderRadius.circular(24),
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: isDark
-                  ? const Color(0xFF1A1A22)
-                  : theme.colorScheme.surfaceContainerHighest,
-              border: Border.all(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.25),
+        Semantics(
+          container: true,
+          button: true,
+          label: backTooltip,
+          excludeSemantics: true,
+          child: Tooltip(
+            message: backTooltip,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.lightImpact();
+                onBack();
+              },
+              borderRadius: BorderRadius.circular(24),
+              child: SizedBox(
+                width: kMinInteractiveDimension,
+                height: kMinInteractiveDimension,
+                child: Center(
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: semantic.surfaceElevated,
+                      border: Border.all(
+                        color: semantic.borderSubtle,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.arrow_back_rounded,
+                      color: theme.colorScheme.onSurface,
+                      size: 20,
+                    ),
+                  ),
+                ),
               ),
-            ),
-            child: Icon(
-              Icons.arrow_back_rounded,
-              color: theme.colorScheme.onSurface,
-              size: 20,
             ),
           ),
         ),
-        const SizedBox(width: 14),
+        const SizedBox(width: 10),
         Expanded(
           child: Text(
             title,
@@ -2137,17 +2318,13 @@ class _AccountBentoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
     return Material(
-      color: isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow,
+      color: theme.colorScheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
-        side: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-        ),
+        side: BorderSide(color: semantic.borderSubtle),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
@@ -2231,15 +2408,12 @@ class _AccountCircleAvatar extends StatelessWidget {
   }
 
   Widget _fallbackCircle(ThemeData theme) {
-    final isDark = theme.brightness == Brightness.dark;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: isDark
-            ? const Color(0xFF23232B)
-            : theme.colorScheme.surfaceContainerHighest,
+        color: theme.colorScheme.surfaceContainerHighest,
       ),
       alignment: Alignment.center,
       child: initials.isNotEmpty
@@ -2286,6 +2460,7 @@ class _BentoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final badgeBg = item.highlightBadge
         ? theme.colorScheme.primary.withValues(alpha: 0.22)
@@ -2297,14 +2472,10 @@ class _BentoCard extends StatelessWidget {
         : theme.colorScheme.onPrimaryContainer;
 
     return Material(
-      color: isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow,
+      color: theme.colorScheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
-        side: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-        ),
+        side: BorderSide(color: semantic.borderSubtle),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
@@ -2314,6 +2485,7 @@ class _BentoCard extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
                 width: 40,
@@ -2325,26 +2497,32 @@ class _BentoCard extends StatelessWidget {
                 alignment: Alignment.center,
                 child: Icon(item.icon, size: 20, color: badgeIconColor),
               ),
-              const Spacer(),
-              Text(
-                item.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w700,
-                  height: 1.2,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                item.subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.3,
-                ),
+              const SizedBox(height: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    item.subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -2375,6 +2553,7 @@ class _SettingsSubPage extends ConsumerWidget {
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
               child: _SettingsHeader(
                 title: title,
+                backTooltip: strings.back,
                 onBack: () => Navigator.of(context).pop(),
               ),
             ),
@@ -2456,13 +2635,13 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
     );
   }
 
-  Future<void> _saveLastFm() async {
+  Future<void> _saveLastFm(AppStrings strings) async {
     final service = ref.read(scrobbleServiceProvider);
     final apiKey = _apiKey.text.trim();
     final apiSecret = _apiSecret.text.trim();
     final sessionKey = _sessionKey.text.trim();
     if (apiKey.isEmpty || apiSecret.isEmpty || sessionKey.isEmpty) {
-      _toast('API key, API secret and session key are required');
+      _toast(strings.lastFmFieldsRequired);
       return;
     }
     try {
@@ -2479,60 +2658,67 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
       _apiSecret.clear();
       _sessionKey.clear();
       await _refresh();
-      _toast('Last.fm credentials saved securely');
+      _toast(strings.lastFmSavedToast);
     } catch (_) {
-      _toast('Could not save Last.fm credentials');
+      _toast(strings.lastFmSaveErrorToast);
     }
   }
 
-  Future<void> _clearLastFm() async {
+  Future<void> _clearLastFm(AppStrings strings) async {
     try {
       await ref.read(scrobbleServiceProvider).clearLastFmCredentials();
       await ref.read(lastFmUsernameProvider.notifier).setUsername(null);
       await ref.read(lastFmEnabledProvider.notifier).setEnabled(false);
       _username.clear();
       await _refresh();
-      _toast('Last.fm credentials cleared');
+      _toast(strings.lastFmClearedToast);
     } catch (_) {
-      _toast('Could not clear Last.fm credentials');
+      _toast(strings.lastFmClearErrorToast);
     }
   }
 
-  Future<void> _saveListenBrainz() async {
+  Future<void> _saveListenBrainz(AppStrings strings) async {
     final token = _lbToken.text.trim();
     if (token.isEmpty) {
-      _toast('ListenBrainz token is required');
+      _toast(strings.listenBrainzTokenRequired);
       return;
     }
     try {
       await ref.read(scrobbleServiceProvider).saveListenBrainzToken(token);
       _lbToken.clear();
       await _refresh();
-      _toast('ListenBrainz token saved securely');
+      _toast(strings.listenBrainzSavedToast);
     } catch (_) {
-      _toast('Could not save ListenBrainz token');
+      _toast(strings.listenBrainzSaveErrorToast);
     }
   }
 
-  Future<void> _clearListenBrainz() async {
+  Future<void> _clearListenBrainz(AppStrings strings) async {
     try {
       await ref.read(scrobbleServiceProvider).clearListenBrainzToken();
       await ref.read(listenBrainzEnabledProvider.notifier).setEnabled(false);
       await _refresh();
-      _toast('ListenBrainz token cleared');
+      _toast(strings.listenBrainzClearedToast);
     } catch (_) {
-      _toast('Could not clear ListenBrainz token');
+      _toast(strings.listenBrainzClearErrorToast);
     }
   }
 
-  Future<void> _flush() async {
+  Future<void> _flush(AppStrings strings) async {
     if (_flushing) return;
     setState(() => _flushing = true);
     final sent = await ref.read(scrobbleServiceProvider).flushOfflineQueue();
     await _refresh();
     if (!mounted) return;
     setState(() => _flushing = false);
-    _toast('Submitted $sent pending scrobble${sent == 1 ? '' : 's'}');
+    final noun = strings.language == AppLanguage.vi
+        ? 'scrobble'
+        : (sent == 1 ? 'scrobble' : 'scrobbles');
+    _toast(
+      strings.submittedScrobblesTemplate
+          .replaceFirst('{count}', '$sent')
+          .replaceFirst('{noun}', noun),
+    );
   }
 
   Widget _secretField(
@@ -2556,6 +2742,7 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = ref.watch(appStringsProvider);
     final lastFmEnabled = ref.watch(lastFmEnabledProvider).asData?.value ?? false;
     final lbEnabled =
         ref.watch(listenBrainzEnabledProvider).asData?.value ?? false;
@@ -2567,25 +2754,25 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
         Text('Last.fm', style: theme.textTheme.titleMedium),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Enable Last.fm scrobbling'),
+          title: Text(strings.lastFmEnable),
           subtitle: Text(
-            _hasLastFm ? 'Credentials stored securely' : 'No credentials saved',
+            _hasLastFm ? strings.lastFmSavedSub : strings.lastFmEmptySub,
           ),
           value: lastFmEnabled,
           onChanged: (v) =>
               ref.read(lastFmEnabledProvider.notifier).setEnabled(v),
         ),
-        _secretField(_apiKey, 'API key'),
-        _secretField(_apiSecret, 'API secret'),
-        _secretField(_sessionKey, 'Session key'),
+        _secretField(_apiKey, strings.apiKeyLabel),
+        _secretField(_apiSecret, strings.apiSecretLabel),
+        _secretField(_sessionKey, strings.sessionKeyLabel),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: TextField(
             controller: _username,
             autocorrect: false,
-            decoration: const InputDecoration(
-              labelText: 'Username (optional)',
-              border: OutlineInputBorder(),
+            decoration: InputDecoration(
+              labelText: strings.usernameOptionalLabel,
+              border: const OutlineInputBorder(),
             ),
           ),
         ),
@@ -2593,15 +2780,21 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
           children: [
             Expanded(
               child: FilledButton(
-                onPressed: _saveLastFm,
-                child: const Text('Save Last.fm'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, kMinInteractiveDimension),
+                ),
+                onPressed: () => _saveLastFm(strings),
+                child: Text(strings.saveLastFm),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: OutlinedButton(
-                onPressed: _hasLastFm ? _clearLastFm : null,
-                child: const Text('Clear'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, kMinInteractiveDimension),
+                ),
+                onPressed: _hasLastFm ? () => _clearLastFm(strings) : null,
+                child: Text(strings.clear),
               ),
             ),
           ],
@@ -2610,28 +2803,37 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
         Text('ListenBrainz', style: theme.textTheme.titleMedium),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Enable ListenBrainz scrobbling'),
+          title: Text(strings.listenBrainzEnable),
           subtitle: Text(
-            _hasListenBrainz ? 'Token stored securely' : 'No token saved',
+            _hasListenBrainz
+                ? strings.listenBrainzSavedSub
+                : strings.listenBrainzEmptySub,
           ),
           value: lbEnabled,
           onChanged: (v) =>
               ref.read(listenBrainzEnabledProvider.notifier).setEnabled(v),
         ),
-        _secretField(_lbToken, 'User token'),
+        _secretField(_lbToken, strings.userTokenLabel),
         Row(
           children: [
             Expanded(
               child: FilledButton(
-                onPressed: _saveListenBrainz,
-                child: const Text('Save token'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, kMinInteractiveDimension),
+                ),
+                onPressed: () => _saveListenBrainz(strings),
+                child: Text(strings.saveToken),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: OutlinedButton(
-                onPressed: _hasListenBrainz ? _clearListenBrainz : null,
-                child: const Text('Clear'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, kMinInteractiveDimension),
+                ),
+                onPressed:
+                    _hasListenBrainz ? () => _clearListenBrainz(strings) : null,
+                child: Text(strings.clear),
               ),
             ),
           ],
@@ -2640,18 +2842,20 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.queue_music_rounded),
-          title: const Text('Pending offline scrobbles'),
+          title: Text(strings.pendingOfflineScrobbles),
           trailing: Text('$_pending', style: theme.textTheme.titleMedium),
         ),
         OutlinedButton.icon(
-          onPressed: _flushing ? null : _flush,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, kMinInteractiveDimension),
+          ),
+          onPressed: _flushing ? null : () => _flush(strings),
           icon: const Icon(Icons.sync_rounded),
-          label: const Text('Flush Offline Queue'),
+          label: Text(strings.flushOfflineQueue),
         ),
         const Divider(height: 32),
         Builder(
           builder: (discordCtx) {
-            final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
             final discordEnabled = ref.watch(discordRpcEnabledProvider);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2663,36 +2867,28 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
                 SwitchListTile(
                   key: const ValueKey('settings_discord_rpc_switch'),
                   contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    isVi ? 'Bật Discord Rich Presence' : 'Enable Discord Rich Presence',
-                  ),
+                  title: Text(strings.discordEnable),
                   subtitle: Text(
                     _hasDiscordToken
-                        ? (isVi
-                            ? 'Token đã lưu bảo mật'
-                            : 'Token stored securely')
-                        : (isVi ? 'Chưa cấu hình' : 'Not configured'),
+                        ? strings.discordSavedSub
+                        : strings.discordEmptySub,
                   ),
                   value: discordEnabled,
                   onChanged: (v) =>
                       ref.read(discordRpcEnabledProvider.notifier).setEnabled(v),
                 ),
-                _secretField(
-                  _discordToken,
-                  isVi ? 'Discord user token' : 'Discord user token',
-                ),
+                _secretField(_discordToken, strings.discordTokenLabel),
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, kMinInteractiveDimension),
+                        ),
                         onPressed: () async {
                           final value = _discordToken.text.trim();
                           if (value.isEmpty) {
-                            _toast(
-                              isVi
-                                  ? 'Vui lòng nhập token'
-                                  : 'Discord token is required',
-                            );
+                            _toast(strings.discordTokenRequired);
                             return;
                           }
                           await ref
@@ -2700,32 +2896,27 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
                               .saveToken(value);
                           _discordToken.clear();
                           await _refresh();
-                          _toast(
-                            isVi
-                                ? 'Đã lưu token Discord bảo mật'
-                                : 'Discord token saved securely',
-                          );
+                          _toast(strings.discordSavedToast);
                         },
-                        child: Text(isVi ? 'Lưu token' : 'Save token'),
+                        child: Text(strings.saveToken),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, kMinInteractiveDimension),
+                        ),
                         onPressed: _hasDiscordToken
                             ? () async {
                                 await ref
                                     .read(discordRpcServiceProvider)
                                     .clearToken();
                                 await _refresh();
-                                _toast(
-                                  isVi
-                                      ? 'Đã xóa token Discord'
-                                      : 'Discord token cleared',
-                                );
+                                _toast(strings.discordClearedToast);
                               }
                             : null,
-                        child: Text(isVi ? 'Xóa' : 'Clear'),
+                        child: Text(strings.clear),
                       ),
                     ),
                   ],
@@ -2740,22 +2931,20 @@ class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
 }
 
 class _CrashReportsTile extends StatelessWidget {
-  const _CrashReportsTile({required this.isVi});
+  const _CrashReportsTile({required this.strings});
 
-  final bool isVi;
+  final AppStrings strings;
 
   @override
   Widget build(BuildContext context) {
     return _LogFileInspectorTile(
       tileKey: const ValueKey('settings_crash_reports_tile'),
       icon: Icons.bug_report_outlined,
-      title: isVi ? 'Nhật ký lỗi (Crash Log)' : 'Crash Reports',
-      emptyText: isVi
-          ? 'Chưa có nhật ký lỗi nào được ghi nhận.'
-          : 'No crash logs recorded.',
-      clearedText: isVi ? 'Đã xóa nhật ký lỗi' : 'Crash logs cleared',
+      title: strings.crashReportsTitle,
+      emptyText: strings.crashReportsEmpty,
+      clearedText: strings.crashReportsCleared,
       shareSubject: 'Pawse Crash Reports',
-      isVi: isVi,
+      strings: strings,
       readLogs: () => CrashReporter.instance.readCrashLogs(),
       getSizeBytes: () => CrashReporter.instance.getCrashLogSizeBytes(),
       getLogFile: () => CrashReporter.instance.getCrashLogFile(),
@@ -2766,9 +2955,9 @@ class _CrashReportsTile extends StatelessWidget {
 }
 
 class _DiagnosticLogsTile extends StatelessWidget {
-  const _DiagnosticLogsTile({required this.isVi});
+  const _DiagnosticLogsTile({required this.strings});
 
-  final bool isVi;
+  final AppStrings strings;
 
   static int _countDiagnosticLines(String logs) {
     final trimmed = logs.trim();
@@ -2784,13 +2973,11 @@ class _DiagnosticLogsTile extends StatelessWidget {
     return _LogFileInspectorTile(
       tileKey: const ValueKey('settings_diagnostic_logs_tile'),
       icon: Icons.article_outlined,
-      title: isVi ? 'Nhật ký hệ thống (Diagnostic Log)' : 'Diagnostic Logs',
-      emptyText: isVi
-          ? 'Chưa có nhật ký hệ thống nào được ghi nhận.'
-          : 'No diagnostic logs recorded.',
-      clearedText: isVi ? 'Đã xóa nhật ký hệ thống' : 'Diagnostic logs cleared',
+      title: strings.diagnosticLogsTitle,
+      emptyText: strings.diagnosticLogsEmpty,
+      clearedText: strings.diagnosticLogsCleared,
       shareSubject: 'Pawse Diagnostic Logs',
-      isVi: isVi,
+      strings: strings,
       readLogs: () => AppLogger.instance.readLogs(),
       getSizeBytes: () => AppLogger.instance.getLogSizeBytes(),
       getLogFile: () => AppLogger.instance.exportLogFile(),
@@ -2808,7 +2995,7 @@ class _LogFileInspectorTile extends StatefulWidget {
     required this.emptyText,
     required this.clearedText,
     required this.shareSubject,
-    required this.isVi,
+    required this.strings,
     required this.readLogs,
     required this.getSizeBytes,
     required this.getLogFile,
@@ -2822,7 +3009,7 @@ class _LogFileInspectorTile extends StatefulWidget {
   final String emptyText;
   final String clearedText;
   final String shareSubject;
-  final bool isVi;
+  final AppStrings strings;
   final Future<String> Function() readLogs;
   final Future<int> Function() getSizeBytes;
   final Future<File> Function() getLogFile;
@@ -2915,14 +3102,21 @@ class _LogFileInspectorTileState extends State<_LogFileInspectorTile> {
                         } catch (e) {
                           if (ctx.mounted) {
                             ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('$e')),
+                              SnackBar(
+                                content: Text(
+                                  UserFriendlyError.format(
+                                    e,
+                                    language: widget.strings.language,
+                                  ),
+                                ),
+                              ),
                             );
                           }
                         }
                       }
                     : null,
                 icon: const Icon(Icons.share_rounded, size: 18),
-                label: Text(widget.isVi ? 'Chia sẻ' : 'Share'),
+                label: Text(widget.strings.share),
               ),
               TextButton.icon(
                 onPressed: hasLogs
@@ -2939,11 +3133,11 @@ class _LogFileInspectorTileState extends State<_LogFileInspectorTile> {
                       }
                     : null,
                 icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: Text(widget.isVi ? 'Xóa' : 'Clear'),
+                label: Text(widget.strings.clear),
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: Text(widget.isVi ? 'Đóng' : 'Close'),
+                child: Text(widget.strings.close),
               ),
             ],
           );
@@ -2956,11 +3150,14 @@ class _LogFileInspectorTileState extends State<_LogFileInspectorTile> {
   @override
   Widget build(BuildContext context) {
     final sizeText = _formatBytes(_sizeBytes);
+    final template = _logCount == 1
+        ? widget.strings.logSingularTemplate
+        : widget.strings.logsCountTemplate;
     final subtitle = !_loaded
-        ? (widget.isVi ? 'Đang tải...' : 'Loading...')
-        : (widget.isVi
-            ? '$_logCount mục • $sizeText'
-            : '$_logCount ${_logCount == 1 ? 'log' : 'logs'} • $sizeText');
+        ? widget.strings.loading
+        : template
+            .replaceFirst('{count}', '$_logCount')
+            .replaceFirst('{size}', sizeText);
 
     return ListTile(
       key: widget.tileKey,
