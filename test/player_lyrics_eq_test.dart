@@ -352,10 +352,12 @@ void main() {
 
         bool isTabPillActive(String tooltip) {
           final container = tester.widget<AnimatedContainer>(
-            find.descendant(
-              of: find.byTooltip(tooltip),
-              matching: find.byType(AnimatedContainer),
-            ),
+            find
+                .descendant(
+                  of: find.byTooltip(tooltip),
+                  matching: find.byType(AnimatedContainer),
+                )
+                .first,
           );
           final decoration = container.decoration as BoxDecoration?;
           return decoration?.color != Colors.transparent;

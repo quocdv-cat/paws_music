@@ -787,8 +787,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildYouTubeSearchResults(String query) {
     final ytmAsync = _isTestEnv
         ? const AsyncData(<Song>[])
-        // TODO(stage1-merge): switch to ytmSearchResultsProvider
-        : ref.watch(ytmTracksProvider);
+        : ref.watch(ytmSearchResultsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final theme = Theme.of(context);
@@ -807,7 +806,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             : (isVi
                 ? 'Không thể tải kết quả YouTube Music lúc này. Hãy thử lại hoặc đăng nhập trong Cài đặt.'
                 : 'Unable to load YouTube Music results right now. Try again or sign in under Settings.'),
-        onRetry: () => ref.invalidate(ytmTracksProvider),
+        onRetry: () => ref.invalidate(ytmSearchResultsProvider),
       ),
       data: (songs) {
         if (songs.isEmpty) {

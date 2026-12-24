@@ -23,7 +23,6 @@ import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/ytm_feed_widgets.dart';
-import '../playlists/playlist_detail_screen.dart';
 
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
@@ -110,11 +109,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
 
   void _openPlaylistDetail(YtmPlaylistInfo playlist) {
     HapticFeedback.lightImpact();
-    Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
-      ),
-    );
+    context.push(AppRoutes.ytmPlaylist, extra: playlist);
   }
 
   Future<void> _downloadSong(Song song) async {

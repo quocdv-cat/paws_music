@@ -18,7 +18,6 @@ import '../../providers/settings_provider.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/ytm_feed_widgets.dart';
-import '../playlists/playlist_detail_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -101,11 +100,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   void _openPlaylistDetail(YtmPlaylistInfo playlist) {
     HapticFeedback.lightImpact();
-    Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
-      ),
-    );
+    context.push(AppRoutes.ytmPlaylist, extra: playlist);
   }
 
   @override

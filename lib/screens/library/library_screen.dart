@@ -29,7 +29,6 @@ import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/song_list_tile.dart';
-import '../playlists/playlist_detail_screen.dart';
 
 enum _LibraryFilter { all, playlists, artists, albums, songs }
 
@@ -327,11 +326,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   }
 
   void _openYtmPlaylistSheet(YtmPlaylistInfo playlist) {
-    Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
-      ),
-    );
+    context.push(AppRoutes.ytmPlaylist, extra: playlist);
   }
 
   void _openYtmArtistSheet(String artistName, List<Song> tracks) {

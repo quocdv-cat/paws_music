@@ -72,7 +72,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ? 'Không thể phát bài hát này. Vui lòng thử lại.'
           : 'Unable to play this track. Please try again.';
     }
-    return firstLine;
+    return isVi ? 'Lỗi phát nhạc: $firstLine' : 'Playback error: $firstLine';
   }
 
   static String? _upgradeArtworkUrl(String? path) {
