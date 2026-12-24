@@ -211,17 +211,42 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   Future<void> _removeSong(PlaylistWithSongs playlist, Song song) async {
     final strings = ref.read(appStringsProvider);
     final repo = ref.read(playlistRepositoryProvider);
+    final originalIndex = playlist.songs.indexWhere((s) => s.id == song.id);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+
     await repo.removeSongFromPlaylist(playlist.id, song.id);
-    ref.invalidate(playlistWithSongsProvider(widget.playlistId));
-    ref.invalidate(playlistsProvider);
+    container.invalidate(playlistWithSongsProvider(widget.playlistId));
+    container.invalidate(playlistsProvider);
+
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            strings.playlistRemovedSong.replaceFirst('{title}', song.title),
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistRemovedSong.replaceFirst('{title}', song.title),
+            ),
+            action: SnackBarAction(
+              label: strings.undo,
+              onPressed: () async {
+                await repo.addSongToPlaylist(playlist.id, song.id);
+                if (originalIndex >= 0) {
+                  await repo.reorderPlaylistSong(
+                    playlist.id,
+                    song.id,
+                    originalIndex,
+                  );
+                }
+                container.invalidate(
+                  playlistWithSongsProvider(widget.playlistId),
+                );
+                container.invalidate(playlistsProvider);
+              },
+            ),
           ),
-        ),
-      );
+        );
     }
   }
 

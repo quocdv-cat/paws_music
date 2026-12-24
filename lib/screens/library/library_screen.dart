@@ -54,6 +54,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   bool _isScanning = false;
   String? _errorMessage;
   bool _isPermissionPermanentlyDenied = false;
+  bool _isSelectionMode = false;
+  final Set<String> _selectedSongIds = <String>{};
+  final Map<String, Song> _selectedSongsById = <String, Song>{};
 
   @override
   void initState() {
@@ -192,6 +195,469 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     HapticFeedback.lightImpact();
     ref.read(audioPlayerServiceProvider).playQueue(songs, startIndex: index);
     context.push(AppRoutes.player);
+  }
+
+  void _clearSelection() {
+    if (!_isSelectionMode && _selectedSongIds.isEmpty) return;
+    setState(() {
+      _isSelectionMode = false;
+      _selectedSongIds.clear();
+      _selectedSongsById.clear();
+    });
+  }
+
+  void _toggleSongSelection(Song song) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_selectedSongIds.contains(song.id)) {
+        _selectedSongIds.remove(song.id);
+        _selectedSongsById.remove(song.id);
+        if (_selectedSongIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _isSelectionMode = true;
+        _selectedSongIds.add(song.id);
+        _selectedSongsById[song.id] = song;
+      }
+    });
+  }
+
+  List<Song> _selectedSongsList() {
+    return [
+      for (final id in _selectedSongIds)
+        if (_selectedSongsById[id] != null) _selectedSongsById[id]!,
+    ];
+  }
+
+  Future<void> _playNextSelected(AppStrings strings) async {
+    final songs = _selectedSongsList();
+    if (songs.isEmpty) return;
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    for (final song in songs.reversed) {
+      await playerSvc.addNext(song);
+    }
+    _clearSelection();
+    if (!mounted) return;
+    final isVi = strings.language == AppLanguage.vi;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            isVi
+                ? 'Đã thêm ${songs.length} bài để phát tiếp theo'
+                : 'Queued ${songs.length} songs to play next',
+          ),
+        ),
+      );
+  }
+
+  Future<void> _addSelectedToQueue(AppStrings strings) async {
+    final songs = _selectedSongsList();
+    if (songs.isEmpty) return;
+    final playerSvc = ref.read(audioPlayerServiceProvider);
+    for (final song in songs) {
+      await playerSvc.addToQueue(song);
+    }
+    _clearSelection();
+    if (!mounted) return;
+    final isVi = strings.language == AppLanguage.vi;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            isVi
+                ? 'Đã thêm ${songs.length} bài vào danh sách phát'
+                : 'Added ${songs.length} songs to queue',
+          ),
+        ),
+      );
+  }
+
+  Future<void> _addSelectedToPlaylist(
+    AppStrings strings,
+    List<PlaylistData> localPlaylists,
+  ) async {
+    final songs = _selectedSongsList();
+    if (songs.isEmpty) return;
+    final isVi = strings.language == AppLanguage.vi;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                strings.addToPlaylist,
+                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+            ),
+            const Divider(height: 1),
+            if (localPlaylists.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isVi
+                          ? 'Chưa có danh sách phát cục bộ nào.'
+                          : 'No local playlists yet.',
+                      style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, kMinInteractiveDimension),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _showCreatePlaylistDialog(strings);
+                      },
+                      icon: const Icon(Icons.playlist_add_rounded),
+                      label: Text(strings.newPlaylist),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: localPlaylists.length,
+                  itemBuilder: (_, idx) {
+                    final pl = localPlaylists[idx];
+                    return ListTile(
+                      leading: const Icon(Icons.queue_music_rounded),
+                      title: Text(pl.name),
+                      onTap: () async {
+                        final repo = ref.read(playlistRepositoryProvider);
+                        for (final song in songs) {
+                          await repo.addSongToPlaylist(pl.id, song.id);
+                        }
+                        ref.invalidate(playlistWithSongsProvider(pl.id));
+                        ref.invalidate(playlistsProvider);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        _clearSelection();
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              content: Text(
+                                isVi
+                                    ? 'Đã thêm ${songs.length} bài vào "${pl.name}"'
+                                    : 'Added ${songs.length} songs to "${pl.name}"',
+                              ),
+                            ),
+                          );
+                      },
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showPlaylistQuickActionsSheet({
+    required AppStrings strings,
+    required String pinKey,
+    required String title,
+    required bool isPinned,
+    required List<YtmPlaylistInfo> ytmPlaylists,
+    required List<PlaylistData> localPlaylists,
+  }) async {
+    final isVi = strings.language == AppLanguage.vi;
+    final hasPinned =
+        (ref.read(pinnedPlaylistIdsProvider).asData?.value ?? const <String>[])
+            .isNotEmpty;
+    HapticFeedback.mediumImpact();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('library_playlist_pin_action'),
+                leading: Icon(
+                  isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                ),
+                title: Text(
+                  isPinned
+                      ? (isVi ? 'Bỏ ghim' : 'Unpin')
+                      : (isVi ? 'Ghim' : 'Pin'),
+                ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await ref
+                      .read(pinnedPlaylistIdsProvider.notifier)
+                      .togglePin(pinKey);
+                },
+              ),
+              if (hasPinned || !isPinned)
+                ListTile(
+                  key: const ValueKey('library_playlist_reorder_action'),
+                  leading: const Icon(Icons.drag_handle_rounded),
+                  title: Text(
+                    isVi ? 'Sắp xếp mục đã ghim' : 'Reorder pinned',
+                  ),
+                  enabled: hasPinned,
+                  onTap: hasPinned
+                      ? () {
+                          Navigator.pop(ctx);
+                          _showReorderPinnedSheet(
+                            strings: strings,
+                            ytmPlaylists: ytmPlaylists,
+                            localPlaylists: localPlaylists,
+                          );
+                        }
+                      : null,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showReorderPinnedSheet({
+    required AppStrings strings,
+    required List<YtmPlaylistInfo> ytmPlaylists,
+    required List<PlaylistData> localPlaylists,
+  }) async {
+    final isVi = strings.language == AppLanguage.vi;
+    final ytmByKey = <String, YtmPlaylistInfo>{
+      for (final pl in ytmPlaylists)
+        PinnedPlaylistIdsNotifier.ytmKey(pl.id): pl,
+    };
+    final localByKey = <String, PlaylistData>{
+      for (final pl in localPlaylists)
+        PinnedPlaylistIdsNotifier.localKey(pl.id): pl,
+    };
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final pinnedIds =
+              sheetRef.watch(pinnedPlaylistIdsProvider).asData?.value ??
+                  const <String>[];
+          final maxHeight = MediaQuery.sizeOf(ctx).height * 0.65;
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            isVi ? 'Sắp xếp mục đã ghim' : 'Reorder pinned',
+                            style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, kMinInteractiveDimension),
+                          ),
+                          onPressed: () => Navigator.pop(ctx),
+                          child: Text(strings.close),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  if (pinnedIds.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        isVi
+                            ? 'Chưa có danh sách phát nào được ghim.'
+                            : 'No pinned playlists yet.',
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ReorderableListView.builder(
+                        shrinkWrap: true,
+                        itemCount: pinnedIds.length,
+                        onReorderItem: (oldIndex, newIndex) {
+                          sheetRef
+                              .read(pinnedPlaylistIdsProvider.notifier)
+                              .reorder(oldIndex, newIndex);
+                        },
+                        itemBuilder: (_, index) {
+                          final key = pinnedIds[index];
+                          final ytm = ytmByKey[key];
+                          final local = localByKey[key];
+                          final displayTitle = ytm?.title ??
+                              local?.name ??
+                              key.replaceFirst(RegExp(r'^(local|ytm):'), '');
+                          final displaySub = ytm != null
+                              ? strings.tabYouTubeMusic
+                              : strings.playlistFallback;
+                          return ListTile(
+                            key: ValueKey('pinned_reorder_$key'),
+                            leading: const Icon(Icons.drag_handle_rounded),
+                            title: Text(
+                              displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(displaySub),
+                            trailing: IconButton(
+                              tooltip: isVi ? 'Bỏ ghim' : 'Unpin',
+                              icon: const Icon(Icons.push_pin_rounded),
+                              constraints: const BoxConstraints(
+                                minWidth: kMinInteractiveDimension,
+                                minHeight: kMinInteractiveDimension,
+                              ),
+                              onPressed: () {
+                                sheetRef
+                                    .read(pinnedPlaylistIdsProvider.notifier)
+                                    .togglePin(key);
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMultiSelectActionBar({
+    required AppStrings strings,
+    required List<PlaylistData> localPlaylists,
+  }) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isVi = strings.language == AppLanguage.vi;
+    final count = _selectedSongIds.length;
+
+    return Material(
+      key: const ValueKey('library_multiselect_bar'),
+      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.32),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: semantic.borderSubtle),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 8, 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IconButton(
+                  key: const ValueKey('library_multiselect_clear_btn'),
+                  tooltip: isVi ? 'Bỏ chọn' : 'Clear selection',
+                  icon: const Icon(Icons.close_rounded),
+                  constraints: const BoxConstraints(
+                    minWidth: kMinInteractiveDimension,
+                    minHeight: kMinInteractiveDimension,
+                  ),
+                  onPressed: _clearSelection,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    isVi ? 'Đã chọn $count bài' : '$count selected',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    key: const ValueKey('library_multiselect_play_next_btn'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: () => _playNextSelected(strings),
+                    icon: const Icon(Icons.playlist_play_rounded, size: 20),
+                    label: Text(strings.playNext),
+                  ),
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    key: const ValueKey('library_multiselect_queue_btn'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: () => _addSelectedToQueue(strings),
+                    icon: const Icon(Icons.queue_music_rounded, size: 20),
+                    label: Text(strings.addToQueue),
+                  ),
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    key: const ValueKey('library_multiselect_playlist_btn'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: () =>
+                        _addSelectedToPlaylist(strings, localPlaylists),
+                    icon: const Icon(Icons.playlist_add_rounded, size: 20),
+                    label: Text(strings.addToPlaylist),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _showAddActionSheet(AppStrings strings) async {
@@ -468,6 +934,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final downloadedCount = downloadedSongCountAsync.asData?.value ?? 0;
     final localPlaylists =
         playlistsAsync.asData?.value ?? const <PlaylistData>[];
+    final pinnedIds =
+        ref.watch(pinnedPlaylistIdsProvider).asData?.value ?? const <String>[];
     final localArtists = artistsAsync.asData?.value ?? const <ArtistInfo>[];
     final localAlbums = albumsAsync.asData?.value ?? const <AlbumInfo>[];
     final favSongs = favoritesAsync.asData?.value ?? const <Song>[];
@@ -477,7 +945,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
     final queryLower = _searchQuery.trim().toLowerCase();
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_isSelectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isSelectionMode) {
+          _clearSelection();
+        }
+      },
+      child: Scaffold(
       body: SafeArea(
         bottom: false,
         child: CustomScrollView(
@@ -572,7 +1047,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                         side: BorderSide.none,
                                         onSelected: (_) {
                                           HapticFeedback.selectionClick();
-                                          setState(() => _selectedFilter = entry.$1);
+                                          setState(() {
+                                            _selectedFilter = entry.$1;
+                                            if (entry.$1 !=
+                                                _LibraryFilter.songs) {
+                                              _isSelectionMode = false;
+                                              _selectedSongIds.clear();
+                                              _selectedSongsById.clear();
+                                            }
+                                          });
                                         },
                                       ),
                                     ),
@@ -634,6 +1117,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     if (_isScanning) ...[
                       const SizedBox(height: 10),
                       const LinearProgressIndicator(),
+                    ],
+                    if (_isSelectionMode &&
+                        _selectedFilter == _LibraryFilter.songs) ...[
+                      const SizedBox(height: 12),
+                      _buildMultiSelectActionBar(
+                        strings: strings,
+                        localPlaylists: localPlaylists,
+                      ),
                     ],
                     if (_errorMessage != null) ...[
                       const SizedBox(height: 10),
@@ -703,6 +1194,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 downloadedCount: downloadedCount,
                 ytmPlaylists: ytmPlaylists,
                 localPlaylists: localPlaylists,
+                pinnedIds: pinnedIds,
                 favoritesCount: favSongs.length,
                 queryLower: queryLower,
                 includeDeviceCards: _selectedFilter == _LibraryFilter.all,
@@ -721,6 +1213,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -864,17 +1357,24 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required int downloadedCount,
     required List<YtmPlaylistInfo> ytmPlaylists,
     required List<PlaylistData> localPlaylists,
+    required List<String> pinnedIds,
     required int favoritesCount,
     required String queryLower,
     required bool includeDeviceCards,
   }) {
     final theme = Theme.of(context);
-    final cards = <_LibrarySquareCardData>[];
+    final pinnedIndexMap = <String, int>{
+      for (var i = 0; i < pinnedIds.length; i++) pinnedIds[i]: i,
+    };
+
+    final pinnedPlaylistCards = <(int, _LibrarySquareCardData)>[];
+    final unpinnedPlaylistCards = <_LibrarySquareCardData>[];
+    final deviceCards = <_LibrarySquareCardData>[];
 
     if (includeDeviceCards) {
       if (queryLower.isEmpty ||
           strings.localFiles.toLowerCase().contains(queryLower)) {
-        cards.add(
+        deviceCards.add(
           _LibrarySquareCardData(
             title: strings.localFiles,
             subtitle: hasMediaPermission == true
@@ -908,7 +1408,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
       if (queryLower.isEmpty ||
           strings.downloadedSongs.toLowerCase().contains(queryLower)) {
-        cards.add(
+        deviceCards.add(
           _LibrarySquareCardData(
             title: strings.downloadedSongs,
             subtitle: '$downloadedCount ${strings.songsLowerWord}',
@@ -926,14 +1426,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           !pl.title.toLowerCase().contains(queryLower)) {
         continue;
       }
-      cards.add(
-        _LibrarySquareCardData(
+      final pinKey = PinnedPlaylistIdsNotifier.ytmKey(pl.id);
+      final pinRank = pinnedIndexMap[pinKey];
+      final isPinned = pinRank != null;
+      final card = _LibrarySquareCardData(
+        title: pl.title,
+        subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : strings.tabYouTubeMusic,
+        artworkPath: pl.thumbnailUrl,
+        isPinned: isPinned,
+        onTap: () => _openYtmPlaylistSheet(pl),
+        onLongPress: () => _showPlaylistQuickActionsSheet(
+          strings: strings,
+          pinKey: pinKey,
           title: pl.title,
-          subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : strings.tabYouTubeMusic,
-          artworkPath: pl.thumbnailUrl,
-          onTap: () => _openYtmPlaylistSheet(pl),
+          isPinned: isPinned,
+          ytmPlaylists: ytmPlaylists,
+          localPlaylists: localPlaylists,
         ),
       );
+      if (isPinned) {
+        pinnedPlaylistCards.add((pinRank, card));
+      } else {
+        unpinnedPlaylistCards.add(card);
+      }
     }
 
     for (final pl in localPlaylists) {
@@ -941,20 +1456,43 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           !pl.name.toLowerCase().contains(queryLower)) {
         continue;
       }
-      cards.add(
-        _LibrarySquareCardData(
+      final pinKey = PinnedPlaylistIdsNotifier.localKey(pl.id);
+      final pinRank = pinnedIndexMap[pinKey];
+      final isPinned = pinRank != null;
+      final card = _LibrarySquareCardData(
+        title: pl.name,
+        subtitle: pl.description.isNotEmpty
+            ? pl.description
+            : strings.playlistFallback,
+        cardColor: theme.colorScheme.surfaceContainerHigh,
+        icon: Icons.queue_music_rounded,
+        iconColor: theme.colorScheme.primary,
+        isPinned: isPinned,
+        onTap: () =>
+            context.push('${AppRoutes.playlistDetail}?playlistId=${pl.id}'),
+        onLongPress: () => _showPlaylistQuickActionsSheet(
+          strings: strings,
+          pinKey: pinKey,
           title: pl.name,
-          subtitle: pl.description.isNotEmpty
-              ? pl.description
-              : strings.playlistFallback,
-          cardColor: theme.colorScheme.surfaceContainerHigh,
-          icon: Icons.queue_music_rounded,
-          iconColor: theme.colorScheme.primary,
-          onTap: () =>
-              context.push('${AppRoutes.playlistDetail}?playlistId=${pl.id}'),
+          isPinned: isPinned,
+          ytmPlaylists: ytmPlaylists,
+          localPlaylists: localPlaylists,
         ),
       );
+      if (isPinned) {
+        pinnedPlaylistCards.add((pinRank, card));
+      } else {
+        unpinnedPlaylistCards.add(card);
+      }
     }
+
+    pinnedPlaylistCards.sort((a, b) => a.$1.compareTo(b.$1));
+
+    final cards = <_LibrarySquareCardData>[
+      ...pinnedPlaylistCards.map((e) => e.$2),
+      ...deviceCards,
+      ...unpinnedPlaylistCards,
+    ];
 
     if (favoritesCount > 0 &&
         (queryLower.isEmpty ||
@@ -1007,15 +1545,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       ),
                       child: Icon(c.icon, color: c.iconColor, size: 28),
                     ),
-              title: Text(
-                c.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
+              title: Row(
+                children: [
+                  if (c.isPinned) ...[
+                    Icon(
+                      Icons.push_pin_rounded,
+                      size: 14,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Expanded(
+                    child: Text(
+                      c.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
               ),
               subtitle: c.subtitle != null ? Text(c.subtitle!) : null,
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: c.onTap,
+              onLongPress: c.onLongPress,
             );
           },
         ),
@@ -1231,12 +1784,22 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               );
             }
             final song = pagedSongs[index];
-            return SongListTile(
+            final isSelected = _selectedSongIds.contains(song.id);
+            return _buildSelectableSongTile(
               song: song,
-              showFavoriteButton: true,
-              onTap: () => _playSong(pagedSongs, index),
+              isSelected: isSelected,
+              onTap: () {
+                if (_isSelectionMode) {
+                  _toggleSongSelection(song);
+                } else {
+                  _playSong(pagedSongs, index);
+                }
+              },
+              onLongPress: () => _toggleSongSelection(song),
               onFavoriteToggle: () async {
-                await ref.read(favoritesRepositoryProvider).toggleFavorite(song.id);
+                await ref
+                    .read(favoritesRepositoryProvider)
+                    .toggleFavorite(song.id);
                 _lastSearchKey = null;
                 invalidateLibrarySongLists(ref);
                 ref.invalidate(favoriteSongsProvider);
@@ -1279,10 +1842,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             itemCount: list.length,
             itemBuilder: (context, index) {
               final song = list[index];
-              return SongListTile(
+              final isSelected = _selectedSongIds.contains(song.id);
+              return _buildSelectableSongTile(
                 song: song,
-                showFavoriteButton: true,
-                onTap: () => _playSong(list, index),
+                isSelected: isSelected,
+                onTap: () {
+                  if (_isSelectionMode) {
+                    _toggleSongSelection(song);
+                  } else {
+                    _playSong(list, index);
+                  }
+                },
+                onLongPress: () => _toggleSongSelection(song),
                 onFavoriteToggle: () async {
                   await ref
                       .read(favoritesRepositoryProvider)
@@ -1296,6 +1867,43 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           ),
         );
       },
+    );
+  }
+
+  Widget _buildSelectableSongTile({
+    required Song song,
+    required bool isSelected,
+    required VoidCallback onTap,
+    required VoidCallback onLongPress,
+    required VoidCallback onFavoriteToggle,
+  }) {
+    final theme = Theme.of(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: onLongPress,
+      child: Material(
+        color: isSelected
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: SongListTile(
+          song: song,
+          showFavoriteButton: !_isSelectionMode,
+          trailing: _isSelectionMode
+              ? Icon(
+                  isSelected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  color: isSelected
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.onSurfaceVariant,
+                )
+              : null,
+          onTap: onTap,
+          onFavoriteToggle: onFavoriteToggle,
+        ),
+      ),
     );
   }
 }
@@ -1368,6 +1976,8 @@ class _LibrarySquareCardData {
   const _LibrarySquareCardData({
     required this.title,
     required this.onTap,
+    this.onLongPress,
+    this.isPinned = false,
     this.subtitle,
     this.artworkPath,
     this.cardColor,
@@ -1381,7 +1991,9 @@ class _LibrarySquareCardData {
   final Color? cardColor;
   final IconData icon;
   final Color? iconColor;
+  final bool isPinned;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 }
 
 class _LibraryBigSquareCard extends StatelessWidget {
@@ -1399,31 +2011,57 @@ class _LibraryBigSquareCard extends StatelessWidget {
         HapticFeedback.lightImpact();
         data.onTap();
       },
+      onLongPress: data.onLongPress,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           AspectRatio(
             aspectRatio: 1.0,
-            child: data.artworkPath != null
-                ? ArtworkImage(
-                    artworkPath: data.artworkPath,
-                    width: double.infinity,
-                    height: double.infinity,
-                    borderRadius: BorderRadius.circular(24),
-                  )
-                : Container(
-                    decoration: BoxDecoration(
-                      color: data.cardColor ?? theme.colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      data.icon,
-                      size: 56,
-                      color: data.iconColor ??
-                          theme.colorScheme.onPrimaryContainer,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                data.artworkPath != null
+                    ? ArtworkImage(
+                        artworkPath: data.artworkPath,
+                        width: double.infinity,
+                        height: double.infinity,
+                        borderRadius: BorderRadius.circular(24),
+                      )
+                    : Container(
+                        decoration: BoxDecoration(
+                          color: data.cardColor ??
+                              theme.colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          data.icon,
+                          size: 56,
+                          color: data.iconColor ??
+                              theme.colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                if (data.isPinned)
+                  Positioned(
+                    top: 10,
+                    right: 10,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: theme.colorScheme.surface.withValues(alpha: 0.9),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.push_pin_rounded,
+                        size: 15,
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
                   ),
+              ],
+            ),
           ),
           const SizedBox(height: 8),
           Text(

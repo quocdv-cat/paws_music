@@ -16,6 +16,8 @@ import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../repositories/album_repository.dart';
+import '../../repositories/artist_repository.dart';
 import '../../repositories/search_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
@@ -24,6 +26,30 @@ import '../../widgets/loading_skeletons.dart';
 import '../../widgets/song_list_tile.dart';
 
 enum _SearchFilter { all, songs, youtubeMusic, artists, albums }
+
+enum _TopResultKind { artist, album, song }
+
+class _TopResultEntry {
+  const _TopResultEntry.artist(this.artist)
+      : kind = _TopResultKind.artist,
+        album = null,
+        song = null;
+
+  const _TopResultEntry.album(this.album)
+      : kind = _TopResultKind.album,
+        artist = null,
+        song = null;
+
+  const _TopResultEntry.song(this.song)
+      : kind = _TopResultKind.song,
+        artist = null,
+        album = null;
+
+  final _TopResultKind kind;
+  final ArtistInfo? artist;
+  final AlbumInfo? album;
+  final Song? song;
+}
 
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
@@ -39,6 +65,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final FocusNode _focusNode = FocusNode();
   Timer? _debounceTimer;
   _SearchFilter _selectedFilter = _SearchFilter.all;
+  SearchResult? _cachedResult;
+  String _cachedResultQuery = '';
 
   @override
   void initState() {
@@ -77,6 +105,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _clearSearch() {
     _searchController.clear();
     _debounceTimer?.cancel();
+    _cachedResult = null;
+    _cachedResultQuery = '';
     ref.read(searchQueryProvider.notifier).clear();
     ref.read(ytmSearchQueryProvider.notifier).setQuery('');
   }
@@ -550,66 +580,346 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return _buildYouTubeSearchResults(query);
     }
 
-    return searchResultsAsync.when(
-      loading: () => const SingleChildScrollView(
+    final isVi = strings.language == AppLanguage.vi;
+    final hasFreshData = searchResultsAsync.hasValue;
+    if (hasFreshData) {
+      _cachedResult = searchResultsAsync.value;
+      _cachedResultQuery = query;
+    }
+
+    final isLoading = searchResultsAsync.isLoading ||
+        searchResultsAsync.isRefreshing;
+    final retainedResult =
+        searchResultsAsync.value ?? _cachedResult;
+    final retainedQuery = hasFreshData ? query : _cachedResultQuery;
+
+    if (searchResultsAsync.hasError && retainedResult == null) {
+      final error = searchResultsAsync.error;
+      return Center(
+        child: ErrorStateView(
+          title: isVi ? 'Lỗi tìm kiếm' : 'Search Error',
+          message: error is SocketException
+              ? (isVi
+                  ? 'Không có kết nối mạng. Vui lòng thử lại.'
+                  : 'You appear to be offline. Check your connection and try again.')
+              : (isVi
+                  ? 'Không thể thực hiện tìm kiếm lúc này. Vui lòng thử lại.'
+                  : 'Unable to complete your search right now. Please try again.'),
+          onRetry: () => ref.invalidate(searchResultsProvider),
+        ),
+      );
+    }
+
+    if (retainedResult == null) {
+      return const SingleChildScrollView(
         padding: EdgeInsets.symmetric(vertical: 16),
         child: SongListSkeleton(itemCount: 8),
-      ),
-      error: (error, _) {
-        final isVi = strings.language == AppLanguage.vi;
-        return Center(
-          child: ErrorStateView(
-            title: isVi ? 'Lỗi tìm kiếm' : 'Search Error',
-            message: error is SocketException
-                ? (isVi
-                    ? 'Không có kết nối mạng. Vui lòng thử lại.'
-                    : 'You appear to be offline. Check your connection and try again.')
-                : (isVi
-                    ? 'Không thể thực hiện tìm kiếm lúc này. Vui lòng thử lại.'
-                    : 'Unable to complete your search right now. Please try again.'),
-            onRetry: () => ref.invalidate(searchResultsProvider),
-          ),
-        );
-      },
-      data: (result) {
-        final sections = _buildCategorySections(context, result, strings);
-        if (result.isEmpty || sections.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 24, 24, 185),
-              child: EmptyStateView.search(
+      );
+    }
+
+    final sections = _buildCategorySections(
+      context,
+      retainedResult,
+      strings,
+      query: retainedQuery.isNotEmpty ? retainedQuery : query,
+    );
+
+    Widget content;
+    if (retainedResult.isEmpty || sections.isEmpty) {
+      content = Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 185),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              EmptyStateView.search(
                 query: query,
                 onClear: _clearSearch,
               ),
-            ),
-          );
-        }
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                key: const ValueKey('search_ytm_cta_button'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, kMinInteractiveDimension),
+                ),
+                onPressed: () =>
+                    _selectFilter(_SearchFilter.youtubeMusic, query),
+                icon: const Icon(Icons.travel_explore_rounded, size: 20),
+                label: Text(
+                  isVi
+                      ? 'Tìm trên YouTube Music'
+                      : 'Search on YouTube Music',
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      content = ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 185),
+        children: sections,
+      );
+    }
 
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 185),
-          children: sections,
+    return Column(
+      children: [
+        if (isLoading)
+          const LinearProgressIndicator(
+            key: ValueKey('search_loading_indicator'),
+            minHeight: 2,
+          ),
+        Expanded(child: content),
+      ],
+    );
+  }
+
+  _TopResultEntry? _resolveTopResult(SearchResult result, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+
+    // 1. Exact/prefix Artist match
+    for (final a in result.artists) {
+      if (a.name.toLowerCase() == q) return _TopResultEntry.artist(a);
+    }
+    for (final a in result.artists) {
+      if (a.name.toLowerCase().startsWith(q)) return _TopResultEntry.artist(a);
+    }
+
+    // 2. Exact/prefix Album match
+    for (final al in result.albums) {
+      if (al.name.toLowerCase() == q) return _TopResultEntry.album(al);
+    }
+    for (final al in result.albums) {
+      if (al.name.toLowerCase().startsWith(q)) return _TopResultEntry.album(al);
+    }
+
+    // 3. Exact/prefix Song match
+    for (final s in result.songs) {
+      if (s.title.toLowerCase() == q) return _TopResultEntry.song(s);
+    }
+    for (final s in result.songs) {
+      if (s.title.toLowerCase().startsWith(q)) return _TopResultEntry.song(s);
+    }
+
+    // 4. Fallback priority: Artist -> Album -> Song
+    if (result.artists.isNotEmpty) {
+      return _TopResultEntry.artist(result.artists.first);
+    }
+    if (result.albums.isNotEmpty) {
+      return _TopResultEntry.album(result.albums.first);
+    }
+    if (result.songs.isNotEmpty) {
+      return _TopResultEntry.song(result.songs.first);
+    }
+    return null;
+  }
+
+  Widget _buildTopResultCard(
+    BuildContext context,
+    _TopResultEntry entry,
+    SearchResult result,
+    AppStrings strings,
+  ) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isVi = strings.language == AppLanguage.vi;
+
+    final Widget leading;
+    final String title;
+    final String subtitle;
+    final IconData actionIcon;
+    final String actionTooltip;
+    final VoidCallback onOpen;
+
+    switch (entry.kind) {
+      case _TopResultKind.artist:
+        final artist = entry.artist!;
+        leading = _buildArtistAvatar(
+          context: context,
+          artworkPath: artist.artworkPath,
+          backgroundColor: isDark
+              ? theme.colorScheme.surfaceContainerHighest
+              : theme.colorScheme.primaryContainer,
+          radius: 30,
         );
-      },
+        title = artist.name;
+        subtitle =
+            '${isVi ? 'Nghệ sĩ' : 'Artist'} • ${artist.songCount} ${strings.filterSongs.toLowerCase()}';
+        actionIcon = Icons.arrow_forward_rounded;
+        actionTooltip = isVi ? 'Mở nghệ sĩ' : 'Open artist';
+        onOpen = () => context.push(
+              '${AppRoutes.artist}?artistName=${Uri.encodeComponent(artist.name)}',
+            );
+        break;
+      case _TopResultKind.album:
+        final album = entry.album!;
+        leading = ArtworkImage(
+          artworkPath: album.artworkPath,
+          size: 60,
+          borderRadius: BorderRadius.circular(14),
+        );
+        title = album.name;
+        subtitle =
+            '${isVi ? 'Album' : 'Album'} • ${album.artist}';
+        actionIcon = Icons.arrow_forward_rounded;
+        actionTooltip = isVi ? 'Mở album' : 'Open album';
+        onOpen = () => context.push(
+              '${AppRoutes.album}?albumName=${Uri.encodeComponent(album.name)}',
+            );
+        break;
+      case _TopResultKind.song:
+        final song = entry.song!;
+        leading = ArtworkImage(
+          artworkPath: song.artworkPath,
+          size: 60,
+          borderRadius: BorderRadius.circular(14),
+        );
+        title = song.title;
+        subtitle =
+            '${isVi ? 'Bài hát' : 'Song'} • ${song.artist}';
+        actionIcon = Icons.play_arrow_rounded;
+        actionTooltip = isVi ? 'Phát ngay' : 'Play';
+        onOpen = () {
+          final playerService = ref.read(audioPlayerServiceProvider);
+          final index = result.songs.indexWhere((s) => s.id == song.id);
+          playerService.playQueue(
+            result.songs,
+            startIndex: index >= 0 ? index : 0,
+          );
+          context.push(AppRoutes.player);
+        };
+        break;
+    }
+
+    return Material(
+      key: const ValueKey('search_top_result_card'),
+      color: theme.colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onOpen,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isDark
+                  ? semantic.borderSubtle
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Row(
+            children: [
+              leading,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Semantics(
+                button: true,
+                label: actionTooltip,
+                excludeSemantics: true,
+                child: Tooltip(
+                  message: actionTooltip,
+                  child: Material(
+                    color: theme.colorScheme.primary,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: onOpen,
+                      child: SizedBox(
+                        width: kMinInteractiveDimension,
+                        height: kMinInteractiveDimension,
+                        child: Icon(
+                          actionIcon,
+                          color: theme.colorScheme.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
   List<Widget> _buildCategorySections(
     BuildContext context,
     SearchResult result,
-    AppStrings strings,
-  ) {
+    AppStrings strings, {
+    String query = '',
+  }) {
     final widgets = <Widget>[];
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final isVi = strings.language == AppLanguage.vi;
+
+    final topResult = _selectedFilter == _SearchFilter.all
+        ? _resolveTopResult(result, query)
+        : null;
+
+    if (topResult != null) {
+      widgets.add(
+        _buildSectionHeader(isVi ? 'Kết quả hàng đầu' : 'Top Result'),
+      );
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _buildTopResultCard(context, topResult, result, strings),
+        ),
+      );
+    }
+
+    final remainingSongs = (topResult?.kind == _TopResultKind.song)
+        ? result.songs.where((s) => s.id != topResult!.song!.id).toList()
+        : result.songs;
+    final remainingArtists = (topResult?.kind == _TopResultKind.artist)
+        ? result.artists
+            .where((a) => a.name != topResult!.artist!.name)
+            .toList()
+        : result.artists;
+    final remainingAlbums = (topResult?.kind == _TopResultKind.album)
+        ? result.albums
+            .where((al) => al.name != topResult!.album!.name)
+            .toList()
+        : result.albums;
 
     // Songs Section
     if ((_selectedFilter == _SearchFilter.all ||
             _selectedFilter == _SearchFilter.songs) &&
-        result.songs.isNotEmpty) {
+        remainingSongs.isNotEmpty) {
       widgets.add(
-        _buildSectionHeader('${strings.filterSongs} (${result.songs.length})'),
+        _buildSectionHeader('${strings.filterSongs} (${remainingSongs.length})'),
       );
-      for (final song in result.songs) {
+      for (final song in remainingSongs) {
         widgets.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -624,7 +934,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   onTap: () {
                     final playerService = ref.read(audioPlayerServiceProvider);
                     final index = result.songs.indexOf(song);
-                    playerService.playQueue(result.songs, startIndex: index);
+                    playerService.playQueue(
+                      result.songs,
+                      startIndex: index >= 0 ? index : 0,
+                    );
                     context.push(AppRoutes.player);
                   },
                   onFavoriteToggle: () async {
@@ -645,13 +958,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // Artists Section
     if ((_selectedFilter == _SearchFilter.all ||
             _selectedFilter == _SearchFilter.artists) &&
-        result.artists.isNotEmpty) {
+        remainingArtists.isNotEmpty) {
       widgets.add(
         _buildSectionHeader(
-          '${strings.filterArtists} (${result.artists.length})',
+          '${strings.filterArtists} (${remainingArtists.length})',
         ),
       );
-      for (final artist in result.artists) {
+      for (final artist in remainingArtists) {
         widgets.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -681,11 +994,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // Albums Section
     if ((_selectedFilter == _SearchFilter.all ||
             _selectedFilter == _SearchFilter.albums) &&
-        result.albums.isNotEmpty) {
+        remainingAlbums.isNotEmpty) {
       widgets.add(
-        _buildSectionHeader('${strings.filterAlbums} (${result.albums.length})'),
+        _buildSectionHeader('${strings.filterAlbums} (${remainingAlbums.length})'),
       );
-      for (final album in result.albums) {
+      for (final album in remainingAlbums) {
         widgets.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -852,12 +1165,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     required BuildContext context,
     required String? artworkPath,
     required Color backgroundColor,
+    double radius = 24,
   }) {
     final trimmed = artworkPath?.trim();
     ImageProvider? imageProvider;
     if (trimmed != null && trimmed.isNotEmpty) {
       final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-      final cachePx = (48 * pixelRatio).round().clamp(64, 256);
+      final cachePx = ((radius * 2) * pixelRatio).round().clamp(64, 256);
       final ImageProvider baseProvider =
           (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
               ? NetworkImage(trimmed)
@@ -866,7 +1180,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     return CircleAvatar(
-      radius: 24,
+      radius: radius,
       backgroundColor: backgroundColor,
       backgroundImage: imageProvider,
       onBackgroundImageError: imageProvider != null ? (_, _) {} : null,
