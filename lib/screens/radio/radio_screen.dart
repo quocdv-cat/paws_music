@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,12 +10,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../models/song.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
-import '../../widgets/artwork_image.dart';
 import '../../widgets/audio_visualizer_bars.dart';
+import '../../widgets/error_state_view.dart';
+import '../../widgets/loading_skeletons.dart';
+import '../../widgets/ytm_feed_widgets.dart';
+import '../playlists/playlist_detail_screen.dart';
 
 class RadioStation {
   const RadioStation({
@@ -85,19 +91,15 @@ class _RadioMixPreset {
     required this.id,
     required this.title,
     required this.subtitle,
-    required this.category,
+    required this.searchQuery,
     required this.icon,
-    required this.accentColor,
-    this.searchQuery,
   });
 
   final String id;
   final String title;
   final String subtitle;
-  final String category;
+  final String searchQuery;
   final IconData icon;
-  final Color accentColor;
-  final String? searchQuery;
 }
 
 class RadioScreen extends ConsumerStatefulWidget {
@@ -142,8 +144,12 @@ class RadioScreen extends ConsumerStatefulWidget {
   ConsumerState<RadioScreen> createState() => _RadioScreenState();
 }
 
-class _RadioScreenState extends ConsumerState<RadioScreen> {
+class _RadioScreenState extends ConsumerState<RadioScreen>
+    with WidgetsBindingObserver {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  final ScrollController _scrollController = ScrollController();
+  double _lastScrollOffset = 0;
 
   List<RadioStation> _customStations = const [];
   String? _selectedMixId;
@@ -154,57 +160,100 @@ class _RadioScreenState extends ConsumerState<RadioScreen> {
       id: 'mix_focus',
       title: 'Focus & Lo-Fi',
       subtitle: 'Lo-Fi Chill Radio',
-      category: 'Lo-Fi Chill',
+      searchQuery: 'Lo-Fi Chill Radio Mix',
       icon: Icons.headphones_rounded,
-      accentColor: Color(0xFF4ADE80),
     ),
     _RadioMixPreset(
       id: 'mix_vpop',
       title: 'V-Pop Essentials',
       subtitle: 'Artist & Hit Mix',
-      category: 'V-Pop',
+      searchQuery: 'V-Pop Essentials Radio',
       icon: Icons.graphic_eq_rounded,
-      accentColor: Color(0xFF38BDF8),
     ),
     _RadioMixPreset(
       id: 'mix_energize',
       title: 'Energize Boost',
       subtitle: 'Upbeat & EDM',
-      category: 'EDM',
+      searchQuery: 'Upbeat EDM Workout Mix',
       icon: Icons.bolt_rounded,
-      accentColor: Color(0xFFF59E0B),
     ),
     _RadioMixPreset(
       id: 'mix_acoustic',
       title: 'Late Night Acoustic',
       subtitle: 'Unplugged & Calm',
-      category: 'Acoustic',
+      searchQuery: 'Late Night Acoustic Mix',
       icon: Icons.nightlight_round,
-      accentColor: Color(0xFFA78BFA),
     ),
     _RadioMixPreset(
-      id: 'mix_indie_artist',
-      title: 'Hoang Dung Radio',
-      subtitle: 'Artist Mix',
-      category: 'V-Pop',
-      searchQuery: 'Hoàng Dũng Radio Mix',
-      icon: Icons.person_pin_circle_rounded,
-      accentColor: Color(0xFFF472B6),
+      id: 'mix_indie_chill',
+      title: 'Indie Chill',
+      subtitle: 'Relaxed Vibes',
+      searchQuery: 'Indie Chill Radio Mix',
+      icon: Icons.waves_rounded,
     ),
     _RadioMixPreset(
       id: 'mix_top_hits',
       title: 'Global Top Hits',
       subtitle: 'Trending Mix',
-      category: 'Top Hits',
+      searchQuery: 'Global Top Hits Mix',
       icon: Icons.trending_up_rounded,
-      accentColor: Color(0xFF1DB954),
     ),
   ];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+    });
     _loadCustomStations();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_isTestEnv) {
+      unawaited(
+        ref
+            .read(ytmRadioFeedProvider.notifier)
+            .syncIfStale(maxAge: const Duration(minutes: 10)),
+      );
+    }
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final pixels = pos.pixels;
+
+    if (!_isTestEnv && pixels >= pos.maxScrollExtent - 420) {
+      unawaited(ref.read(ytmRadioFeedProvider.notifier).loadMore());
+    }
+
+    final navCollapsed = ref.read(shellNavCollapsedProvider);
+    if (pixels <= 40) {
+      if (navCollapsed) {
+        ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+      }
+    } else if (pixels > 120 && pixels - _lastScrollOffset > 12) {
+      if (!navCollapsed) {
+        ref.read(shellNavCollapsedProvider.notifier).setCollapsed(true);
+      }
+    } else if (_lastScrollOffset - pixels > 24 && navCollapsed) {
+      ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+    }
+    _lastScrollOffset = pixels;
   }
 
   Future<void> _loadCustomStations() async {
@@ -272,6 +321,28 @@ class _RadioScreenState extends ConsumerState<RadioScreen> {
     await playerSvc.playQueue([station.toSong()], startIndex: 0);
   }
 
+  void _playSongAndOpenPlayer(Song song, List<Song> queue) {
+    HapticFeedback.lightImpact();
+    final playerService = ref.read(audioPlayerServiceProvider);
+    final startIndex = queue.indexWhere((s) => s.id == song.id);
+    unawaited(
+      playerService.playQueue(
+        queue,
+        startIndex: startIndex >= 0 ? startIndex : 0,
+      ),
+    );
+    context.push(AppRoutes.player);
+  }
+
+  void _openPlaylistDetail(YtmPlaylistInfo playlist) {
+    HapticFeedback.lightImpact();
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
+      ),
+    );
+  }
+
   Future<void> _startMix(_RadioMixPreset mix) async {
     HapticFeedback.selectionClick();
     setState(() {
@@ -281,17 +352,10 @@ class _RadioScreenState extends ConsumerState<RadioScreen> {
 
     if (_isTestEnv) return;
 
-    ref.read(ytmCategoryProvider.notifier).setCategory(mix.category);
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     try {
-      final backend = ref.read(youtubeBackendProvider);
-      final session = ref.read(ytmAccountProvider).asData?.value;
-      final songs = mix.searchQuery != null
-          ? await backend.searchTracks(mix.searchQuery!)
-          : await backend.getHomeFeed(
-              session: session,
-              category: mix.category,
-            );
-
+      final songs =
+          await ref.read(youtubeBackendProvider).searchTracks(mix.searchQuery);
       if (!mounted) return;
       if (songs.isNotEmpty) {
         final shuffled = List<Song>.from(songs)..shuffle();
@@ -305,7 +369,7 @@ class _RadioScreenState extends ConsumerState<RadioScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to start mix: $e')),
+          SnackBar(content: Text(formatYtmFeedError(e, isVi: isVi))),
         );
       }
     } finally {
@@ -329,302 +393,307 @@ class _RadioScreenState extends ConsumerState<RadioScreen> {
     }
   }
 
+  Color _presetAccent(ThemeData theme, int index) {
+    final scheme = theme.colorScheme;
+    return switch (index % 4) {
+      0 => scheme.primary,
+      1 => scheme.secondary,
+      2 => scheme.tertiary,
+      _ => scheme.primaryContainer,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
+    final bgColor = semantic.surfaceBase;
+    final topPad = MediaQuery.paddingOf(context).top;
 
+    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+    final radioFeedAsync = ref.watch(ytmRadioFeedProvider);
     final currentSong = ref.watch(currentSongProvider).asData?.value;
     final isPlaying = ref.watch(isPlayingProvider).asData?.value ?? false;
-    final ytmTracksAsync = _isTestEnv
-        ? const AsyncData(<Song>[])
-        : ref.watch(ytmTracksProvider);
+
+    final radioFeed = radioFeedAsync.asData?.value;
+    final categories = radioFeed?.categories ?? const <YtmMoodCategory>[];
+    final shelves = radioFeed?.shelves ?? const <YtmHomeShelf>[];
+    final selectedCat = radioFeed?.selectedCategory;
+    final isInitialLoading = radioFeedAsync.isLoading && radioFeed == null;
+    final isRefreshing = radioFeed?.isRefreshing ?? false;
 
     final allStations = [..._customStations, ...RadioScreen.builtInStations];
+    final textScaler = MediaQuery.textScalerOf(context);
+    final mixCardHeight = (108.0 +
+            textScaler.scale(14.0) * 2.5 +
+            textScaler.scale(11.0) * 1.4)
+        .ceilToDouble();
 
     return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            strings.radioTitle,
-                            style: theme.textTheme.headlineLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.5,
+      backgroundColor: bgColor,
+      body: RefreshIndicator(
+        color: theme.colorScheme.primary,
+        backgroundColor: semantic.surfaceElevated,
+        onRefresh: () =>
+            ref.read(ytmRadioFeedProvider.notifier).refresh(force: true),
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: PinnedBrandHeaderDelegate(
+                topPadding: topPad,
+                backgroundColor: bgColor,
+                appTitle: strings.radioTitle,
+                uppercaseTitle: false,
+                ytmAccount: ytmAccount,
+                initials: ytmInitialsFromName(ytmAccount?.accountName),
+                notSignedInLabel: strings.notSignedIn,
+                signedInAsLabel: strings.ytmSignedInAs,
+                settingsLabel: strings.settingsTitle,
+                onAccountTap: () => showYtmAccountQuickSheet(
+                  context,
+                  session: ytmAccount,
+                  strings: strings,
+                ),
+                onProfileTap: () {
+                  HapticFeedback.lightImpact();
+                  context.push(AppRoutes.settings);
+                },
+                trailingAction: Tooltip(
+                  message: strings.addCustomStream,
+                  child: Semantics(
+                    label: strings.addCustomStream,
+                    button: true,
+                    child: SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: InkWell(
+                        key: const Key('radio_add_stream_button'),
+                        borderRadius: BorderRadius.circular(24),
+                        onTap: () => _openAddStreamDialog(strings),
+                        child: Center(
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: theme.colorScheme.surfaceContainerHigh,
+                              border: Border.all(color: semantic.borderSubtle),
+                            ),
+                            child: Icon(
+                              Icons.add_rounded,
+                              size: 20,
+                              color: semantic.textPrimary,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            strings.radioSubtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    _SquareCircleAction(
-                      key: const Key('radio_add_stream_button'),
-                      icon: Icons.add_rounded,
-                      tooltip: strings.addCustomStream,
-                      isDark: isDark,
-                      onTap: () => _openAddStreamDialog(strings),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // Section 1: Quick YouTube Music Mood / Artist Radio Mixes
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    strings.ytmRadioMixes,
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.3,
+            // Live YTM Mood & Genre Chips Bar
+            if (isInitialLoading || categories.isNotEmpty)
+              SliverToBoxAdapter(
+                child: YtmFeedChipsBar(
+                  isLoading: isInitialLoading,
+                  items: categories
+                      .map(
+                        (cat) => YtmFeedChipItem(
+                          label: cat.title,
+                          isSelected: selectedCat?.key == cat.key,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(
+                              ref
+                                  .read(ytmRadioFeedProvider.notifier)
+                                  .selectMood(cat),
+                            );
+                          },
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
+              ),
+            if (isRefreshing)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    backgroundColor: Colors.transparent,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ),
+
+            // Top Half: Live YTM Radio/Mood Shelves or fallback Mix Presets
+            if (isInitialLoading)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: SongListSkeleton(itemCount: 4),
+                ),
+              )
+            else if (radioFeedAsync.hasError && shelves.isEmpty)
+              SliverToBoxAdapter(
+                child: ErrorStateView(
+                  title: isVi
+                      ? 'Không thể tải Radio YouTube Music'
+                      : 'Unable to Load YouTube Music Radio',
+                  message: formatYtmFeedError(radioFeedAsync.error, isVi: isVi),
+                  retryLabel: strings.retry,
+                  onRetry: () => ref.invalidate(ytmRadioFeedProvider),
+                ),
+              )
+            else if (shelves.isNotEmpty)
+              SliverList.builder(
+                itemCount: shelves.length,
+                itemBuilder: (context, index) => buildYtmFeedShelf(
+                  shelf: shelves[index],
+                  onSongTap: _playSongAndOpenPlayer,
+                  onPlaylistTap: _openPlaylistDetail,
+                ),
+              )
+            else ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        strings.ytmRadioMixes,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                          color: semantic.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        strings.ytmRadioMixesSub,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: semantic.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: mixCardHeight,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: _mixPresets.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (context, index) {
+                      final mix = _mixPresets[index];
+                      final isSelected = _selectedMixId == mix.id;
+                      final isLoading = _loadingMixId == mix.id;
+                      return _MixCard(
+                        mix: mix,
+                        accentColor: _presetAccent(theme, index),
+                        isSelected: isSelected,
+                        isLoading: isLoading,
+                        onTap: () => _startMix(mix),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+
+            if (radioFeed?.isLoadingMore == true)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    strings.ytmRadioMixesSub,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+                ),
+              ),
+
+            // Bottom Half: Live Internet Radio Stations
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                        child: Text(
+                          strings.liveInternetRadio,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                            color: semantic.textPrimary,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _openAddStreamDialog(strings),
+                        icon: const Icon(Icons.add_link_rounded, size: 18),
+                        label: Text(strings.addCustomStream),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: 156,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: _mixPresets.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 12),
+
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.separated(
+                itemCount: allStations.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
                 itemBuilder: (context, index) {
-                  final mix = _mixPresets[index];
-                  final isSelected = _selectedMixId == mix.id;
-                  final isLoading = _loadingMixId == mix.id;
-                  return _MixCard(
-                    mix: mix,
-                    isSelected: isSelected,
-                    isLoading: isLoading,
-                    isDark: isDark,
-                    onTap: () => _startMix(mix),
+                  final station = allStations[index];
+                  final isCurrent = currentSong?.id == 'radio_${station.id}';
+                  final isStreaming = isCurrent && isPlaying;
+
+                  return _StationTile(
+                    station: station,
+                    isCurrent: isCurrent,
+                    isStreaming: isStreaming,
+                    strings: strings,
+                    onTap: () => _playStation(station),
+                    onDelete: station.isCustom
+                        ? () => _removeCustomStation(station.id)
+                        : null,
                   );
                 },
               ),
             ),
-          ),
 
-          // Active YTM quick-picks preview (non-test or overridden)
-          ytmTracksAsync.when(
-            loading: () => const SliverToBoxAdapter(child: SizedBox.shrink()),
-            error: (_, _) =>
-                const SliverToBoxAdapter(child: SizedBox.shrink()),
-            data: (tracks) {
-              if (tracks.isEmpty) {
-                return const SliverToBoxAdapter(child: SizedBox.shrink());
-              }
-              final preview = tracks.take(8).toList();
-              return SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
-                      child: Text(
-                        strings.ytmQuickPicks,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      height: 168,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemCount: preview.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 12),
-                        itemBuilder: (context, idx) {
-                          final song = preview[idx];
-                          return SizedBox(
-                            width: 118,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(14),
-                              onTap: () async {
-                                await ref
-                                    .read(audioPlayerServiceProvider)
-                                    .playQueue(preview, startIndex: idx);
-                                if (context.mounted) {
-                                  context.push(AppRoutes.player);
-                                }
-                              },
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  ArtworkImage(
-                                    artworkPath: song.artworkPath,
-                                    size: 118,
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    song.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Text(
-                                    song.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-
-          // Section 2: Live Internet Radio Stations
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      strings.liveInternetRadio,
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () => _openAddStreamDialog(strings),
-                    icon: const Icon(Icons.add_link_rounded, size: 18),
-                    label: Text(strings.addCustomStream),
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                  ),
-                ],
-              ),
+            const SliverToBoxAdapter(
+              child: SizedBox(height: kYtmFeedBottomClearance),
             ),
-          ),
-
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverList.separated(
-              itemCount: allStations.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final station = allStations[index];
-                final isCurrent = currentSong?.id == 'radio_${station.id}';
-                final isStreaming = isCurrent && isPlaying;
-
-                return _StationTile(
-                  station: station,
-                  isCurrent: isCurrent,
-                  isStreaming: isStreaming,
-                  isDark: isDark,
-                  strings: strings,
-                  onTap: () => _playStation(station),
-                  onDelete: station.isCustom
-                      ? () => _removeCustomStation(station.id)
-                      : null,
-                );
-              },
-            ),
-          ),
-
-          // 185px bottom clearance for floating MiniPlayer + Bottom Nav Bar
-          const SliverToBoxAdapter(
-            child: SizedBox(height: 185),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SquareCircleAction extends StatelessWidget {
-  const _SquareCircleAction({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        label: tooltip,
-        button: true,
-        child: Material(
-          color: isDark
-              ? const Color(0xFF1A1A22)
-              : theme.colorScheme.surfaceContainerHigh,
-          shape: const CircleBorder(),
-          child: InkWell(
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: SizedBox(
-              width: 48,
-              height: 48,
-              child: Icon(
-                icon,
-                size: 22,
-                color: theme.colorScheme.onSurface,
-              ),
-            ),
-          ),
+          ],
         ),
       ),
     );
@@ -634,111 +703,115 @@ class _SquareCircleAction extends StatelessWidget {
 class _MixCard extends StatelessWidget {
   const _MixCard({
     required this.mix,
+    required this.accentColor,
     required this.isSelected,
     required this.isLoading,
-    required this.isDark,
     required this.onTap,
   });
 
   final _RadioMixPreset mix;
+  final Color accentColor;
   final bool isSelected;
   final bool isLoading;
-  final bool isDark;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final baseBg = isDark
-        ? const Color(0xFF14141A)
-        : theme.colorScheme.surfaceContainerHigh;
+    final semantic = AppSemanticColors.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final resolvedAccent =
+        accentColor == theme.colorScheme.primaryContainer
+            ? theme.colorScheme.primary
+            : accentColor;
 
     return SizedBox(
-      width: 148,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(20),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  mix.accentColor.withValues(alpha: isDark ? 0.24 : 0.18),
-                  baseBg,
-                ],
-              ),
-              border: Border.all(
-                color: isSelected
-                    ? mix.accentColor
-                    : (isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : theme.colorScheme.outlineVariant
-                            .withValues(alpha: 0.45)),
-                width: isSelected ? 1.5 : 1,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: mix.accentColor.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: isLoading
-                          ? Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: mix.accentColor,
-                              ),
-                            )
-                          : Icon(
-                              mix.icon,
-                              color: mix.accentColor,
-                              size: 22,
-                            ),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      Icons.play_circle_fill_rounded,
-                      color: isSelected
-                          ? mix.accentColor
-                          : theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                      size: 24,
-                    ),
+      width: 156,
+      child: Semantics(
+        label: '${mix.title}, ${mix.subtitle}',
+        button: true,
+        selected: isSelected,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(20),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    resolvedAccent.withValues(alpha: isDark ? 0.22 : 0.16),
+                    semantic.surfaceElevated,
                   ],
                 ),
-                const Spacer(),
-                Text(
-                  mix.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                  ),
+                border: Border.all(
+                  color: isSelected ? resolvedAccent : semantic.borderSubtle,
+                  width: isSelected ? 1.5 : 1,
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  mix.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: resolvedAccent.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: isLoading
+                            ? Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: resolvedAccent,
+                                ),
+                              )
+                            : Icon(
+                                mix.icon,
+                                color: resolvedAccent,
+                                size: 22,
+                              ),
+                      ),
+                      const Spacer(),
+                      Icon(
+                        Icons.play_circle_fill_rounded,
+                        color: isSelected
+                            ? resolvedAccent
+                            : semantic.textSecondary,
+                        size: 24,
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  const Spacer(),
+                  Text(
+                    mix.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: semantic.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    mix.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: semantic.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -752,7 +825,6 @@ class _StationTile extends StatelessWidget {
     required this.station,
     required this.isCurrent,
     required this.isStreaming,
-    required this.isDark,
     required this.strings,
     required this.onTap,
     this.onDelete,
@@ -761,7 +833,6 @@ class _StationTile extends StatelessWidget {
   final RadioStation station;
   final bool isCurrent;
   final bool isStreaming;
-  final bool isDark;
   final AppStrings strings;
   final VoidCallback onTap;
   final VoidCallback? onDelete;
@@ -769,148 +840,146 @@ class _StationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final accent = theme.colorScheme.primary;
-    final cardColor = isDark
-        ? (isCurrent ? const Color(0xFF1A221E) : const Color(0xFF14141A))
-        : (isCurrent
-            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
-            : theme.colorScheme.surfaceContainerLow);
+    final cardColor = isCurrent
+        ? accent.withValues(alpha: 0.12)
+        : semantic.surfaceElevated;
 
-    return Material(
-      color: cardColor,
-      borderRadius: BorderRadius.circular(18),
-      child: InkWell(
-        onTap: onTap,
+    return Semantics(
+      label: '${station.name}, ${station.genre}',
+      button: true,
+      child: Material(
+        color: cardColor,
         borderRadius: BorderRadius.circular(18),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isCurrent
-                  ? accent.withValues(alpha: 0.65)
-                  : (isDark
-                      ? Colors.white.withValues(alpha: 0.07)
-                      : theme.colorScheme.outlineVariant
-                          .withValues(alpha: 0.4)),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: isCurrent
+                    ? accent.withValues(alpha: 0.65)
+                    : semantic.borderSubtle,
+              ),
             ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 50,
-                height: 50,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF1E1E28)
-                      : theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(14),
+            child: Row(
+              children: [
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Center(
+                    child: isStreaming
+                        ? AudioVisualizerBars(
+                            isPlaying: true,
+                            barCount: 4,
+                            height: 22,
+                            color: accent,
+                          )
+                        : Icon(
+                            Icons.radio_rounded,
+                            color: isCurrent
+                                ? accent
+                                : semantic.textSecondary,
+                            size: 24,
+                          ),
+                  ),
                 ),
-                child: Center(
-                  child: isStreaming
-                      ? AudioVisualizerBars(
-                          isPlaying: true,
-                          barCount: 4,
-                          height: 22,
-                          color: accent,
-                        )
-                      : Icon(
-                          Icons.radio_rounded,
-                          color: isCurrent
-                              ? accent
-                              : theme.colorScheme.onSurfaceVariant,
-                          size: 24,
-                        ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            station.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: isCurrent ? accent : null,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              station.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: isCurrent
+                                    ? accent
+                                    : semantic.textPrimary,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: station.isCustom
-                                ? theme.colorScheme.secondaryContainer
-                                : accent.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            station.isCustom
-                                ? strings.customBadge
-                                : strings.liveBadge,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
                               color: station.isCustom
-                                  ? theme.colorScheme.onSecondaryContainer
-                                  : accent,
+                                  ? theme.colorScheme.secondaryContainer
+                                  : accent.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              station.isCustom
+                                  ? strings.customBadge
+                                  : strings.liveBadge,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                                color: station.isCustom
+                                    ? theme.colorScheme.onSecondaryContainer
+                                    : accent,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      isStreaming
-                          ? '${strings.nowStreaming} • ${station.genre}'
-                          : station.genre,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        ],
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 3),
+                      Text(
+                        isStreaming
+                            ? '${strings.nowStreaming} • ${station.genre}'
+                            : station.genre,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: semantic.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              if (onDelete != null)
+                if (onDelete != null)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                    tooltip: strings.cancel,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: onDelete,
+                  ),
                 IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                  tooltip: strings.cancel,
+                  icon: Icon(
+                    isStreaming
+                        ? Icons.pause_circle_filled_rounded
+                        : Icons.play_circle_fill_rounded,
+                    size: 32,
+                    color: isCurrent ? accent : semantic.textPrimary,
+                  ),
+                  tooltip: isStreaming ? 'Pause' : strings.playNow,
                   constraints: const BoxConstraints(
                     minWidth: 48,
                     minHeight: 48,
                   ),
-                  onPressed: onDelete,
+                  onPressed: onTap,
                 ),
-              IconButton(
-                icon: Icon(
-                  isStreaming
-                      ? Icons.pause_circle_filled_rounded
-                      : Icons.play_circle_fill_rounded,
-                  size: 32,
-                  color: isCurrent
-                      ? accent
-                      : theme.colorScheme.onSurface.withValues(alpha: 0.85),
-                ),
-                tooltip: isStreaming ? 'Pause' : strings.playNow,
-                constraints: const BoxConstraints(
-                  minWidth: 48,
-                  minHeight: 48,
-                ),
-                onPressed: onTap,
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

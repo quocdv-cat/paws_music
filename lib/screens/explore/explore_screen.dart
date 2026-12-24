@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,7 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
@@ -18,6 +22,8 @@ import '../../providers/settings_provider.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
+import '../../widgets/ytm_feed_widgets.dart';
+import '../playlists/playlist_detail_screen.dart';
 
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
@@ -26,18 +32,105 @@ class ExploreScreen extends ConsumerStatefulWidget {
   ConsumerState<ExploreScreen> createState() => _ExploreScreenState();
 }
 
-class _ExploreScreenState extends ConsumerState<ExploreScreen> {
+class _ExploreScreenState extends ConsumerState<ExploreScreen>
+    with WidgetsBindingObserver {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
+  final ScrollController _scrollController = ScrollController();
   final Set<String> _downloadingIds = {};
+  double _lastScrollOffset = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_isTestEnv) {
+      unawaited(
+        ref
+            .read(ytmNewFeedProvider.notifier)
+            .syncIfStale(maxAge: const Duration(minutes: 10)),
+      );
+    }
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final pixels = pos.pixels;
+
+    if (!_isTestEnv && pixels >= pos.maxScrollExtent - 420) {
+      unawaited(ref.read(ytmNewFeedProvider.notifier).loadMore());
+    }
+
+    final navCollapsed = ref.read(shellNavCollapsedProvider);
+    if (pixels <= 40) {
+      if (navCollapsed) {
+        ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+      }
+    } else if (pixels > 120 && pixels - _lastScrollOffset > 12) {
+      if (!navCollapsed) {
+        ref.read(shellNavCollapsedProvider.notifier).setCollapsed(true);
+      }
+    } else if (_lastScrollOffset - pixels > 24 && navCollapsed) {
+      ref.read(shellNavCollapsedProvider.notifier).setCollapsed(false);
+    }
+    _lastScrollOffset = pixels;
+  }
+
+  void _playSongAndOpenPlayer(Song song, List<Song> queue) {
+    HapticFeedback.lightImpact();
+    final playerService = ref.read(audioPlayerServiceProvider);
+    final startIndex = queue.indexWhere((s) => s.id == song.id);
+    unawaited(
+      playerService.playQueue(
+        queue,
+        startIndex: startIndex >= 0 ? startIndex : 0,
+      ),
+    );
+    context.push(AppRoutes.player);
+  }
+
+  void _openPlaylistDetail(YtmPlaylistInfo playlist) {
+    HapticFeedback.lightImpact();
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => YtmPlaylistDetailScreen(playlist: playlist),
+      ),
+    );
+  }
 
   Future<void> _downloadSong(Song song) async {
     if (_downloadingIds.contains(song.id)) return;
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     setState(() => _downloadingIds.add(song.id));
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Downloading "${song.title}"...')),
+        SnackBar(
+          content: Text(
+            isVi
+                ? 'Đang tải "${song.title}"...'
+                : 'Downloading "${song.title}"...',
+          ),
+        ),
       );
     }
 
@@ -56,13 +149,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Downloaded "${song.title}" to Library')),
+          SnackBar(
+            content: Text(
+              isVi
+                  ? 'Đã tải "${song.title}" vào Thư viện'
+                  : 'Downloaded "${song.title}" to Library',
+            ),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download failed: $e')),
+          SnackBar(content: Text(formatYtmFeedError(e, isVi: isVi))),
         );
       }
     } finally {
@@ -75,6 +174,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   Future<void> _startRadio(Song song) async {
     final videoId = YouTubeMusicService.extractVideoId(song.filePath);
     if (videoId == null) return;
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     final playerSvc = ref.read(audioPlayerServiceProvider);
     await playerSvc.playQueue([song], startIndex: 0);
 
@@ -87,18 +187,30 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Radio started with ${related.length + 1} tracks'),
+            content: Text(
+              isVi
+                  ? 'Đã tạo Radio với ${related.length + 1} bài hát'
+                  : 'Radio started with ${related.length + 1} tracks',
+            ),
           ),
         );
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(formatYtmFeedError(e, isVi: isVi))),
+        );
+      }
+    }
   }
 
   Future<void> _addToPlaylist(Song song) async {
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
+    final strings = ref.read(appStringsProvider);
     await ref.read(songRepositoryProvider).upsertSongs([song]);
     if (!mounted) return;
 
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => Consumer(
         builder: (ctx, ref, _) {
@@ -107,11 +219,13 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Padding(
-                  padding: EdgeInsets.all(16),
+                Padding(
+                  padding: const EdgeInsets.all(16),
                   child: Text(
-                    'Add to Playlist',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    strings.addToPlaylist,
+                    style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                   ),
                 ),
                 const Divider(height: 1),
@@ -123,14 +237,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                     ),
                     error: (e, _) => Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text('Error: $e'),
+                      child: Text(formatYtmFeedError(e, isVi: isVi)),
                     ),
                     data: (playlists) {
                       if (playlists.isEmpty) {
-                        return const Padding(
-                          padding: EdgeInsets.all(24),
+                        return Padding(
+                          padding: const EdgeInsets.all(24),
                           child: Text(
-                            'No local playlists yet. Create one in Library tab.',
+                            isVi
+                                ? 'Chưa có playlist trên máy. Hãy tạo trong tab Thư viện.'
+                                : 'No local playlists yet. Create one in Library tab.',
                           ),
                         );
                       }
@@ -140,6 +256,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         itemBuilder: (_, idx) {
                           final pl = playlists[idx];
                           return ListTile(
+                            minTileHeight: 52,
                             leading: const Icon(Icons.playlist_play_rounded),
                             title: Text(pl.name),
                             onTap: () async {
@@ -151,7 +268,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               if (mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('Added to "${pl.name}"'),
+                                    content: Text(
+                                      isVi
+                                          ? 'Đã thêm vào "${pl.name}"'
+                                          : 'Added to "${pl.name}"',
+                                    ),
                                   ),
                                 );
                               }
@@ -170,25 +291,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     );
   }
 
-  Future<void> _playQueue(
-    List<Song> songs,
-    int index, {
-    bool shuffle = false,
-  }) async {
-    if (songs.isEmpty) return;
-    HapticFeedback.lightImpact();
-    final playerSvc = ref.read(audioPlayerServiceProvider);
-    final queue = shuffle ? (List<Song>.from(songs)..shuffle()) : songs;
-    await playerSvc.playQueue(queue, startIndex: shuffle ? 0 : index);
-    if (mounted) {
-      context.push(AppRoutes.player);
-    }
-  }
-
-  Future<void> _showTrackActionSheet(List<Song> queue, int index) async {
-    final song = queue[index];
+  Future<void> _showTrackActionSheet(Song song, List<Song> queue) async {
     final strings = ref.read(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
+    final startIndex = queue.indexWhere((s) => s.id == song.id);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -218,14 +324,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               ),
               const Divider(height: 1),
               ListTile(
+                minTileHeight: 48,
                 leading: const Icon(Icons.play_arrow_rounded),
                 title: Text(strings.playNow),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _playQueue(queue, index);
+                  _playSongAndOpenPlayer(
+                    startIndex >= 0 ? queue[startIndex] : song,
+                    queue,
+                  );
                 },
               ),
               ListTile(
+                minTileHeight: 48,
                 leading: const Icon(Icons.playlist_play_rounded),
                 title: Text(strings.playNext),
                 onTap: () {
@@ -234,6 +345,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 },
               ),
               ListTile(
+                minTileHeight: 48,
                 leading: const Icon(Icons.queue_music_rounded),
                 title: Text(strings.addToQueue),
                 onTap: () {
@@ -242,14 +354,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 },
               ),
               ListTile(
+                minTileHeight: 48,
                 leading: const Icon(Icons.radio_rounded),
                 title: Text(strings.startRadio),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _startRadio(song);
+                  unawaited(_startRadio(song));
                 },
               ),
               ListTile(
+                minTileHeight: 48,
                 leading: _downloadingIds.contains(song.id)
                     ? const SizedBox(
                         width: 22,
@@ -260,15 +374,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 title: Text(strings.downloadLocal),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _downloadSong(song);
+                  unawaited(_downloadSong(song));
                 },
               ),
               ListTile(
+                minTileHeight: 48,
                 leading: const Icon(Icons.playlist_add_rounded),
                 title: Text(strings.addToPlaylist),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _addToPlaylist(song);
+                  unawaited(_addToPlaylist(song));
                 },
               ),
             ],
@@ -281,366 +396,183 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   @override
   Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
+    final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
+    final feedAsync = ref.watch(ytmNewFeedProvider);
+
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final selectedCategory = ref.watch(ytmCategoryProvider);
+    final semantic = AppSemanticColors.of(context);
+    final bgColor = semantic.surfaceBase;
+    final topPad = MediaQuery.paddingOf(context).top;
 
-    final newReleasesAsync = _isTestEnv
-        ? const AsyncData(<Song>[])
-        : ref.watch(ytmNewReleasesProvider);
-    final videosAsync = _isTestEnv
-        ? const AsyncData(<Song>[])
-        : ref.watch(ytmMusicVideosProvider);
-    final moodsTracksAsync =
-        _isTestEnv ? const AsyncData(<Song>[]) : ref.watch(ytmTracksProvider);
-
-    const moodChips = ['Top Hits', 'V-Pop', 'Lo-Fi Chill', 'Acoustic', 'EDM'];
+    final feed = feedAsync.asData?.value;
+    final shelves = feed?.shelves ?? const <YtmHomeShelf>[];
+    final chips = feed?.chips ?? const <YtmHomeChip>[];
+    final isInitialLoading = feedAsync.isLoading && feed == null;
+    final isRefreshing = feed?.isRefreshing ?? false;
 
     return Scaffold(
+      backgroundColor: bgColor,
       body: RefreshIndicator(
-        onRefresh: () async {
-          if (_isTestEnv) return;
-          ref.invalidate(ytmNewReleasesProvider);
-          ref.invalidate(ytmMusicVideosProvider);
-          ref.invalidate(ytmTracksProvider);
-        },
+        color: theme.colorScheme.primary,
+        backgroundColor: semantic.surfaceElevated,
+        onRefresh: () =>
+            ref.read(ytmNewFeedProvider.notifier).refresh(force: true),
         child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            SliverToBoxAdapter(
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                  child: Text(
-                    strings.navNew,
-                    style: theme.textTheme.headlineLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: PinnedBrandHeaderDelegate(
+                topPadding: topPad,
+                backgroundColor: bgColor,
+                appTitle: strings.navNew,
+                uppercaseTitle: false,
+                ytmAccount: ytmAccount,
+                initials: ytmInitialsFromName(ytmAccount?.accountName),
+                notSignedInLabel: strings.notSignedIn,
+                signedInAsLabel: strings.ytmSignedInAs,
+                settingsLabel: strings.settingsTitle,
+                onAccountTap: () => showYtmAccountQuickSheet(
+                  context,
+                  session: ytmAccount,
+                  strings: strings,
                 ),
-              ),
-            ),
-
-            // Section 1: Albums and singles
-            SliverToBoxAdapter(
-              child: _SectionTitle(title: strings.albumsAndSingles),
-            ),
-            SliverToBoxAdapter(
-              child: newReleasesAsync.when(
-                loading: () => const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: CardGridSkeleton(itemCount: 2),
-                ),
-                error: (e, _) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: ErrorStateView(
-                    title: 'Unable to Load New Releases',
-                    message: e.toString(),
-                    onRetry: () => ref.invalidate(ytmNewReleasesProvider),
-                  ),
-                ),
-                data: (songs) {
-                  if (songs.isEmpty) {
-                    return const SizedBox(height: 16);
-                  }
-                  return SizedBox(
-                    height: 224,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: songs.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (context, index) {
-                        final song = songs[index];
-                        return SizedBox(
-                          width: 164,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(18),
-                            onTap: () => _playQueue(songs, index),
-                            onLongPress: () =>
-                                _showTrackActionSheet(songs, index),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                ArtworkImage(
-                                  artworkPath: song.artworkPath,
-                                  width: 164,
-                                  height: 164,
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  song.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  song.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  );
+                onProfileTap: () {
+                  HapticFeedback.lightImpact();
+                  context.push(AppRoutes.settings);
                 },
               ),
             ),
-
-            // Section 2: Music videos (4-row horizontal column layout matching reference)
-            SliverToBoxAdapter(
-              child: _SectionTitle(title: strings.musicVideos),
-            ),
-            SliverToBoxAdapter(
-              child: videosAsync.when(
-                loading: () => const SongListSkeleton(itemCount: 4),
-                error: (e, _) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: ErrorStateView(
-                    title: 'Unable to Load Music Videos',
-                    message: e.toString(),
-                    onRetry: () => ref.invalidate(ytmMusicVideosProvider),
-                  ),
-                ),
-                data: (songs) {
-                  if (songs.isEmpty) {
-                    return const SizedBox(height: 12);
-                  }
-                  const rowsPerCol = 4;
-                  final colCount = (songs.length / rowsPerCol).ceil();
-                  final colWidth = MediaQuery.sizeOf(context).width * 0.83;
-
-                  return SizedBox(
-                    height: 280,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: colCount,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
-                      itemBuilder: (context, colIdx) {
-                        final start = colIdx * rowsPerCol;
-                        final end =
-                            (start + rowsPerCol).clamp(0, songs.length);
-                        final colSongs = songs.sublist(start, end);
-
-                        return SizedBox(
-                          width: colWidth,
-                          child: Column(
-                            children: [
-                              for (var r = 0; r < colSongs.length; r++)
-                                Expanded(
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(14),
-                                    onTap: () => _playQueue(songs, start + r),
-                                    onLongPress: () =>
-                                        _showTrackActionSheet(songs, start + r),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 4,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          ArtworkImage(
-                                            artworkPath: colSongs[r].artworkPath,
-                                            size: 54,
-                                            borderRadius:
-                                                BorderRadius.circular(12),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.center,
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  colSongs[r].title,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: theme
-                                                      .textTheme.bodyMedium
-                                                      ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  colSongs[r].artist,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: theme
-                                                      .textTheme.bodySmall
-                                                      ?.copyWith(
-                                                    color: theme.colorScheme
-                                                        .onSurfaceVariant,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          IconButton(
-                                            icon: const Icon(
-                                              Icons.more_vert_rounded,
-                                              size: 20,
-                                            ),
-                                            color: theme
-                                                .colorScheme.onSurfaceVariant,
-                                            onPressed: () =>
-                                                _showTrackActionSheet(
-                                              songs,
-                                              start + r,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            // Section 3: Moods & Genres
-            SliverToBoxAdapter(
-              child: _SectionTitle(title: strings.moodsAndGenres),
-            ),
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: moodChips.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, idx) {
-                    final cat = moodChips[idx];
-                    final selected = selectedCategory == cat;
-                    return ChoiceChip(
-                      label: Text(cat),
-                      selected: selected,
-                      showCheckmark: false,
-                      backgroundColor: isDark
-                          ? const Color(0xFF1A1A22)
-                          : theme.colorScheme.surfaceContainerHigh,
-                      selectedColor: theme.colorScheme.primaryContainer,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      onSelected: (_) {
-                        HapticFeedback.selectionClick();
-                        ref.read(ytmCategoryProvider.notifier).setCategory(cat);
-                      },
+            if (isInitialLoading || chips.isNotEmpty)
+              SliverToBoxAdapter(
+                child: HomeMoodChipsBar(
+                  chips: chips,
+                  isLoading: isInitialLoading,
+                  onChipTap: (chip) {
+                    HapticFeedback.selectionClick();
+                    unawaited(
+                      ref.read(ytmNewFeedProvider.notifier).selectChip(chip),
                     );
                   },
                 ),
               ),
-            ),
-            SliverToBoxAdapter(
-              child: moodsTracksAsync.when(
-                loading: () => const Padding(
-                  padding: EdgeInsets.only(top: 12),
-                  child: SongListSkeleton(itemCount: 3),
+            if (isRefreshing)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    backgroundColor: Colors.transparent,
+                    color: theme.colorScheme.primary,
+                  ),
                 ),
-                error: (_, _) => const SizedBox.shrink(),
-                data: (songs) {
-                  if (songs.isEmpty) return const SizedBox.shrink();
-                  return SizedBox(
-                    height: 214,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                      itemCount: songs.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (context, idx) {
-                        final song = songs[idx];
-                        return SizedBox(
-                          width: 148,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => _playQueue(songs, idx),
-                            onLongPress: () => _showTrackActionSheet(songs, idx),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                ArtworkImage(
-                                  artworkPath: song.artworkPath,
-                                  width: 148,
-                                  height: 148,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  song.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  song.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
+              ),
+            if (isInitialLoading)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: SongListSkeleton(itemCount: 6),
+                ),
+              )
+            else if (feedAsync.hasError && shelves.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: ErrorStateView(
+                  title: isVi
+                      ? 'Không thể tải Bản phát hành mới'
+                      : 'Unable to Load New Releases',
+                  message: formatYtmFeedError(feedAsync.error, isVi: isVi),
+                  retryLabel: strings.retry,
+                  onRetry: () => ref.invalidate(ytmNewFeedProvider),
+                ),
+              )
+            else if (shelves.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 28, 16, 0),
+                  child: Card(
+                    color: semantic.surfaceElevated,
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.new_releases_outlined,
+                            size: 40,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            strings.albumsAndSingles,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: semantic.textPrimary,
                             ),
                           ),
-                        );
-                      },
+                          const SizedBox(height: 6),
+                          Text(
+                            isVi
+                                ? 'Chưa có kệ phát hành mới. Kéo xuống để đồng bộ với YouTube Music.'
+                                : 'No new release shelves loaded yet. Pull down to sync with YouTube Music.',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: semantic.textSecondary,
+                            ),
+                          ),
+                          if (!_isTestEnv) ...[
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                              ),
+                              onPressed: () => ref
+                                  .read(ytmNewFeedProvider.notifier)
+                                  .refresh(force: true),
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: Text(strings.retry),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  );
-                },
+                  ),
+                ),
+              )
+            else
+              SliverList.builder(
+                itemCount: shelves.length,
+                itemBuilder: (context, index) => buildYtmFeedShelf(
+                  shelf: shelves[index],
+                  onSongTap: _playSongAndOpenPlayer,
+                  onPlaylistTap: _openPlaylistDetail,
+                  onSongLongPress: _showTrackActionSheet,
+                  onMoreTap: _showTrackActionSheet,
+                ),
               ),
-            ),
-
+            if (feed?.isLoadingMore == true)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             const SliverToBoxAdapter(
-              child: SizedBox(height: 185),
+              child: SizedBox(height: kYtmFeedBottomClearance),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-            ),
       ),
     );
   }

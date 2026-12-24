@@ -325,6 +325,10 @@ class YtmAccountNotifier extends AsyncNotifier<YouTubeAccountSession?> {
     ref.invalidate(ytmPersonalizedHomeProvider);
     ref.invalidate(ytmTracksProvider);
     ref.invalidate(ytmHomeFeedProvider);
+    ref.invalidate(ytmNewFeedProvider);
+    ref.invalidate(ytmRadioFeedProvider);
+    ref.invalidate(ytmNewReleasesProvider);
+    ref.invalidate(ytmMusicVideosProvider);
     ref.invalidate(ytmHistoryProvider);
     ref.invalidate(ytmAccountChannelsProvider);
   }
@@ -977,6 +981,543 @@ final ytmHomeFeedProvider =
   YtmHomeFeedNotifier.new,
 );
 
+/// Dedicated **New** tab feed notifier backed by `FEmusic_new_releases` and
+/// `FEmusic_charts` merged in parallel.
+class YtmNewFeedNotifier extends AsyncNotifier<YtmHomeFeedState> {
+  static const int _maxPages = 6;
+
+  String? _selectedChipParams;
+  int _pagesLoaded = 0;
+  int _requestSeq = 0;
+
+  bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  ({String hl, String gl}) _resolveFeedLocale(AppLanguage lang) {
+    if (lang == AppLanguage.vi) {
+      return (hl: 'vi', gl: 'VN');
+    }
+    return (hl: 'en', gl: YouTubeMusicService.resolveLocale().gl);
+  }
+
+  @override
+  Future<YtmHomeFeedState> build() async {
+    if (_isTestEnv) {
+      return const YtmHomeFeedState();
+    }
+    final session = ref.watch(ytmAccountProvider).asData?.value;
+    final lang = ref.watch(appStringsProvider.select((s) => s.language));
+    final locale = _resolveFeedLocale(lang);
+    ++_requestSeq;
+    _pagesLoaded = 0;
+
+    return _fetchInitialFeed(
+      session: session,
+      hl: locale.hl,
+      gl: locale.gl,
+      params: _selectedChipParams,
+      forceRefresh: false,
+    );
+  }
+
+  Future<YtmHomeFeedState> _fetchInitialFeed({
+    required YouTubeAccountSession? session,
+    required String hl,
+    required String gl,
+    String? params,
+    required bool forceRefresh,
+  }) async {
+    final backend = ref.read(youtubeBackendProvider);
+    final page = await backend.getNewFeedPage(
+      session: session,
+      params: params,
+      hl: hl,
+      gl: gl,
+      forceRefresh: forceRefresh,
+    );
+    _pagesLoaded = 1;
+    return YtmHomeFeedState(
+      chips: _applyChipSelection(page.chips, params),
+      shelves: page.shelves,
+      selectedChipParams: params,
+      continuationToken: page.continuationToken,
+      visitorData: page.visitorData,
+      lastSyncedAt: page.fetchedAt,
+    );
+  }
+
+  List<YtmHomeChip> _applyChipSelection(
+    List<YtmHomeChip> rawChips,
+    String? activeParams,
+  ) {
+    if (rawChips.isEmpty) return const [];
+    return rawChips
+        .map(
+          (c) => c.copyWith(
+            isSelected: activeParams != null && c.params == activeParams,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  List<YtmHomeShelf> _mergeShelves(
+    List<YtmHomeShelf> existing,
+    List<YtmHomeShelf> incoming,
+  ) {
+    final seen = existing.map((s) => s.title.trim().toLowerCase()).toSet();
+    final merged = List<YtmHomeShelf>.from(existing);
+    for (final shelf in incoming) {
+      if (seen.add(shelf.title.trim().toLowerCase())) {
+        merged.add(shelf);
+      }
+    }
+    return List<YtmHomeShelf>.unmodifiable(merged);
+  }
+
+  Future<void> selectChip(YtmHomeChip chip) async {
+    final nextParams =
+        _selectedChipParams == chip.params ? null : chip.params;
+    _selectedChipParams = nextParams;
+    final reqId = ++_requestSeq;
+
+    final prev = state.asData?.value;
+    if (prev != null) {
+      state = AsyncData(
+        prev.copyWith(
+          chips: _applyChipSelection(prev.chips, nextParams),
+          selectedChipParams: nextParams,
+          clearSelectedChip: nextParams == null,
+          isRefreshing: true,
+          clearError: true,
+        ),
+      );
+    }
+    if (_isTestEnv) return;
+
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final nextState = await _fetchInitialFeed(
+        session: session,
+        hl: locale.hl,
+        gl: locale.gl,
+        params: nextParams,
+        forceRefresh: true,
+      );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      final preservedChips =
+          nextState.chips.isNotEmpty ? nextState.chips : (prev?.chips ?? const []);
+      state = AsyncData(
+        nextState.copyWith(
+          chips: _applyChipSelection(preservedChips, nextParams),
+          selectedChipParams: nextParams,
+          clearSelectedChip: nextParams == null,
+          isRefreshing: false,
+        ),
+      );
+    } catch (e) {
+      if (reqId != _requestSeq || !ref.mounted) return;
+      if (prev != null) {
+        state = AsyncData(
+          prev.copyWith(
+            chips: _applyChipSelection(prev.chips, nextParams),
+            selectedChipParams: nextParams,
+            clearSelectedChip: nextParams == null,
+            isRefreshing: false,
+            errorMessage: e.toString(),
+          ),
+        );
+      } else {
+        state = AsyncError(e, StackTrace.current);
+      }
+    }
+  }
+
+  Future<void> refresh({bool force = true}) async {
+    if (_isTestEnv) return;
+    final reqId = ++_requestSeq;
+    final prev = state.asData?.value;
+    if (prev != null) {
+      state = AsyncData(prev.copyWith(isRefreshing: true, clearError: true));
+    }
+
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final nextState = await _fetchInitialFeed(
+        session: session,
+        hl: locale.hl,
+        gl: locale.gl,
+        params: _selectedChipParams,
+        forceRefresh: force,
+      );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      state = AsyncData(nextState);
+    } catch (e) {
+      if (reqId != _requestSeq || !ref.mounted) return;
+      if (prev != null) {
+        state = AsyncData(
+          prev.copyWith(
+            isRefreshing: false,
+            errorMessage: e.toString(),
+          ),
+        );
+      } else {
+        state = AsyncError(e, StackTrace.current);
+      }
+    }
+  }
+
+  Future<void> loadMore() async {
+    final current = state.asData?.value;
+    if (_isTestEnv ||
+        current == null ||
+        current.isLoadingMore ||
+        _pagesLoaded >= _maxPages) {
+      return;
+    }
+    final tok = current.continuationToken;
+    if (tok == null || tok.isEmpty) return;
+
+    final reqId = _requestSeq;
+    state = AsyncData(current.copyWith(isLoadingMore: true));
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final page = await ref.read(youtubeBackendProvider).getNewFeedPage(
+            session: session,
+            continuation: tok,
+            visitorData: current.visitorData,
+            hl: locale.hl,
+            gl: locale.gl,
+            forceRefresh: true,
+          );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      _pagesLoaded++;
+      state = AsyncData(
+        current.copyWith(
+          shelves: _mergeShelves(current.shelves, page.shelves),
+          continuationToken: page.continuationToken,
+          clearContinuationToken:
+              page.continuationToken == null || page.continuationToken!.isEmpty,
+          visitorData: page.visitorData ?? current.visitorData,
+          isLoadingMore: false,
+          lastSyncedAt: page.fetchedAt,
+        ),
+      );
+    } catch (_) {
+      if (reqId == _requestSeq && ref.mounted) {
+        state = AsyncData(current.copyWith(isLoadingMore: false));
+      }
+    }
+  }
+
+  Future<void> syncIfStale({Duration maxAge = const Duration(minutes: 10)}) async {
+    if (_isTestEnv) return;
+    final current = state.asData?.value;
+    if (current == null || current.isRefreshing || current.isLoadingMore) return;
+    final syncedAt = current.lastSyncedAt;
+    if (syncedAt == null || DateTime.now().difference(syncedAt) >= maxAge) {
+      await refresh(force: true);
+    }
+  }
+}
+
+final ytmNewFeedProvider =
+    AsyncNotifierProvider<YtmNewFeedNotifier, YtmHomeFeedState>(
+  YtmNewFeedNotifier.new,
+);
+
+class YtmRadioFeedState {
+  const YtmRadioFeedState({
+    this.categories = const [],
+    this.shelves = const [],
+    this.selectedCategory,
+    this.continuationToken,
+    this.visitorData,
+    this.isLoadingMore = false,
+    this.isRefreshing = false,
+    this.lastSyncedAt,
+    this.errorMessage,
+  });
+
+  final List<YtmMoodCategory> categories;
+  final List<YtmHomeShelf> shelves;
+  final YtmMoodCategory? selectedCategory;
+  final String? continuationToken;
+  final String? visitorData;
+  final bool isLoadingMore;
+  final bool isRefreshing;
+  final DateTime? lastSyncedAt;
+  final String? errorMessage;
+
+  YtmRadioFeedState copyWith({
+    List<YtmMoodCategory>? categories,
+    List<YtmHomeShelf>? shelves,
+    YtmMoodCategory? selectedCategory,
+    bool clearSelectedCategory = false,
+    String? continuationToken,
+    bool clearContinuationToken = false,
+    String? visitorData,
+    bool? isLoadingMore,
+    bool? isRefreshing,
+    DateTime? lastSyncedAt,
+    String? errorMessage,
+    bool clearError = false,
+  }) {
+    return YtmRadioFeedState(
+      categories: categories ?? this.categories,
+      shelves: shelves ?? this.shelves,
+      selectedCategory: clearSelectedCategory
+          ? null
+          : (selectedCategory ?? this.selectedCategory),
+      continuationToken: clearContinuationToken
+          ? null
+          : (continuationToken ?? this.continuationToken),
+      visitorData: visitorData ?? this.visitorData,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      isRefreshing: isRefreshing ?? this.isRefreshing,
+      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    );
+  }
+}
+
+/// Dedicated **Radio** tab feed notifier backed by `FEmusic_moods_and_genres`
+/// and mood category shelves.
+class YtmRadioFeedNotifier extends AsyncNotifier<YtmRadioFeedState> {
+  static const int _maxPages = 6;
+
+  YtmMoodCategory? _selectedCategory;
+  int _pagesLoaded = 0;
+  int _requestSeq = 0;
+
+  bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+
+  ({String hl, String gl}) _resolveFeedLocale(AppLanguage lang) {
+    if (lang == AppLanguage.vi) {
+      return (hl: 'vi', gl: 'VN');
+    }
+    return (hl: 'en', gl: YouTubeMusicService.resolveLocale().gl);
+  }
+
+  @override
+  Future<YtmRadioFeedState> build() async {
+    if (_isTestEnv) {
+      return const YtmRadioFeedState();
+    }
+    final session = ref.watch(ytmAccountProvider).asData?.value;
+    final lang = ref.watch(appStringsProvider.select((s) => s.language));
+    final locale = _resolveFeedLocale(lang);
+    ++_requestSeq;
+    _pagesLoaded = 0;
+
+    return _fetchFeed(
+      session: session,
+      hl: locale.hl,
+      gl: locale.gl,
+      selected: _selectedCategory,
+      forceRefresh: false,
+    );
+  }
+
+  Future<YtmRadioFeedState> _fetchFeed({
+    required YouTubeAccountSession? session,
+    required String hl,
+    required String gl,
+    YtmMoodCategory? selected,
+    List<YtmMoodCategory> existingCategories = const [],
+    required bool forceRefresh,
+  }) async {
+    final backend = ref.read(youtubeBackendProvider);
+    final page = await backend.getRadioMoodsAndShelves(
+      session: session,
+      browseId: selected?.browseId,
+      params: selected?.params,
+      hl: hl,
+      gl: gl,
+      forceRefresh: forceRefresh,
+    );
+    _pagesLoaded = 1;
+    return YtmRadioFeedState(
+      categories:
+          page.categories.isNotEmpty ? page.categories : existingCategories,
+      shelves: page.shelves,
+      selectedCategory: selected,
+      continuationToken: page.continuationToken,
+      visitorData: page.visitorData,
+      lastSyncedAt: page.fetchedAt,
+    );
+  }
+
+  List<YtmHomeShelf> _mergeShelves(
+    List<YtmHomeShelf> existing,
+    List<YtmHomeShelf> incoming,
+  ) {
+    final seen = existing.map((s) => s.title.trim().toLowerCase()).toSet();
+    final merged = List<YtmHomeShelf>.from(existing);
+    for (final shelf in incoming) {
+      if (seen.add(shelf.title.trim().toLowerCase())) {
+        merged.add(shelf);
+      }
+    }
+    return List<YtmHomeShelf>.unmodifiable(merged);
+  }
+
+  Future<void> selectMood(YtmMoodCategory category) async {
+    final isDeselect = _selectedCategory?.key == category.key;
+    final nextCategory = isDeselect ? null : category;
+    _selectedCategory = nextCategory;
+    final reqId = ++_requestSeq;
+
+    final prev = state.asData?.value;
+    if (prev != null) {
+      state = AsyncData(
+        prev.copyWith(
+          selectedCategory: nextCategory,
+          clearSelectedCategory: nextCategory == null,
+          isRefreshing: true,
+          clearError: true,
+        ),
+      );
+    }
+    if (_isTestEnv) return;
+
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final nextState = await _fetchFeed(
+        session: session,
+        hl: locale.hl,
+        gl: locale.gl,
+        selected: nextCategory,
+        existingCategories: prev?.categories ?? const [],
+        forceRefresh: true,
+      );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      state = AsyncData(nextState);
+    } catch (e) {
+      if (reqId != _requestSeq || !ref.mounted) return;
+      if (prev != null) {
+        state = AsyncData(
+          prev.copyWith(
+            selectedCategory: nextCategory,
+            clearSelectedCategory: nextCategory == null,
+            isRefreshing: false,
+            errorMessage: e.toString(),
+          ),
+        );
+      } else {
+        state = AsyncError(e, StackTrace.current);
+      }
+    }
+  }
+
+  Future<void> selectChip(YtmMoodCategory category) => selectMood(category);
+
+  Future<void> refresh({bool force = true}) async {
+    if (_isTestEnv) return;
+    final reqId = ++_requestSeq;
+    final prev = state.asData?.value;
+    if (prev != null) {
+      state = AsyncData(prev.copyWith(isRefreshing: true, clearError: true));
+    }
+
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final nextState = await _fetchFeed(
+        session: session,
+        hl: locale.hl,
+        gl: locale.gl,
+        selected: _selectedCategory,
+        existingCategories: prev?.categories ?? const [],
+        forceRefresh: force,
+      );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      state = AsyncData(nextState);
+    } catch (e) {
+      if (reqId != _requestSeq || !ref.mounted) return;
+      if (prev != null) {
+        state = AsyncData(
+          prev.copyWith(
+            isRefreshing: false,
+            errorMessage: e.toString(),
+          ),
+        );
+      } else {
+        state = AsyncError(e, StackTrace.current);
+      }
+    }
+  }
+
+  Future<void> loadMore() async {
+    final current = state.asData?.value;
+    if (_isTestEnv ||
+        current == null ||
+        current.isLoadingMore ||
+        _pagesLoaded >= _maxPages) {
+      return;
+    }
+    final tok = current.continuationToken;
+    if (tok == null || tok.isEmpty) return;
+
+    final reqId = _requestSeq;
+    state = AsyncData(current.copyWith(isLoadingMore: true));
+    try {
+      final session = ref.read(ytmAccountProvider).asData?.value;
+      final lang = ref.read(appStringsProvider).language;
+      final locale = _resolveFeedLocale(lang);
+      final page =
+          await ref.read(youtubeBackendProvider).getRadioMoodsAndShelves(
+                session: session,
+                browseId: current.selectedCategory?.browseId,
+                continuation: tok,
+                visitorData: current.visitorData,
+                hl: locale.hl,
+                gl: locale.gl,
+                forceRefresh: true,
+              );
+      if (reqId != _requestSeq || !ref.mounted) return;
+      _pagesLoaded++;
+      state = AsyncData(
+        current.copyWith(
+          shelves: _mergeShelves(current.shelves, page.shelves),
+          continuationToken: page.continuationToken,
+          clearContinuationToken:
+              page.continuationToken == null || page.continuationToken!.isEmpty,
+          visitorData: page.visitorData ?? current.visitorData,
+          isLoadingMore: false,
+          lastSyncedAt: page.fetchedAt,
+        ),
+      );
+    } catch (_) {
+      if (reqId == _requestSeq && ref.mounted) {
+        state = AsyncData(current.copyWith(isLoadingMore: false));
+      }
+    }
+  }
+
+  Future<void> syncIfStale({Duration maxAge = const Duration(minutes: 10)}) async {
+    if (_isTestEnv) return;
+    final current = state.asData?.value;
+    if (current == null || current.isRefreshing || current.isLoadingMore) return;
+    final syncedAt = current.lastSyncedAt;
+    if (syncedAt == null || DateTime.now().difference(syncedAt) >= maxAge) {
+      await refresh(force: true);
+    }
+  }
+}
+
+final ytmRadioFeedProvider =
+    AsyncNotifierProvider<YtmRadioFeedNotifier, YtmRadioFeedState>(
+  YtmRadioFeedNotifier.new,
+);
+
 class ShellNavCollapsedNotifier extends Notifier<bool> {
   @override
   bool build() => false;
@@ -1015,6 +1556,14 @@ final ytmRelatedTracksProvider =
   return ref.watch(youtubeBackendProvider).getRelatedTracks(videoId);
 });
 
+/// Dedicated YouTube Music search results provider isolated from New/Radio
+/// browse state. Returns empty immediately when [ytmSearchQueryProvider] is blank.
+final ytmSearchResultsProvider = FutureProvider<List<Song>>((ref) async {
+  final query = ref.watch(ytmSearchQueryProvider).trim();
+  if (query.isEmpty) return const [];
+  return ref.watch(youtubeBackendProvider).searchTracks(query);
+});
+
 final ytmTracksProvider = FutureProvider<List<Song>>((ref) async {
   final backend = ref.watch(youtubeBackendProvider);
   final query = ref.watch(ytmSearchQueryProvider).trim();
@@ -1036,11 +1585,33 @@ List<Song> _filterIndividualTracks(List<Song> songs) {
 final ytmNewReleasesProvider = FutureProvider<List<Song>>((ref) async {
   final backend = ref.watch(youtubeBackendProvider);
   final session = ref.watch(ytmAccountProvider).asData?.value;
+  final lang = ref.watch(appStringsProvider.select((s) => s.language));
+  final hl = lang == AppLanguage.vi ? 'vi' : 'en';
+  final gl =
+      lang == AppLanguage.vi ? 'VN' : YouTubeMusicService.resolveLocale().gl;
+
+  try {
+    final page = await backend.getNewFeedPage(
+      session: session,
+      hl: hl,
+      gl: gl,
+    );
+    final songs = page.shelves
+        .expand((s) => s.items)
+        .map((i) => i.song)
+        .whereType<Song>()
+        .toList(growable: false);
+    if (songs.isNotEmpty) return _filterIndividualTracks(songs);
+  } on YouTubeInnerTubeException catch (e) {
+    if (e.isAuthExpired) {
+      await ref.read(ytmAccountProvider.notifier).markSessionExpired();
+    }
+  } catch (_) {}
 
   if (session != null && session.isValid) {
     try {
-      final explore = await backend.getExploreFeed(session);
-      if (explore.isNotEmpty) return explore;
+      final explore = await backend.getExploreFeed(session, hl: hl, gl: gl);
+      if (explore.isNotEmpty) return _filterIndividualTracks(explore);
     } on YouTubeInnerTubeException catch (e) {
       if (e.isAuthExpired) {
         await ref.read(ytmAccountProvider.notifier).markSessionExpired();
@@ -1048,39 +1619,48 @@ final ytmNewReleasesProvider = FutureProvider<List<Song>>((ref) async {
     } catch (_) {}
   }
 
-  try {
-    final results = await backend.searchTracks('V-Pop official audio single');
-    final filtered = _filterIndividualTracks(results);
-    if (filtered.isNotEmpty) return filtered;
-  } catch (_) {}
-
-  return backend.getHomeFeed(session: session, category: 'V-Pop');
+  return const [];
 });
 
 final ytmMusicVideosProvider = FutureProvider<List<Song>>((ref) async {
   final backend = ref.watch(youtubeBackendProvider);
   final session = ref.watch(ytmAccountProvider).asData?.value;
-
-  if (session != null && session.isValid) {
-    try {
-      final explore = await backend.getExploreFeed(session);
-      if (explore.length > 8) {
-        return explore.skip(6).toList();
-      }
-    } on YouTubeInnerTubeException catch (e) {
-      if (e.isAuthExpired) {
-        await ref.read(ytmAccountProvider.notifier).markSessionExpired();
-      }
-    } catch (_) {}
-  }
+  final lang = ref.watch(appStringsProvider.select((s) => s.language));
+  final hl = lang == AppLanguage.vi ? 'vi' : 'en';
+  final gl =
+      lang == AppLanguage.vi ? 'VN' : YouTubeMusicService.resolveLocale().gl;
 
   try {
-    final results = await backend.searchTracks(
-      'Official MV V-Pop Hoàng Dũng Low G Wren Evans',
+    final page = await backend.getNewFeedPage(
+      session: session,
+      hl: hl,
+      gl: gl,
     );
-    final filtered = _filterIndividualTracks(results);
-    if (filtered.isNotEmpty) return filtered;
+    final videoShelves = page.shelves.where((s) {
+      final lower = s.title.toLowerCase();
+      return lower.contains('video') ||
+          lower.contains('mv') ||
+          lower.contains('chart') ||
+          lower.contains('bảng xếp hạng');
+    });
+    final videoSongs = videoShelves
+        .expand((s) => s.items)
+        .map((i) => i.song)
+        .whereType<Song>()
+        .toList(growable: false);
+    if (videoSongs.isNotEmpty) return _filterIndividualTracks(videoSongs);
+
+    final allSongs = page.shelves
+        .expand((s) => s.items)
+        .map((i) => i.song)
+        .whereType<Song>()
+        .toList(growable: false);
+    if (allSongs.isNotEmpty) return _filterIndividualTracks(allSongs);
+  } on YouTubeInnerTubeException catch (e) {
+    if (e.isAuthExpired) {
+      await ref.read(ytmAccountProvider.notifier).markSessionExpired();
+    }
   } catch (_) {}
 
-  return backend.getHomeFeed(session: session, category: 'Top Hits');
+  return const [];
 });

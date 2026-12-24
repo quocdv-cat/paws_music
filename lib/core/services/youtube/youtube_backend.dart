@@ -26,6 +26,22 @@ class _TtlEntry<T> {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
+class YtmRadioFeedPage {
+  const YtmRadioFeedPage({
+    required this.categories,
+    required this.shelves,
+    this.continuationToken,
+    this.visitorData,
+    required this.fetchedAt,
+  });
+
+  final List<YtmMoodCategory> categories;
+  final List<YtmHomeShelf> shelves;
+  final String? continuationToken;
+  final String? visitorData;
+  final DateTime fetchedAt;
+}
+
 class _PlaylistStampCacheEntry {
   const _PlaylistStampCacheEntry({
     required this.stamp,
@@ -139,6 +155,7 @@ class YouTubeBackend {
   final Map<String, _TtlEntry<List<YtmPlaylistInfo>>> _playlistsCache = {};
   final Map<String, Future<List<YtmPlaylistInfo>>> _inflightPlaylists = {};
   final Map<String, _TtlEntry<YtmHomeFeedPage>> _homePageCache = {};
+  final Map<String, _TtlEntry<YtmRadioFeedPage>> _radioPageCache = {};
   final Map<String, Map<String, String>> _playlistSetVideoIds = {};
   final Map<String, _PlaylistStampCacheEntry> _playlistStampCache = {};
   final Set<String> _editablePlaylistIds = {};
@@ -188,6 +205,7 @@ class YouTubeBackend {
     _songListCache.removeWhere((_, e) => !e.isValid);
     _playlistsCache.removeWhere((_, e) => !e.isValid);
     _homePageCache.removeWhere((_, e) => !e.isValid);
+    _radioPageCache.removeWhere((_, e) => !e.isValid);
     _musicService.sweepExpiredCaches();
   }
 
@@ -865,6 +883,351 @@ class YouTubeBackend {
       );
     }
     return page;
+  }
+
+  /// Fetches the **New** tab feed by combining `FEmusic_new_releases` and
+  /// `FEmusic_charts` in parallel, deduplicating shelves by normalized title,
+  /// and falling back to `gl: 'US'` (while preserving `hl`) when empty.
+  Future<YtmHomeFeedPage> getNewFeedPage({
+    YouTubeAccountSession? session,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String? hl,
+    String? gl,
+    bool forceRefresh = false,
+  }) async {
+    final activeSession = (session != null && session.isValid) ? session : null;
+    final locale = YouTubeMusicService.resolveLocale(
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final effectiveGl = _sessionRegionFallbackGl ?? locale.gl;
+    final trimmedParams = params?.trim() ?? '';
+    final trimmedCont = continuation?.trim() ?? '';
+    final isCont = trimmedCont.isNotEmpty;
+    final scope =
+        activeSession != null ? 'auth_${activeSession.authUser}' : 'anon';
+    final cacheKey = 'new_${scope}_${locale.hl}_${effectiveGl}_$trimmedParams';
+
+    if (!isCont && !forceRefresh) {
+      final cached = _getBoundedTtl(_homePageCache, cacheKey);
+      if (cached != null) return cached;
+    }
+
+    await _ensureOnline();
+
+    Future<YtmHomeFeedPage> runEndpoint(
+      Future<YtmHomeFeedPage> Function(YouTubeAccountSession? s) loader,
+    ) async {
+      if (activeSession != null) {
+        try {
+          return await _runInnerTube(() => loader(activeSession));
+        } on YouTubeInnerTubeException catch (e) {
+          if (e.isAuthExpired) rethrow;
+          return loader(null);
+        } catch (_) {
+          return loader(null);
+        }
+      }
+      return loader(null);
+    }
+
+    if (isCont) {
+      return runEndpoint(
+        (s) => _innerTubeService.getNewReleasesPage(
+          session: s,
+          continuation: trimmedCont,
+          visitorData: visitorData,
+          hl: locale.hl,
+          gl: effectiveGl,
+        ),
+      );
+    }
+
+    Future<YtmHomeFeedPage> fetchMergedForGl(String targetGl) async {
+      Object? firstError;
+      StackTrace? firstStack;
+      final results = await Future.wait<YtmHomeFeedPage?>([
+        runEndpoint(
+          (s) => _innerTubeService.getNewReleasesPage(
+            session: s,
+            params: trimmedParams.isEmpty ? null : trimmedParams,
+            hl: locale.hl,
+            gl: targetGl,
+          ),
+        ).then<YtmHomeFeedPage?>((v) => v).catchError((Object e, StackTrace st) {
+          if (e is YouTubeInnerTubeException && e.isAuthExpired) throw e;
+          firstError ??= e;
+          firstStack ??= st;
+          return null;
+        }),
+        runEndpoint(
+          (s) => _innerTubeService.getChartsPage(
+            session: s,
+            params: trimmedParams.isEmpty ? null : trimmedParams,
+            hl: locale.hl,
+            gl: targetGl,
+          ),
+        ).then<YtmHomeFeedPage?>((v) => v).catchError((Object e, StackTrace st) {
+          if (e is YouTubeInnerTubeException && e.isAuthExpired) throw e;
+          firstError ??= e;
+          firstStack ??= st;
+          return null;
+        }),
+      ]);
+
+      final nonNullPages = results.whereType<YtmHomeFeedPage>().toList();
+      if (nonNullPages.isEmpty && firstError != null) {
+        Error.throwWithStackTrace(firstError!, firstStack!);
+      }
+
+      final mergedShelves = <YtmHomeShelf>[];
+      final seenTitles = <String>{};
+      final mergedChips = <YtmHomeChip>[];
+      final seenChipParams = <String>{};
+      String? cont;
+      String? nextVisitor;
+      DateTime fetchedAt = _nowFn();
+
+      for (final p in nonNullPages) {
+        cont ??= p.continuationToken;
+        nextVisitor ??= p.visitorData;
+        fetchedAt = p.fetchedAt;
+        for (final chip in p.chips) {
+          if (seenChipParams.add(chip.params)) {
+            mergedChips.add(chip);
+          }
+        }
+        for (final shelf in p.shelves) {
+          final normTitle = shelf.title.trim().toLowerCase();
+          if (seenTitles.add(normTitle)) {
+            mergedShelves.add(shelf);
+          }
+        }
+      }
+
+      return YtmHomeFeedPage(
+        chips: List<YtmHomeChip>.unmodifiable(mergedChips),
+        shelves: List<YtmHomeShelf>.unmodifiable(mergedShelves),
+        continuationToken: cont,
+        visitorData: nextVisitor,
+        fetchedAt: fetchedAt,
+      );
+    }
+
+    var page = await fetchMergedForGl(effectiveGl);
+    var resolvedCacheKey = cacheKey;
+
+    if (page.shelves.isEmpty && effectiveGl.toUpperCase() != 'US') {
+      final usPage = await fetchMergedForGl('US');
+      if (usPage.shelves.isNotEmpty) {
+        _sessionRegionFallbackGl = 'US';
+        page = usPage;
+        resolvedCacheKey = 'new_${scope}_${locale.hl}_US_$trimmedParams';
+      }
+    }
+
+    if (page.shelves.isNotEmpty) {
+      _putBoundedTtl(
+        _homePageCache,
+        resolvedCacheKey,
+        page,
+        _homeRealtimeTtl,
+        _maxHomePageCacheEntries,
+      );
+    }
+    return page;
+  }
+
+  /// Fetches live YouTube Music moods & genres plus initial mood shelves in
+  /// parallel (capped at [initialBatchLimit] categories), or loads shelves for
+  /// a specific mood [browseId]/[params].
+  ///
+  /// Works both signed-in (with anonymous fallback on non-auth errors) and
+  /// anonymous, with `US` region fallback preserving `hl`.
+  Future<YtmRadioFeedPage> getRadioMoodsAndShelves({
+    YouTubeAccountSession? session,
+    String? browseId,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String? hl,
+    String? gl,
+    int initialBatchLimit = 6,
+    bool forceRefresh = false,
+  }) async {
+    final activeSession = (session != null && session.isValid) ? session : null;
+    final locale = YouTubeMusicService.resolveLocale(
+      hlOverride: hl,
+      glOverride: gl,
+    );
+    final effectiveGl = _sessionRegionFallbackGl ?? locale.gl;
+    final trimmedBrowseId = browseId?.trim() ?? '';
+    final trimmedParams = params?.trim() ?? '';
+    final trimmedCont = continuation?.trim() ?? '';
+    final isCont = trimmedCont.isNotEmpty;
+    final scope =
+        activeSession != null ? 'auth_${activeSession.authUser}' : 'anon';
+    final cacheKey =
+        'radio_${scope}_${locale.hl}_${effectiveGl}_${trimmedBrowseId}_$trimmedParams';
+
+    if (!isCont && !forceRefresh) {
+      final cached = _getBoundedTtl(_radioPageCache, cacheKey);
+      if (cached != null) return cached;
+    }
+
+    await _ensureOnline();
+
+    Future<T> runWithFallback<T>(
+      Future<T> Function(YouTubeAccountSession? s) loader,
+    ) async {
+      if (activeSession != null) {
+        try {
+          return await _runInnerTube(() => loader(activeSession));
+        } on YouTubeInnerTubeException catch (e) {
+          if (e.isAuthExpired) rethrow;
+          return loader(null);
+        } catch (_) {
+          return loader(null);
+        }
+      }
+      return loader(null);
+    }
+
+    List<YtmHomeShelf> dedupeShelves(Iterable<YtmHomeShelf> incoming) {
+      final seen = <String>{};
+      final out = <YtmHomeShelf>[];
+      for (final shelf in incoming) {
+        final normTitle = shelf.title.trim().toLowerCase();
+        if (seen.add(normTitle)) {
+          out.add(shelf);
+        }
+      }
+      return List<YtmHomeShelf>.unmodifiable(out);
+    }
+
+    if (trimmedBrowseId.isNotEmpty || isCont) {
+      Future<YtmHomeFeedPage> fetchCategoryForGl(String targetGl) =>
+          runWithFallback(
+            (s) => _innerTubeService.getMoodCategoryShelves(
+              browseId: trimmedBrowseId.isNotEmpty
+                  ? trimmedBrowseId
+                  : 'FEmusic_moods_and_genres',
+              params: isCont || trimmedParams.isEmpty ? null : trimmedParams,
+              continuation: isCont ? trimmedCont : null,
+              visitorData: visitorData,
+              session: s,
+              hl: locale.hl,
+              gl: targetGl,
+            ),
+          );
+
+      var page = await fetchCategoryForGl(effectiveGl);
+      var resolvedCacheKey = cacheKey;
+      if (!isCont &&
+          page.shelves.isEmpty &&
+          effectiveGl.toUpperCase() != 'US') {
+        final usPage = await fetchCategoryForGl('US');
+        if (usPage.shelves.isNotEmpty) {
+          _sessionRegionFallbackGl = 'US';
+          page = usPage;
+          resolvedCacheKey =
+              'radio_${scope}_${locale.hl}_US_${trimmedBrowseId}_$trimmedParams';
+        }
+      }
+
+      final radioPage = YtmRadioFeedPage(
+        categories: const [],
+        shelves: dedupeShelves(page.shelves),
+        continuationToken: page.continuationToken,
+        visitorData: page.visitorData,
+        fetchedAt: page.fetchedAt,
+      );
+      if (!isCont && radioPage.shelves.isNotEmpty) {
+        _putBoundedTtl(
+          _radioPageCache,
+          resolvedCacheKey,
+          radioPage,
+          _homeRealtimeTtl,
+          _maxHomePageCacheEntries,
+        );
+      }
+      return radioPage;
+    }
+
+    Future<YtmRadioFeedPage> fetchInitialForGl(String targetGl) async {
+      final categories = await runWithFallback(
+        (s) => _innerTubeService.getMoodsAndGenres(
+          session: s,
+          hl: locale.hl,
+          gl: targetGl,
+        ),
+      );
+      if (categories.isEmpty) {
+        return YtmRadioFeedPage(
+          categories: const [],
+          shelves: const [],
+          fetchedAt: _nowFn(),
+        );
+      }
+
+      final batch = categories.take(initialBatchLimit.clamp(1, 12)).toList();
+      final shelfPages = await Future.wait<YtmHomeFeedPage?>(
+        batch.map(
+          (cat) => runWithFallback(
+            (s) => _innerTubeService.getMoodCategoryShelves(
+              browseId: cat.browseId,
+              params: cat.params,
+              session: s,
+              hl: locale.hl,
+              gl: targetGl,
+            ),
+          ).then<YtmHomeFeedPage?>((v) => v).catchError((Object e) {
+            if (e is YouTubeInnerTubeException && e.isAuthExpired) throw e;
+            return null;
+          }),
+        ),
+      );
+
+      final allShelves = <YtmHomeShelf>[];
+      DateTime fetchedAt = _nowFn();
+      for (final p in shelfPages) {
+        if (p == null) continue;
+        fetchedAt = p.fetchedAt;
+        allShelves.addAll(p.shelves);
+      }
+
+      return YtmRadioFeedPage(
+        categories: List<YtmMoodCategory>.unmodifiable(categories),
+        shelves: dedupeShelves(allShelves),
+        fetchedAt: fetchedAt,
+      );
+    }
+
+    var radioPage = await fetchInitialForGl(effectiveGl);
+    var resolvedCacheKey = cacheKey;
+    if (radioPage.categories.isEmpty &&
+        radioPage.shelves.isEmpty &&
+        effectiveGl.toUpperCase() != 'US') {
+      final usPage = await fetchInitialForGl('US');
+      if (usPage.categories.isNotEmpty || usPage.shelves.isNotEmpty) {
+        _sessionRegionFallbackGl = 'US';
+        radioPage = usPage;
+        resolvedCacheKey = 'radio_${scope}_${locale.hl}_US__';
+      }
+    }
+
+    if (radioPage.categories.isNotEmpty || radioPage.shelves.isNotEmpty) {
+      _putBoundedTtl(
+        _radioPageCache,
+        resolvedCacheKey,
+        radioPage,
+        _homeRealtimeTtl,
+        _maxHomePageCacheEntries,
+      );
+    }
+    return radioPage;
   }
 
   Future<List<Song>> getHomeFeed({
@@ -1803,6 +2166,7 @@ class YouTubeBackend {
     _resetPremiumCache();
     _playlistsCache.clear();
     _homePageCache.clear();
+    _radioPageCache.clear();
     _playlistSetVideoIds.clear();
     _playlistStampCache.clear();
     _editablePlaylistIds.clear();

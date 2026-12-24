@@ -188,6 +188,22 @@ class YtmHomeFeedPage {
   final DateTime fetchedAt;
 }
 
+class YtmMoodCategory {
+  const YtmMoodCategory({
+    required this.title,
+    required this.browseId,
+    this.params,
+    this.groupTitle,
+  });
+
+  final String title;
+  final String browseId;
+  final String? params;
+  final String? groupTitle;
+
+  String get key => '$browseId::${params ?? ''}';
+}
+
 class YouTubeInnerTubeException implements Exception {
   const YouTubeInnerTubeException(
     this.message, {
@@ -1555,7 +1571,8 @@ class YouTubeInnerTubeService {
     );
   }
 
-  Future<YtmHomeFeedPage> getHomeFeedPage({
+  Future<YtmHomeFeedPage> getBrowseFeedPage({
+    required String browseId,
     YouTubeAccountSession? session,
     String? params,
     String? continuation,
@@ -1568,7 +1585,7 @@ class YouTubeInnerTubeService {
     final body = isCont
         ? <String, dynamic>{'continuation': trimmedCont}
         : <String, dynamic>{
-            'browseId': 'FEmusic_home',
+            'browseId': browseId.trim(),
             if (params != null && params.trim().isNotEmpty)
               'params': params.trim(),
           };
@@ -1600,6 +1617,95 @@ class YouTubeInnerTubeService {
           );
 
     return parseHomeFeedPage(json);
+  }
+
+  Future<YtmHomeFeedPage> getHomeFeedPage({
+    YouTubeAccountSession? session,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String hl = 'en',
+    String gl = 'US',
+  }) {
+    return getBrowseFeedPage(
+      browseId: 'FEmusic_home',
+      session: session,
+      params: params,
+      continuation: continuation,
+      visitorData: visitorData,
+      hl: hl,
+      gl: gl,
+    );
+  }
+
+  Future<YtmHomeFeedPage> getNewReleasesPage({
+    YouTubeAccountSession? session,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String hl = 'en',
+    String gl = 'US',
+  }) {
+    return getBrowseFeedPage(
+      browseId: 'FEmusic_new_releases',
+      session: session,
+      params: params,
+      continuation: continuation,
+      visitorData: visitorData,
+      hl: hl,
+      gl: gl,
+    );
+  }
+
+  Future<YtmHomeFeedPage> getChartsPage({
+    YouTubeAccountSession? session,
+    String? params,
+    String? continuation,
+    String? visitorData,
+    String hl = 'en',
+    String gl = 'US',
+  }) {
+    return getBrowseFeedPage(
+      browseId: 'FEmusic_charts',
+      session: session,
+      params: params,
+      continuation: continuation,
+      visitorData: visitorData,
+      hl: hl,
+      gl: gl,
+    );
+  }
+
+  Future<List<YtmMoodCategory>> getMoodsAndGenres({
+    YouTubeAccountSession? session,
+    String hl = 'en',
+    String gl = 'US',
+  }) async {
+    final body = <String, dynamic>{'browseId': 'FEmusic_moods_and_genres'};
+    final json = (session != null && session.isValid)
+        ? await _post('browse', body, session, hl: hl, gl: gl)
+        : await _postPublic('browse', body, hl: hl, gl: gl);
+    return parseMoodsAndGenres(json);
+  }
+
+  Future<YtmHomeFeedPage> getMoodCategoryShelves({
+    required String browseId,
+    String? params,
+    YouTubeAccountSession? session,
+    String? continuation,
+    String? visitorData,
+    String hl = 'en',
+    String gl = 'US',
+  }) {
+    return getBrowseFeedPage(
+      browseId: browseId,
+      session: session,
+      params: params,
+      continuation: continuation,
+      visitorData: visitorData,
+      hl: hl,
+      gl: gl,
+    );
   }
 
   Future<List<Song>> getPersonalizedHome(YouTubeAccountSession session) async {
@@ -1640,6 +1746,84 @@ class YouTubeInnerTubeService {
       if (url != null && url.isNotEmpty) return url;
     }
     return null;
+  }
+
+  /// Safely parses `musicNavigationButtonRenderer` nodes from
+  /// `FEmusic_moods_and_genres` responses into [YtmMoodCategory] items.
+  static List<YtmMoodCategory> parseMoodsAndGenres(
+    Map<String, dynamic> root,
+  ) {
+    final categories = <YtmMoodCategory>[];
+    final seenKeys = <String>{};
+
+    void absorbButton(Map<String, dynamic> btn, {String? groupTitle}) {
+      final parsed = parseMusicNavigationButton(btn, groupTitle: groupTitle);
+      if (parsed == null) return;
+      if (seenKeys.add(parsed.key)) {
+        categories.add(parsed);
+      }
+    }
+
+    for (final grid in _findAllByKey(root, 'gridRenderer')) {
+      if (grid is! Map<String, dynamic>) continue;
+      final header = grid['header']?['gridHeaderRenderer'];
+      final groupTitle = header is Map<String, dynamic>
+          ? _extractRunsText(header['title'])
+          : '';
+      final normalizedGroup = groupTitle.isNotEmpty ? groupTitle : null;
+      final items = grid['items'];
+      if (items is! List) continue;
+      for (final item in items) {
+        if (item is! Map<String, dynamic>) continue;
+        final btn = item['musicNavigationButtonRenderer'];
+        if (btn is Map<String, dynamic>) {
+          absorbButton(btn, groupTitle: normalizedGroup);
+        }
+      }
+    }
+
+    // Fallback scan for any buttons outside gridRenderer containers.
+    for (final raw in _findAllByKey(root, 'musicNavigationButtonRenderer')) {
+      if (raw is Map<String, dynamic>) {
+        absorbButton(raw);
+      }
+    }
+
+    return List<YtmMoodCategory>.unmodifiable(categories);
+  }
+
+  /// Parses a single `musicNavigationButtonRenderer` payload safely.
+  static YtmMoodCategory? parseMusicNavigationButton(
+    Map<String, dynamic> renderer, {
+    String? groupTitle,
+  }) {
+    final title = _extractRunsText(renderer['buttonText']);
+    if (title.isEmpty) return null;
+
+    final clickCommand = renderer['clickCommand'];
+    final navEndpoint = renderer['navigationEndpoint'];
+    Map<String, dynamic>? browseEndpoint;
+    if (clickCommand is Map<String, dynamic> &&
+        clickCommand['browseEndpoint'] is Map<String, dynamic>) {
+      browseEndpoint = clickCommand['browseEndpoint'] as Map<String, dynamic>;
+    } else if (navEndpoint is Map<String, dynamic> &&
+        navEndpoint['browseEndpoint'] is Map<String, dynamic>) {
+      browseEndpoint = navEndpoint['browseEndpoint'] as Map<String, dynamic>;
+    }
+    if (browseEndpoint == null) return null;
+
+    final browseId = (browseEndpoint['browseId'] as String?)?.trim();
+    if (browseId == null || browseId.isEmpty) return null;
+    final rawParams = (browseEndpoint['params'] as String?)?.trim();
+    final params =
+        (rawParams != null && rawParams.isNotEmpty) ? rawParams : null;
+
+    return YtmMoodCategory(
+      title: title,
+      browseId: browseId,
+      params: params,
+      groupTitle: groupTitle,
+    );
   }
 
   static YtmHomeFeedPage parseHomeFeedPage(
