@@ -9,7 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
+import '../../core/utils/user_friendly_error.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
@@ -54,6 +56,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   }
 
   void _showRenameDialog(PlaylistWithSongs playlist) {
+    final strings = ref.read(appStringsProvider);
     final nameController = TextEditingController(text: playlist.name);
     final formKey = GlobalKey<FormState>();
 
@@ -61,15 +64,17 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Rename Playlist'),
+          title: Text(strings.playlistRenameTitle),
           content: Form(
             key: formKey,
             child: TextFormField(
               controller: nameController,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Name'),
+              decoration: InputDecoration(labelText: strings.nameLabel),
               validator: (value) {
-                if (value == null || value.trim().isEmpty) return 'Required';
+                if (value == null || value.trim().isEmpty) {
+                  return strings.playlistRequired;
+                }
                 return null;
               },
             ),
@@ -77,7 +82,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             FilledButton(
               onPressed: () async {
@@ -93,7 +98,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                   Navigator.pop(dialogContext);
                 }
               },
-              child: const Text('Save'),
+              child: Text(strings.save),
             ),
           ],
         );
@@ -102,6 +107,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   }
 
   void _showEditDialog(PlaylistWithSongs playlist) {
+    final strings = ref.read(appStringsProvider);
     final nameController = TextEditingController(text: playlist.name);
     final descriptionController =
         TextEditingController(text: playlist.description);
@@ -111,7 +117,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Edit Playlist'),
+          title: Text(strings.playlistEditTitle),
           content: Form(
             key: formKey,
             child: Column(
@@ -119,17 +125,19 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
               children: [
                 TextFormField(
                   controller: nameController,
-                  decoration: const InputDecoration(labelText: 'Name'),
+                  decoration: InputDecoration(labelText: strings.nameLabel),
                   validator: (value) {
-                    if (value == null || value.trim().isEmpty) return 'Required';
+                    if (value == null || value.trim().isEmpty) {
+                      return strings.playlistRequired;
+                    }
                     return null;
                   },
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: descriptionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Description (Optional)',
+                  decoration: InputDecoration(
+                    labelText: strings.playlistDescriptionOptional,
                   ),
                 ),
               ],
@@ -138,7 +146,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             FilledButton(
               onPressed: () async {
@@ -155,7 +163,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                   Navigator.pop(dialogContext);
                 }
               },
-              child: const Text('Save'),
+              child: Text(strings.save),
             ),
           ],
         );
@@ -164,17 +172,20 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   }
 
   void _showDeleteDialog(PlaylistWithSongs playlist) {
+    final strings = ref.read(appStringsProvider);
     showDialog<void>(
       context: context,
       builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          title: const Text('Delete Playlist'),
-          content:
-              Text('Are you sure you want to delete "${playlist.name}"?'),
+          title: Text(strings.playlistDeleteTitle),
+          content: Text(
+            strings.playlistDeleteConfirm.replaceFirst('{name}', playlist.name),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             TextButton(
               onPressed: () async {
@@ -188,8 +199,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                   Navigator.of(context).pop();
                 }
               },
-              style: TextButton.styleFrom(foregroundColor: Colors.red),
-              child: const Text('Delete'),
+              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
+              child: Text(strings.delete),
             ),
           ],
         );
@@ -198,13 +209,18 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   }
 
   Future<void> _removeSong(PlaylistWithSongs playlist, Song song) async {
+    final strings = ref.read(appStringsProvider);
     final repo = ref.read(playlistRepositoryProvider);
     await repo.removeSongFromPlaylist(playlist.id, song.id);
     ref.invalidate(playlistWithSongsProvider(widget.playlistId));
     ref.invalidate(playlistsProvider);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Removed "${song.title}"')),
+        SnackBar(
+          content: Text(
+            strings.playlistRemovedSong.replaceFirst('{title}', song.title),
+          ),
+        ),
       );
     }
   }
@@ -216,28 +232,29 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     final strings = ref.watch(appStringsProvider);
 
     return playlistAsync.when(
-      loading: () => _HeroScaffoldPlaceholder(
-        child: const Center(child: CircularProgressIndicator()),
+      loading: () => const _HeroScaffoldPlaceholder(
+        child: Center(child: CircularProgressIndicator()),
       ),
       error: (error, _) => _HeroScaffoldPlaceholder(
         child: ErrorStateView(
-          title: 'Playlist Error',
+          title: strings.playlistErrorTitle,
           message: error.toString(),
+          error: error,
+          strings: strings,
           onRetry: () =>
               ref.invalidate(playlistWithSongsProvider(widget.playlistId)),
         ),
       ),
       data: (playlist) {
         if (playlist == null) {
-          return const _HeroScaffoldPlaceholder(
-            child: Center(child: Text('Playlist not found')),
+          return _HeroScaffoldPlaceholder(
+            child: Center(child: Text(strings.playlistNotFound)),
           );
         }
 
-        final isVi = strings.language == AppLanguage.vi;
         final subtitle = playlist.description.isNotEmpty
             ? playlist.description
-            : (isVi ? 'Danh sách phát' : 'Playlist');
+            : strings.playlistFallback;
 
         return _HeroPlaylistDetailView(
           title: playlist.name,
@@ -273,12 +290,11 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  isVi
-                      ? 'Đã lưu ${songs.length} bài hát trên thiết bị'
-                      : '${songs.length} tracks saved on device',
+                  strings.playlistTracksSavedOnDevice
+                      .replaceFirst('{count}', '${songs.length}'),
                 ),
                 action: SnackBarAction(
-                  label: isVi ? 'Thêm bài' : 'Add songs',
+                  label: strings.playlistAddSongs,
                   onPressed: () => _showAddSongsSheet(songs),
                 ),
               ),
@@ -350,12 +366,13 @@ class _YtmPlaylistDetailScreenState
       return;
     }
 
+    final strings = ref.read(appStringsProvider);
     final movedSong = currentTracks[oldIndex];
     final movedSetVideoId = _resolveSetVideoId(movedSong);
     if (movedSetVideoId == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to reorder this track')),
+          SnackBar(content: Text(strings.playlistCannotReorder)),
         );
       }
       return;
@@ -371,7 +388,7 @@ class _YtmPlaylistDetailScreenState
       if (successorSetVideoId == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Unable to reorder this track')),
+            SnackBar(content: Text(strings.playlistCannotReorder)),
           );
         }
         return;
@@ -407,19 +424,31 @@ class _YtmPlaylistDetailScreenState
           _optimisticOrder = null;
           _isReordering = false;
         });
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to reorder "${movedSong.title}": $e')),
+          SnackBar(
+            content: Text(
+              strings.playlistFailedReorder
+                  .replaceFirst('{title}', movedSong.title)
+                  .replaceFirst('{error}', friendly),
+            ),
+          ),
         );
       }
     }
   }
 
   Future<void> _removeYtmSong(Song song) async {
+    final strings = ref.read(appStringsProvider);
     final videoId = YtmLikedStateNotifier.videoIdForSong(song);
     if (videoId == null || videoId.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cannot remove "${song.title}"')),
+          SnackBar(
+            content: Text(
+              strings.playlistCannotRemove.replaceFirst('{title}', song.title),
+            ),
+          ),
         );
       }
       return;
@@ -451,8 +480,11 @@ class _YtmPlaylistDetailScreenState
           SnackBar(
             content: Text(
               _isLikedMusicPlaylist
-                  ? 'Removed "${song.title}" from Liked Music'
-                  : 'Removed "${song.title}" from ${widget.playlist.title}',
+                  ? strings.playlistRemovedFromLiked
+                      .replaceFirst('{title}', song.title)
+                  : strings.playlistRemovedFromPlaylist
+                      .replaceFirst('{title}', song.title)
+                      .replaceFirst('{playlist}', widget.playlist.title),
             ),
           ),
         );
@@ -460,8 +492,15 @@ class _YtmPlaylistDetailScreenState
     } catch (e) {
       if (mounted) {
         setState(() => _optimisticallyRemovedIds.remove(song.id));
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to remove "${song.title}": $e')),
+          SnackBar(
+            content: Text(
+              strings.playlistFailedRemove
+                  .replaceFirst('{title}', song.title)
+                  .replaceFirst('{error}', friendly),
+            ),
+          ),
         );
       }
     }
@@ -476,6 +515,7 @@ class _YtmPlaylistDetailScreenState
 
   Future<void> _downloadTrack(Song song) async {
     if (!YouTubeMusicService.isYouTubeSong(song)) return;
+    final strings = ref.read(appStringsProvider);
     try {
       final quality = ref.read(audioPlayerServiceProvider).streamQuality;
       final localSong = await ref
@@ -488,13 +528,22 @@ class _YtmPlaylistDetailScreenState
           _sessionDownloadedIds.add(song.id);
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Downloaded "${song.title}" to Library')),
+          SnackBar(
+            content: Text(
+              strings.downloadedToLibrary.replaceFirst('{title}', song.title),
+            ),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
+        final friendly = UserFriendlyError.format(e, language: strings.language);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download failed: $e')),
+          SnackBar(
+            content: Text(
+              strings.downloadFailed.replaceFirst('{error}', friendly),
+            ),
+          ),
         );
       }
     }
@@ -502,6 +551,7 @@ class _YtmPlaylistDetailScreenState
 
   Future<void> _downloadAllTracks(List<Song> songs) async {
     if (_isDownloadingAll) return;
+    final strings = ref.read(appStringsProvider);
     final ytmTracks = songs
         .where(
           (s) =>
@@ -513,7 +563,7 @@ class _YtmPlaylistDetailScreenState
     if (ytmTracks.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('All tracks are already downloaded')),
+          SnackBar(content: Text(strings.playlistAllDownloaded)),
         );
       }
       return;
@@ -557,8 +607,10 @@ class _YtmPlaylistDetailScreenState
           SnackBar(
             content: Text(
               successCount > 0
-                  ? 'Downloaded $successCount of ${ytmTracks.length} tracks'
-                  : 'Could not download playlist tracks',
+                  ? strings.playlistDownloadedProgress
+                      .replaceFirst('{done}', '$successCount')
+                      .replaceFirst('{total}', '${ytmTracks.length}')
+                  : strings.playlistDownloadAllFailed,
             ),
           ),
         );
@@ -580,26 +632,37 @@ class _YtmPlaylistDetailScreenState
 
   Future<void> _playNextAll(List<Song> songs) async {
     if (songs.isEmpty) return;
+    final strings = ref.read(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     for (final song in songs.reversed) {
       await playerSvc.addNext(song);
     }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Queued ${songs.length} tracks to play next')),
+        SnackBar(
+          content: Text(
+            strings.playlistQueuedNext.replaceFirst('{count}', '${songs.length}'),
+          ),
+        ),
       );
     }
   }
 
   Future<void> _addAllToQueue(List<Song> songs) async {
     if (songs.isEmpty) return;
+    final strings = ref.read(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     for (final song in songs) {
       await playerSvc.addToQueue(song);
     }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Added ${songs.length} tracks to queue')),
+        SnackBar(
+          content: Text(
+            strings.playlistAddedAllToQueue
+                .replaceFirst('{count}', '${songs.length}'),
+          ),
+        ),
       );
     }
   }
@@ -624,8 +687,6 @@ class _YtmPlaylistDetailScreenState
                     .toList(growable: false),
               ));
     final strings = ref.watch(appStringsProvider);
-    final isVi = strings.language == AppLanguage.vi;
-
     final dbDownloadedIds = _isTestEnv
         ? const <String>{}
         : (ref.watch(downloadedSongIdsProvider).asData?.value ??
@@ -637,7 +698,7 @@ class _YtmPlaylistDetailScreenState
 
     final subtitle = widget.playlist.subtitle.isNotEmpty
         ? widget.playlist.subtitle
-        : (isVi ? 'Danh sách phát' : 'Playlist');
+        : strings.playlistFallback;
 
     return _HeroPlaylistDetailView(
       title: widget.playlist.title,
@@ -687,17 +748,19 @@ class _YtmPlaylistDetailScreenState
   }
 }
 
-class _HeroScaffoldPlaceholder extends StatelessWidget {
+class _HeroScaffoldPlaceholder extends ConsumerWidget {
   const _HeroScaffoldPlaceholder({required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark
-        ? const Color(0xFF281F17)
-        : Theme.of(context).scaffoldBackgroundColor;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final semantic = AppSemanticColors.of(context);
+    final strings = ref.watch(appStringsProvider);
+    final bgColor = Color.alphaBlend(
+      Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.14),
+      semantic.surfaceBase,
+    );
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -710,11 +773,12 @@ class _HeroScaffoldPlaceholder extends StatelessWidget {
             child: SafeArea(
               bottom: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                 child: _FrostedCircleButton(
                   icon: Icons.chevron_left_rounded,
+                  size: kMinInteractiveDimension,
                   iconSize: 26,
-                  tooltip: 'Back',
+                  tooltip: strings.back,
                   onTap: () => Navigator.of(context).maybePop(),
                 ),
               ),
@@ -826,11 +890,14 @@ class _HeroPlaylistDetailViewState
       );
       if (!mounted || _lastSeedArtworkPath != path) return;
 
+      final semantic = brightness == Brightness.dark
+          ? AppSemanticColors.dark
+          : AppSemanticColors.light;
       final surfaceColor = brightness == Brightness.dark
-          ? Color.lerp(const Color(0xFF1A1410), scheme.primaryContainer, 0.36)
-          : Color.lerp(const Color(0xFFF6F5F3), scheme.primaryContainer, 0.20);
+          ? Color.lerp(semantic.surfaceBase, scheme.primaryContainer, 0.36)
+          : Color.lerp(semantic.surfaceBase, scheme.primaryContainer, 0.20);
       final accentColor = brightness == Brightness.dark
-          ? Color.lerp(const Color(0xFFD6A86E), scheme.primary, 0.40)
+          ? Color.lerp(scheme.tertiary, scheme.primary, 0.55)
           : scheme.primary;
 
       setState(() {
@@ -895,12 +962,12 @@ class _HeroPlaylistDetailViewState
     return result;
   }
 
-  String _sortLabel(bool isVi) {
+  String _sortLabel(AppStrings strings) {
     return switch (_sortOrder) {
       _PlaylistSortOrder.defaultOrder => '',
-      _PlaylistSortOrder.titleAsc => isVi ? 'Tên A–Z' : 'Title A–Z',
-      _PlaylistSortOrder.artistAsc => isVi ? 'Nghệ sĩ A–Z' : 'Artist A–Z',
-      _PlaylistSortOrder.durationAsc => isVi ? 'Thời lượng' : 'Duration',
+      _PlaylistSortOrder.titleAsc => strings.playlistSortTitleAZ,
+      _PlaylistSortOrder.artistAsc => strings.playlistSortArtistAZ,
+      _PlaylistSortOrder.durationAsc => strings.playlistSortDuration,
     };
   }
 
@@ -988,7 +1055,12 @@ class _HeroPlaylistDetailViewState
                   Navigator.pop(sheetCtx);
                   playerSvc.addNext(song);
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Playing "${song.title}" next')),
+                    SnackBar(
+                      content: Text(
+                        strings.playlistPlayingNext
+                            .replaceFirst('{title}', song.title),
+                      ),
+                    ),
                   );
                 },
               ),
@@ -999,7 +1071,12 @@ class _HeroPlaylistDetailViewState
                   Navigator.pop(sheetCtx);
                   playerSvc.addToQueue(song);
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Added "${song.title}" to queue')),
+                    SnackBar(
+                      content: Text(
+                        strings.playlistAddedToQueue
+                            .replaceFirst('{title}', song.title),
+                      ),
+                    ),
                   );
                 },
               ),
@@ -1017,11 +1094,7 @@ class _HeroPlaylistDetailViewState
               if (canReorderNow && index > 0)
                 ListTile(
                   leading: const Icon(Icons.arrow_upward_rounded),
-                  title: Text(
-                    strings.language == AppLanguage.vi
-                        ? 'Di chuyển lên'
-                        : 'Move up',
-                  ),
+                  title: Text(strings.playlistMoveUp),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     widget.onReorderSong!(visibleSongs, index, index - 1);
@@ -1030,11 +1103,7 @@ class _HeroPlaylistDetailViewState
               if (canReorderNow && index < visibleSongs.length - 1)
                 ListTile(
                   leading: const Icon(Icons.arrow_downward_rounded),
-                  title: Text(
-                    strings.language == AppLanguage.vi
-                        ? 'Di chuyển xuống'
-                        : 'Move down',
-                  ),
+                  title: Text(strings.playlistMoveDown),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     widget.onReorderSong!(visibleSongs, index, index + 1);
@@ -1042,15 +1111,15 @@ class _HeroPlaylistDetailViewState
                 ),
               if (widget.onRemoveSong != null)
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.remove_circle_outline_rounded,
-                    color: Colors.redAccent,
+                    color: Theme.of(sheetCtx).colorScheme.error,
                   ),
                   title: Text(
-                    strings.language == AppLanguage.vi
-                        ? 'Xóa khỏi danh sách phát'
-                        : 'Remove from playlist',
-                    style: const TextStyle(color: Colors.redAccent),
+                    strings.playlistRemoveFromPlaylist,
+                    style: TextStyle(
+                      color: Theme.of(sheetCtx).colorScheme.error,
+                    ),
                   ),
                   onTap: () {
                     Navigator.pop(sheetCtx);
@@ -1073,25 +1142,22 @@ class _HeroPlaylistDetailViewState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final strings = ref.watch(appStringsProvider);
-    final isVi = strings.language == AppLanguage.vi;
     final currentSong = ref.watch(currentSongProvider).asData?.value;
 
     final allSongs = widget.songsAsync.asData?.value ?? const <Song>[];
     _maybeResolvePalette(allSongs, theme.brightness);
 
     final bgColor = _derivedSurfaceColor ??
-        (isDark
-            ? const Color(0xFF281F17)
-            : Color.alphaBlend(
-                theme.colorScheme.primary.withValues(alpha: 0.06),
-                theme.scaffoldBackgroundColor,
-              ));
+        Color.alphaBlend(
+          theme.colorScheme.primaryContainer.withValues(alpha: isDark ? 0.18 : 0.10),
+          semantic.surfaceBase,
+        );
 
-    final onBgColor = isDark ? Colors.white : theme.colorScheme.onSurface;
-    final accentColor = _derivedAccentColor ??
-        (isDark ? const Color(0xFFD2A368) : theme.colorScheme.primary);
+    final onBgColor = semantic.textPrimary;
+    final accentColor = _derivedAccentColor ?? theme.colorScheme.primary;
 
     final mediaSize = MediaQuery.sizeOf(context);
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
@@ -1099,7 +1165,7 @@ class _HeroPlaylistDetailViewState
         math.min(mediaSize.width, mediaSize.height * 0.56).clamp(220.0, 480.0);
 
     final filteredSongs = _applyFilterAndSort(allSongs);
-    final sortLabel = _sortLabel(isVi);
+    final sortLabel = _sortLabel(strings);
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -1119,7 +1185,7 @@ class _HeroPlaylistDetailViewState
                     isDark: isDark,
                     songs: allSongs,
                     filteredSongs: filteredSongs,
-                    isVi: isVi,
+                    strings: strings,
                   ),
                 ),
                 SliverToBoxAdapter(
@@ -1127,7 +1193,7 @@ class _HeroPlaylistDetailViewState
                     onBgColor: onBgColor,
                     accentColor: accentColor,
                     isDark: isDark,
-                    isVi: isVi,
+                    strings: strings,
                     sortLabel: sortLabel,
                     filteredCount: filteredSongs.length,
                     totalCount: allSongs.length,
@@ -1141,7 +1207,7 @@ class _HeroPlaylistDetailViewState
                   currentSong: currentSong,
                   onBgColor: onBgColor,
                   accentColor: accentColor,
-                  isVi: isVi,
+                  strings: strings,
                 ),
                 SliverToBoxAdapter(
                   child: SizedBox(height: bottomPadding + 110),
@@ -1151,7 +1217,7 @@ class _HeroPlaylistDetailViewState
             _buildFloatingTopBar(
               context: context,
               allSongs: allSongs,
-              isVi: isVi,
+              strings: strings,
             ),
             Positioned(
               left: 0,
@@ -1173,8 +1239,9 @@ class _HeroPlaylistDetailViewState
     required bool isDark,
     required List<Song> songs,
     required List<Song> filteredSongs,
-    required bool isVi,
+    required AppStrings strings,
   }) {
+    final theme = Theme.of(context);
     final playSource = filteredSongs.isNotEmpty ? filteredSongs : songs;
     final hasSongs = playSource.isNotEmpty;
 
@@ -1274,7 +1341,7 @@ class _HeroPlaylistDetailViewState
                 icon: Icons.shuffle_rounded,
                 size: 48,
                 iconSize: 22,
-                tooltip: isVi ? 'Trộn bài' : 'Shuffle',
+                tooltip: strings.shuffleAll,
                 fillColor: isDark
                     ? Colors.white.withValues(alpha: 0.12)
                     : Colors.black.withValues(alpha: 0.08),
@@ -1289,18 +1356,18 @@ class _HeroPlaylistDetailViewState
               const SizedBox(width: 16),
               Material(
                 color: hasSongs
-                    ? Colors.white
-                    : Colors.white.withValues(alpha: 0.45),
+                    ? theme.colorScheme.onSurface
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(24),
                 elevation: isDark ? 0 : 2,
-                shadowColor: Colors.black.withValues(alpha: 0.16),
+                shadowColor: AppSemanticColors.of(context).scrim,
                 child: InkWell(
                   onTap: hasSongs ? () => _playAll(playSource) : null,
                   borderRadius: BorderRadius.circular(24),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
                       minWidth: 136,
-                      minHeight: 48,
+                      minHeight: kMinInteractiveDimension,
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1311,16 +1378,16 @@ class _HeroPlaylistDetailViewState
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.play_arrow_rounded,
-                            color: Color(0xFF141414),
+                            color: theme.colorScheme.surface,
                             size: 24,
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            isVi ? 'Phát' : 'Play',
-                            style: const TextStyle(
-                              color: Color(0xFF141414),
+                            strings.playlistPlay,
+                            style: TextStyle(
+                              color: theme.colorScheme.surface,
                               fontSize: 15.5,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -0.1,
@@ -1337,7 +1404,7 @@ class _HeroPlaylistDetailViewState
                 icon: Icons.arrow_circle_down_outlined,
                 size: 48,
                 iconSize: 23,
-                tooltip: isVi ? 'Tải xuống' : 'Download',
+                tooltip: strings.playlistDownload,
                 fillColor: isDark
                     ? Colors.white.withValues(alpha: 0.12)
                     : Colors.black.withValues(alpha: 0.08),
@@ -1370,7 +1437,7 @@ class _HeroPlaylistDetailViewState
     required Color onBgColor,
     required Color accentColor,
     required bool isDark,
-    required bool isVi,
+    required AppStrings strings,
     required String sortLabel,
     required int filteredCount,
     required int totalCount,
@@ -1384,7 +1451,7 @@ class _HeroPlaylistDetailViewState
               children: [
                 Flexible(
                   child: Text(
-                    isVi ? 'Bài hát' : 'Songs',
+                    strings.playlistSongs,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -1432,27 +1499,36 @@ class _HeroPlaylistDetailViewState
             ),
           ),
           const SizedBox(width: 8),
-          Tooltip(
-            message: isVi ? 'Sắp xếp' : 'Sort',
-            child: InkWell(
-              onTap: _cycleSortOrder,
-              borderRadius: BorderRadius.circular(22),
-              child: Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isDark
-                      ? accentColor.withValues(alpha: 0.14)
-                      : accentColor.withValues(alpha: 0.12),
-                  border: Border.all(
-                    color: accentColor.withValues(alpha: 0.26),
+          Semantics(
+            button: true,
+            label: strings.sortTooltip,
+            excludeSemantics: true,
+            child: Tooltip(
+              message: strings.sortTooltip,
+              child: InkWell(
+                onTap: _cycleSortOrder,
+                borderRadius: BorderRadius.circular(24),
+                child: SizedBox(
+                  width: kMinInteractiveDimension,
+                  height: kMinInteractiveDimension,
+                  child: Center(
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: accentColor.withValues(alpha: isDark ? 0.14 : 0.12),
+                        border: Border.all(
+                          color: accentColor.withValues(alpha: 0.26),
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.swap_vert_rounded,
+                        color: accentColor,
+                        size: 21,
+                      ),
+                    ),
                   ),
-                ),
-                child: Icon(
-                  Icons.swap_vert_rounded,
-                  color: accentColor,
-                  size: 21,
                 ),
               ),
             ),
@@ -1470,7 +1546,7 @@ class _HeroPlaylistDetailViewState
     required Song? currentSong,
     required Color onBgColor,
     required Color accentColor,
-    required bool isVi,
+    required AppStrings strings,
   }) {
     return songsAsync.when(
       loading: () => const [
@@ -1481,8 +1557,10 @@ class _HeroPlaylistDetailViewState
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: ErrorStateView(
-              title: 'Playlist Error',
+              title: strings.playlistErrorTitle,
               message: err.toString(),
+              error: err,
+              strings: strings,
               onRetry: widget.onRetry,
             ),
           ),
@@ -1507,9 +1585,7 @@ class _HeroPlaylistDetailViewState
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      isVi
-                          ? 'Chưa có bài hát trong danh sách'
-                          : 'No songs in this playlist',
+                      strings.playlistEmptyMessage,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: onBgColor.withValues(alpha: 0.72),
@@ -1522,7 +1598,7 @@ class _HeroPlaylistDetailViewState
                       FilledButton.icon(
                         onPressed: widget.onAddSongsEmpty,
                         icon: const Icon(Icons.add_rounded),
-                        label: Text(isVi ? 'Thêm bài hát' : 'Add Songs'),
+                        label: Text(strings.playlistAddSongs),
                       ),
                     ],
                   ],
@@ -1550,9 +1626,7 @@ class _HeroPlaylistDetailViewState
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      isVi
-                          ? 'Không tìm thấy bài hát phù hợp'
-                          : 'No matching tracks',
+                      strings.playlistNoMatchingTracks,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: onBgColor.withValues(alpha: 0.72),
@@ -1584,6 +1658,7 @@ class _HeroPlaylistDetailViewState
                     isPlaying: isPlayingThis,
                     onBgColor: onBgColor,
                     accentColor: accentColor,
+                    moreTooltip: strings.playlistTrackOptions,
                     reorderIndex: index,
                     onTap: () => ref
                         .read(audioPlayerServiceProvider)
@@ -1610,6 +1685,7 @@ class _HeroPlaylistDetailViewState
                   isPlaying: isPlayingThis,
                   onBgColor: onBgColor,
                   accentColor: accentColor,
+                  moreTooltip: strings.playlistTrackOptions,
                   onTap: () => ref
                       .read(audioPlayerServiceProvider)
                       .playQueue(filteredSongs, startIndex: index),
@@ -1628,8 +1704,9 @@ class _HeroPlaylistDetailViewState
   Widget _buildFloatingTopBar({
     required BuildContext context,
     required List<Song> allSongs,
-    required bool isVi,
+    required AppStrings strings,
   }) {
+    final theme = Theme.of(context);
     return Positioned(
       top: 0,
       left: 0,
@@ -1645,35 +1722,35 @@ class _HeroPlaylistDetailViewState
                 children: [
                   _FrostedCircleButton(
                     icon: Icons.chevron_left_rounded,
-                    size: 42,
+                    size: 48,
                     iconSize: 26,
-                    tooltip: 'Back',
+                    tooltip: strings.back,
                     onTap: () => Navigator.of(context).maybePop(),
                   ),
                   const Spacer(),
                   _FrostedPillContainer(
-                    height: 42,
-                    borderRadius: BorderRadius.circular(21),
+                    height: 48,
+                    borderRadius: BorderRadius.circular(24),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Tooltip(
-                          message: isVi ? 'Tìm kiếm' : 'Search',
+                          message: strings.searchTitle,
                           child: InkWell(
                             onTap: _toggleSearch,
                             borderRadius: const BorderRadius.horizontal(
-                              left: Radius.circular(21),
+                              left: Radius.circular(24),
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
-                                vertical: 9,
+                                vertical: 12,
                               ),
                               child: Icon(
                                 Icons.search_rounded,
                                 size: 21,
                                 color: _isSearching
-                                    ? const Color(0xFFFFD89B)
+                                    ? theme.colorScheme.primary
                                     : Colors.white,
                               ),
                             ),
@@ -1685,7 +1762,7 @@ class _HeroPlaylistDetailViewState
                           color: Colors.white.withValues(alpha: 0.22),
                         ),
                         PopupMenuButton<String>(
-                          tooltip: isVi ? 'Tùy chọn' : 'More',
+                          tooltip: strings.more,
                           padding: EdgeInsets.zero,
                           position: PopupMenuPosition.under,
                           onSelected: (value) =>
@@ -1699,9 +1776,7 @@ class _HeroPlaylistDetailViewState
                                         const Icon(Icons.playlist_play_rounded,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi
-                                            ? 'Phát tiếp theo'
-                                            : 'Play next'),
+                                        Text(strings.playlistPlayNextLower),
                                       ],
                                     ),
                                   ),
@@ -1712,9 +1787,7 @@ class _HeroPlaylistDetailViewState
                                         const Icon(Icons.queue_music_rounded,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi
-                                            ? 'Thêm tất cả vào hàng đợi'
-                                            : 'Add all to queue'),
+                                        Text(strings.playlistAddAllToQueue),
                                       ],
                                     ),
                                   ),
@@ -1725,7 +1798,7 @@ class _HeroPlaylistDetailViewState
                                         const Icon(Icons.refresh_rounded,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi ? 'Làm mới' : 'Refresh'),
+                                        Text(strings.refresh),
                                       ],
                                     ),
                                   ),
@@ -1738,9 +1811,7 @@ class _HeroPlaylistDetailViewState
                                         const Icon(Icons.playlist_add_rounded,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi
-                                            ? 'Thêm bài hát'
-                                            : 'Add songs'),
+                                        Text(strings.playlistAddSongs),
                                       ],
                                     ),
                                   ),
@@ -1753,7 +1824,7 @@ class _HeroPlaylistDetailViewState
                                                 .drive_file_rename_outline_rounded,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi ? 'Đổi tên' : 'Rename'),
+                                        Text(strings.rename),
                                       ],
                                     ),
                                   ),
@@ -1764,7 +1835,7 @@ class _HeroPlaylistDetailViewState
                                         const Icon(Icons.edit_outlined,
                                             size: 20),
                                         const SizedBox(width: 10),
-                                        Text(isVi ? 'Chỉnh sửa' : 'Edit'),
+                                        Text(strings.edit),
                                       ],
                                     ),
                                   ),
@@ -1772,13 +1843,17 @@ class _HeroPlaylistDetailViewState
                                     value: 'delete',
                                     child: Row(
                                       children: [
-                                        const Icon(Icons.delete_outline_rounded,
-                                            size: 20, color: Colors.redAccent),
+                                        Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 20,
+                                          color: theme.colorScheme.error,
+                                        ),
                                         const SizedBox(width: 10),
                                         Text(
-                                          isVi ? 'Xóa' : 'Delete',
-                                          style: const TextStyle(
-                                              color: Colors.redAccent),
+                                          strings.delete,
+                                          style: TextStyle(
+                                            color: theme.colorScheme.error,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -1787,7 +1862,7 @@ class _HeroPlaylistDetailViewState
                           child: const Padding(
                             padding: EdgeInsets.symmetric(
                               horizontal: 14,
-                              vertical: 9,
+                              vertical: 12,
                             ),
                             child: Icon(
                               Icons.more_horiz_rounded,
@@ -1808,8 +1883,8 @@ class _HeroPlaylistDetailViewState
                     ? Padding(
                         padding: const EdgeInsets.only(top: 10),
                         child: _FrostedPillContainer(
-                          height: 44,
-                          borderRadius: BorderRadius.circular(22),
+                          height: 48,
+                          borderRadius: BorderRadius.circular(24),
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           child: Row(
                             children: [
@@ -1831,9 +1906,7 @@ class _HeroPlaylistDetailViewState
                                   decoration: InputDecoration(
                                     isDense: true,
                                     border: InputBorder.none,
-                                    hintText: isVi
-                                        ? 'Lọc bài hát trong danh sách...'
-                                        : 'Filter tracks in playlist...',
+                                    hintText: strings.playlistFilterHint,
                                     hintStyle: TextStyle(
                                       color:
                                           Colors.white.withValues(alpha: 0.55),
@@ -1849,7 +1922,7 @@ class _HeroPlaylistDetailViewState
                                 onTap: _toggleSearch,
                                 borderRadius: BorderRadius.circular(16),
                                 child: Padding(
-                                  padding: const EdgeInsets.all(4),
+                                  padding: const EdgeInsets.all(8),
                                   child: Icon(
                                     Icons.close_rounded,
                                     size: 18,
@@ -1927,14 +2000,19 @@ class _HeroCoverCollage extends StatelessWidget {
       );
     }
 
+    final semantic = AppSemanticColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Color(0xFF473728),
-            Color(0xFF2B2118),
+            Color.alphaBlend(
+              scheme.primaryContainer.withValues(alpha: 0.35),
+              semantic.surfaceElevated,
+            ),
+            semantic.surfaceBase,
           ],
         ),
       ),
@@ -1942,7 +2020,7 @@ class _HeroCoverCollage extends StatelessWidget {
         child: Icon(
           Icons.queue_music_rounded,
           size: 84,
-          color: Colors.white.withValues(alpha: 0.42),
+          color: semantic.textMuted.withValues(alpha: 0.5),
         ),
       ),
     );
@@ -2115,6 +2193,7 @@ class _TrackListRow extends StatelessWidget {
     required this.isPlaying,
     required this.onBgColor,
     required this.accentColor,
+    required this.moreTooltip,
     required this.onTap,
     required this.onMoreTap,
     this.reorderIndex,
@@ -2125,6 +2204,7 @@ class _TrackListRow extends StatelessWidget {
   final bool isPlaying;
   final Color onBgColor;
   final Color accentColor;
+  final String moreTooltip;
   final VoidCallback onTap;
   final VoidCallback onMoreTap;
   final int? reorderIndex;
@@ -2172,10 +2252,10 @@ class _TrackListRow extends StatelessWidget {
                             shape: BoxShape.circle,
                             color: accentColor,
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.arrow_downward_rounded,
                             size: 10,
-                            color: Color(0xFF1E1711),
+                            color: Theme.of(context).colorScheme.onPrimary,
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -2218,7 +2298,7 @@ class _TrackListRow extends StatelessWidget {
                 color: onBgColor.withValues(alpha: 0.65),
                 size: 22,
               ),
-              tooltip: 'Track options',
+              tooltip: moreTooltip,
               onPressed: onMoreTap,
             ),
           ],

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/animation/app_motion.dart';
+import '../core/l10n/app_strings.dart';
 import '../providers/settings_provider.dart';
 
 class EmptyStateView extends StatelessWidget {
@@ -29,56 +30,83 @@ class EmptyStateView extends StatelessWidget {
     VoidCallback? onImport,
     VoidCallback? onAction,
     String? actionLabel,
+    AppStrings? strings,
   }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.library_music_outlined,
-      title: 'No Songs in Library',
-      message: 'Scan your device storage or import audio files to start enjoying music.',
-      actionLabel: actionLabel ?? (onAction != null ? 'Add Music' : 'Scan Device'),
+      title: s.emptyLibraryTitle,
+      message: s.emptyLibraryMessage,
+      actionLabel: actionLabel ??
+          (onAction != null ? s.emptyLibraryActionAdd : s.emptyLibraryActionScan),
       onAction: onAction ?? onScan,
-      secondaryActionLabel: onImport != null ? 'Import Files' : null,
+      secondaryActionLabel: onImport != null ? s.emptyLibraryImportFiles : null,
       onSecondaryAction: onImport,
     );
   }
 
-  factory EmptyStateView.favorites({VoidCallback? onExplore, VoidCallback? onAction}) {
+  factory EmptyStateView.favorites({
+    VoidCallback? onExplore,
+    VoidCallback? onAction,
+    AppStrings? strings,
+  }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.favorite_border_rounded,
-      title: 'No Favorite Songs',
-      message: 'Tap the heart icon on any song to save your favorites right here.',
-      actionLabel: onAction != null ? 'Browse Library' : (onExplore != null ? 'Explore Music' : null),
+      title: s.emptyFavoritesTitle,
+      message: s.emptyFavoritesMessage,
+      actionLabel: onAction != null
+          ? s.emptyFavoritesActionBrowse
+          : (onExplore != null ? s.emptyFavoritesActionExplore : null),
       onAction: onAction ?? onExplore,
     );
   }
 
-  factory EmptyStateView.playlists({VoidCallback? onCreate, VoidCallback? onAction}) {
+  factory EmptyStateView.playlists({
+    VoidCallback? onCreate,
+    VoidCallback? onAction,
+    AppStrings? strings,
+  }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.playlist_add_rounded,
-      title: 'No Playlists Yet',
-      message: 'Create your first custom playlist to group your favorite tunes together.',
-      actionLabel: onAction != null ? 'Create Playlist' : (onCreate != null ? 'Create Playlist' : null),
+      title: s.emptyPlaylistsTitle,
+      message: s.emptyPlaylistsMessage,
+      actionLabel:
+          (onAction != null || onCreate != null) ? s.emptyPlaylistsActionCreate : null,
       onAction: onAction ?? onCreate,
     );
   }
 
-  factory EmptyStateView.search({String? query, VoidCallback? onClear}) {
+  factory EmptyStateView.search({
+    String? query,
+    VoidCallback? onClear,
+    AppStrings? strings,
+  }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.search_off_rounded,
-      title: 'No Results Found',
+      title: s.emptySearchTitle,
       message: query != null && query.isNotEmpty
-          ? 'No matching songs, artists, or albums found for "$query".'
-          : 'Try searching with another keyword or artist name.',
-      actionLabel: onClear != null ? 'Clear Search' : null,
+          ? s.emptySearchMessageWithQuery.replaceFirst('{query}', query)
+          : s.emptySearchMessage,
+      actionLabel: onClear != null ? s.emptySearchActionClear : null,
       onAction: onClear,
     );
   }
 
-  factory EmptyStateView.history({VoidCallback? onExplore, VoidCallback? onAction}) {
+  factory EmptyStateView.history({
+    VoidCallback? onExplore,
+    VoidCallback? onAction,
+    AppStrings? strings,
+  }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.history_rounded,
-      title: 'No Listening History',
-      message: 'Songs you play will appear here so you can easily replay your favorites.',
-      actionLabel: onAction != null ? 'Start Listening' : (onExplore != null ? 'Start Listening' : null),
+      title: s.emptyHistoryTitle,
+      message: s.emptyHistoryMessage,
+      actionLabel:
+          (onAction != null || onExplore != null) ? s.emptyHistoryActionStart : null,
       onAction: onAction ?? onExplore,
     );
   }
@@ -86,14 +114,16 @@ class EmptyStateView extends StatelessWidget {
   factory EmptyStateView.lyrics({
     VoidCallback? onImport,
     VoidCallback? onAddManually,
+    AppStrings? strings,
   }) {
+    final s = strings ?? const AppStrings.en();
     return EmptyStateView(
       icon: Icons.lyrics_outlined,
-      title: 'No Lyrics Available',
-      message: 'Import an .lrc file or paste lyrics to sing along with real-time sync.',
-      actionLabel: 'Import .lrc',
+      title: s.emptyLyricsTitle,
+      message: s.emptyLyricsMessage,
+      actionLabel: s.emptyLyricsActionImport,
       onAction: onImport,
-      secondaryActionLabel: 'Add Manually',
+      secondaryActionLabel: s.emptyLyricsActionManual,
       onSecondaryAction: onAddManually,
     );
   }
