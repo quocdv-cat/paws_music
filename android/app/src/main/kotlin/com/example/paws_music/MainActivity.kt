@@ -3,6 +3,7 @@ package com.example.paws_music
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.PictureInPictureParams
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -19,6 +20,7 @@ import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Rational
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -128,6 +130,8 @@ class MainActivity : AudioServiceActivity() {
                     "getDeviceInfo" -> result.success(getDeviceInfo())
                     "getAudioOutputInfo" -> result.success(getAudioOutputInfo())
                     "getMaterialYouSeedColor" -> result.success(getMaterialYouSeedColor())
+                    "isPictureInPictureSupported" -> result.success(isPictureInPictureSupported())
+                    "enterPictureInPicture" -> result.success(enterPictureInPicture())
                     else -> result.notImplemented()
                 }
             }
@@ -694,6 +698,23 @@ class MainActivity : AudioServiceActivity() {
             if (cursor.isNull(col)) 0 else cursor.getInt(col)
         } catch (_: Exception) {
             0
+        }
+    }
+
+    private fun isPictureInPictureSupported(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun enterPictureInPicture(): Boolean {
+        if (!isPictureInPictureSupported()) return false
+        return try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (_: Exception) {
+            false
         }
     }
 
