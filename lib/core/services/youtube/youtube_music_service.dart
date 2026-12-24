@@ -139,6 +139,26 @@ class ResolvedAudioStream {
   final DateTime? expiresAt;
 }
 
+class ResolvedVideoStream {
+  const ResolvedVideoStream({
+    required this.url,
+    required this.width,
+    required this.height,
+    this.expiresAt,
+    this.headers = const {},
+    this.mimeType = 'video/mp4',
+    this.isMuxed = false,
+  });
+
+  final String url;
+  final int width;
+  final int height;
+  final DateTime? expiresAt;
+  final Map<String, String> headers;
+  final String mimeType;
+  final bool isMuxed;
+}
+
 class _CachedStreamEntry {
   _CachedStreamEntry(this.stream, this.expiresAt);
 
@@ -326,6 +346,7 @@ class YouTubeMusicService {
   DateTime? _visitorDataExpiresAt;
 
   final Map<String, _CachedStreamEntry> _streamCache = {};
+  final Map<String, ResolvedVideoStream> _videoStreamCache = {};
   final Map<String, _CachedSongListEntry> _quickPicksCache = {};
   final Map<String, Future<Song>> _activeDownloads = {};
 
@@ -767,15 +788,18 @@ class YouTubeMusicService {
   void invalidateStreamCache([String? videoId]) {
     if (videoId == null) {
       _streamCache.clear();
+      _videoStreamCache.clear();
       return;
     }
     _streamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
+    _videoStreamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
   }
 
   void clearCaches() {
     _visitorData = null;
     _visitorDataExpiresAt = null;
     _streamCache.clear();
+    _videoStreamCache.clear();
     _quickPicksCache.clear();
   }
 
@@ -868,6 +892,364 @@ class YouTubeMusicService {
       return diff > maxBackoffDelay ? maxBackoffDelay : diff;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Selects the best playable video stream from an InnerTube `/player` JSON
+  /// response, preferring MP4 (and H.264 `avc1` when present) at or below
+  /// [maxHeight] (default 720p) to keep memory and GPU usage low.
+  static ResolvedVideoStream? selectBestVideoFormat(
+    Map<String, dynamic> playerJson, {
+    int maxHeight = 720,
+    Map<String, String> headers = const {},
+    DateTime? now,
+  }) {
+    final streamingData = playerJson['streamingData'];
+    if (streamingData is! Map<String, dynamic>) return null;
+
+    final expiresInSeconds =
+        int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
+    final candidates = <({
+      String url,
+      int width,
+      int height,
+      String mimeType,
+      String rawMime,
+      int bitrate,
+      bool isMuxed,
+    })>[];
+
+    void collect(dynamic rawList, {required bool isMuxed}) {
+      if (rawList is! List) return;
+      for (final entry in rawList.whereType<Map<String, dynamic>>()) {
+        final rawUrl = (entry['url'] as String?)?.trim() ?? '';
+        if (rawUrl.isEmpty) continue;
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null || !uri.hasAuthority || uri.host.isEmpty) continue;
+
+        final rawMime = ((entry['mimeType'] as String?) ?? '').trim();
+        final lowerMime = rawMime.toLowerCase();
+        if (!lowerMime.startsWith('video/')) continue;
+        final mimeBase = lowerMime.split(';').first.trim();
+
+        final width = (entry['width'] as num?)?.toInt() ?? 0;
+        final height = (entry['height'] as num?)?.toInt() ?? 0;
+        if (width <= 0 || height <= 0) continue;
+
+        final bitrate = (entry['bitrate'] as num?)?.toInt() ?? 0;
+        candidates.add((
+          url: rawUrl,
+          width: width,
+          height: height,
+          mimeType: mimeBase,
+          rawMime: lowerMime,
+          bitrate: bitrate,
+          isMuxed: isMuxed,
+        ));
+      }
+    }
+
+    collect(streamingData['formats'], isMuxed: true);
+    collect(streamingData['adaptiveFormats'], isMuxed: false);
+
+    if (candidates.isEmpty) return null;
+
+    candidates.sort((a, b) {
+      final aWithin = a.height <= maxHeight;
+      final bWithin = b.height <= maxHeight;
+      if (aWithin != bWithin) return aWithin ? -1 : 1;
+
+      final aMp4 = a.mimeType == 'video/mp4';
+      final bMp4 = b.mimeType == 'video/mp4';
+      if (aMp4 != bMp4) return aMp4 ? -1 : 1;
+
+      final aAvc = a.rawMime.contains('avc1');
+      final bAvc = b.rawMime.contains('avc1');
+      if (aAvc != bAvc) return aAvc ? -1 : 1;
+
+      if (a.height != b.height) {
+        // Within cap: prefer highest resolution up to maxHeight.
+        // Above cap: prefer lowest resolution above maxHeight to save memory.
+        return aWithin
+            ? b.height.compareTo(a.height)
+            : a.height.compareTo(b.height);
+      }
+
+      if (a.isMuxed != b.isMuxed) return a.isMuxed ? -1 : 1;
+      return b.bitrate.compareTo(a.bitrate);
+    });
+
+    final best = candidates.first;
+    return ResolvedVideoStream(
+      url: best.url,
+      width: best.width,
+      height: best.height,
+      mimeType: best.mimeType,
+      isMuxed: best.isMuxed,
+      headers: headers,
+      expiresAt: computeEffectiveStreamExpiry(
+        best.url,
+        expiresInSeconds: expiresInSeconds,
+        now: now,
+      ),
+    );
+  }
+
+  /// Resolves a playable video stream URL (muted overlay playback) for a
+  /// YouTube Music track without altering audio stream resolution.
+  ///
+  /// Prefers MP4 streams at or below [maxHeight] (720p default). Returns `null`
+  /// when no suitable video stream is available.
+  Future<ResolvedVideoStream?> resolveVideoStreamUrl(
+    String videoId, {
+    YouTubeAccountSession? session,
+    YouTubeCancelToken? cancelToken,
+    int maxHeight = 720,
+  }) async {
+    final cleanId = videoId.trim();
+    if (cleanId.isEmpty) return null;
+    cancelToken?.throwIfCancelled();
+
+    final cacheKey = '${cleanId}_$maxHeight';
+    final now = _nowFn();
+    final cached = _videoStreamCache[cacheKey];
+    if (cached != null) {
+      if (cached.expiresAt == null || now.isBefore(cached.expiresAt!)) {
+        return cached;
+      }
+      _videoStreamCache.remove(cacheKey);
+    }
+
+    final activeSession =
+        (session != null && session.isValid) ? session : null;
+    final locale = resolveLocale(localeName: localeNameProvider?.call());
+
+    // Try InnerTube VISIONOS first, then IOS_PRODUCER.
+    final clientConfigs = <({
+      String name,
+      String nameId,
+      String version,
+      String userAgent,
+      Map<String, dynamic> clientPayload,
+      bool allowAuth,
+    })>[
+      (
+        name: _visionOsClientName,
+        nameId: _visionOsClientNameId,
+        version: _visionOsClientVersion,
+        userAgent: _visionOsUserAgent,
+        allowAuth: activeSession != null,
+        clientPayload: {
+          'clientName': _visionOsClientName,
+          'clientVersion': _visionOsClientVersion,
+          'osName': _visionOsOsName,
+          'osVersion': _visionOsOsVersion,
+          'deviceMake': _visionOsDeviceMake,
+          'deviceModel': _visionOsDeviceModel,
+          'hl': locale.hl,
+          'gl': locale.gl,
+        },
+      ),
+      (
+        name: _iosProducerClientName,
+        nameId: _iosProducerClientNameId,
+        version: _iosProducerClientVersion,
+        userAgent: _iosProducerUserAgent,
+        allowAuth: false,
+        clientPayload: {
+          'clientName': _iosProducerClientName,
+          'clientVersion': _iosProducerClientVersion,
+          'deviceMake': _iosProducerDeviceMake,
+          'deviceModel': _iosProducerDeviceModel,
+          'osName': _iosProducerOsName,
+          'osVersion': _iosProducerOsVersion,
+          'hl': locale.hl,
+          'gl': locale.gl,
+        },
+      ),
+    ];
+
+    final visitorData = (activeSession?.visitorData.trim().isNotEmpty ?? false)
+        ? activeSession!.visitorData.trim()
+        : ((await _getVisitorData()) ?? '');
+
+    for (final cfg in clientConfigs) {
+      cancelToken?.throwIfCancelled();
+      try {
+        final payload = Map<String, dynamic>.from(cfg.clientPayload);
+        if (visitorData.isNotEmpty) {
+          payload['visitorData'] = visitorData;
+        }
+        final headers = <String, String>{
+          if (cfg.allowAuth && activeSession != null)
+            ...YouTubeAuthService.buildAuthHeaders(
+              activeSession,
+              origin: _youtubeOrigin,
+            ),
+          'Content-Type': 'application/json',
+          'Origin': _youtubeOrigin,
+          'User-Agent': cfg.userAgent,
+          'X-YouTube-Client-Name': cfg.nameId,
+          'X-YouTube-Client-Version': cfg.version,
+          if (visitorData.isNotEmpty) 'X-Goog-Visitor-Id': visitorData,
+        };
+
+        final resp = await _postWithBackoff(
+          Uri.parse(
+            'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+          ),
+          headers: headers,
+          body: jsonEncode({
+            'videoId': cleanId,
+            'contentCheckOk': true,
+            'racyCheckOk': true,
+            'context': {'client': payload},
+          }),
+          timeout: const Duration(seconds: 10),
+          cancelToken: cancelToken,
+        );
+
+        if (resp.statusCode != 200) continue;
+
+        final json =
+            jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true))
+                as Map<String, dynamic>;
+        if (_parsePlayabilityError(json) != null) continue;
+
+        final cdnHeaders = <String, String>{
+          'User-Agent': cfg.userAgent,
+          'Accept-Encoding': 'identity',
+        };
+        final best = selectBestVideoFormat(
+          json,
+          maxHeight: maxHeight,
+          headers: cdnHeaders,
+          now: _nowFn(),
+        );
+        if (best != null) {
+          _cacheVideoStream(cacheKey, best);
+          return best;
+        }
+      } on YouTubeCancelledException {
+        rethrow;
+      } catch (e) {
+        _logStreamDiag('video ${cfg.name} $cleanId err: ${e.runtimeType}: $e');
+      }
+    }
+
+    // Fallback to youtube_explode_dart manifest videoOnly/muxed streams.
+    for (final clients in _clientFallbackOrder) {
+      cancelToken?.throwIfCancelled();
+      try {
+        final fetcher = fallbackManifestFetcher;
+        final manifest = await (fetcher != null
+                ? fetcher(cleanId, clients)
+                : _yt.videos.streamsClient.getManifest(
+                    cleanId,
+                    ytClients: clients,
+                  ))
+            .timeout(_fallbackClientTimeout);
+        cancelToken?.throwIfCancelled();
+
+        final candidates = <({
+          String url,
+          int width,
+          int height,
+          String mimeType,
+          String rawMime,
+          int bitrate,
+          bool isMuxed,
+        })>[];
+
+        for (final s in manifest.muxed) {
+          final urlStr = s.url.toString();
+          if (!s.url.hasAuthority || s.url.host.isEmpty) continue;
+          candidates.add((
+            url: urlStr,
+            width: s.videoResolution.width,
+            height: s.videoResolution.height,
+            mimeType: s.codec.mimeType.toLowerCase(),
+            rawMime: s.codec.toString().toLowerCase(),
+            bitrate: s.bitrate.bitsPerSecond,
+            isMuxed: true,
+          ));
+        }
+        for (final s in manifest.videoOnly) {
+          final urlStr = s.url.toString();
+          if (!s.url.hasAuthority || s.url.host.isEmpty) continue;
+          candidates.add((
+            url: urlStr,
+            width: s.videoResolution.width,
+            height: s.videoResolution.height,
+            mimeType: s.codec.mimeType.toLowerCase(),
+            rawMime: s.codec.toString().toLowerCase(),
+            bitrate: s.bitrate.bitsPerSecond,
+            isMuxed: false,
+          ));
+        }
+
+        if (candidates.isEmpty) continue;
+        candidates.sort((a, b) {
+          final aWithin = a.height <= maxHeight;
+          final bWithin = b.height <= maxHeight;
+          if (aWithin != bWithin) return aWithin ? -1 : 1;
+
+          final aMp4 = a.mimeType == 'video/mp4';
+          final bMp4 = b.mimeType == 'video/mp4';
+          if (aMp4 != bMp4) return aMp4 ? -1 : 1;
+
+          final aAvc = a.rawMime.contains('avc1');
+          final bAvc = b.rawMime.contains('avc1');
+          if (aAvc != bAvc) return aAvc ? -1 : 1;
+
+          if (a.height != b.height) {
+            return aWithin
+                ? b.height.compareTo(a.height)
+                : a.height.compareTo(b.height);
+          }
+
+          if (a.isMuxed != b.isMuxed) return a.isMuxed ? -1 : 1;
+          return b.bitrate.compareTo(a.bitrate);
+        });
+
+        final best = candidates.first;
+        final clientInfo = clients.first.payload['context']?['client'];
+        final ua = clientInfo is Map ? clientInfo['userAgent'] as String? : null;
+        final resolved = ResolvedVideoStream(
+          url: best.url,
+          width: best.width,
+          height: best.height,
+          mimeType: best.mimeType.isNotEmpty ? best.mimeType : 'video/mp4',
+          isMuxed: best.isMuxed,
+          headers: <String, String>{
+            if (ua != null && ua.trim().isNotEmpty) 'User-Agent': ua.trim(),
+          },
+          expiresAt: computeEffectiveStreamExpiry(best.url, now: _nowFn()),
+        );
+        _cacheVideoStream(cacheKey, resolved);
+        return resolved;
+      } on YouTubeCancelledException {
+        rethrow;
+      } catch (e) {
+        _logStreamDiag('video fallback $cleanId err: ${e.runtimeType}: $e');
+      }
+    }
+
+    return null;
+  }
+
+  void _cacheVideoStream(String key, ResolvedVideoStream stream) {
+    final now = _nowFn();
+    _videoStreamCache.removeWhere(
+      (_, entry) => entry.expiresAt != null && !now.isBefore(entry.expiresAt!),
+    );
+    _videoStreamCache.remove(key);
+    if (stream.expiresAt != null && !stream.expiresAt!.isAfter(now)) {
+      return;
+    }
+    _videoStreamCache[key] = stream;
+    while (_videoStreamCache.length > _maxStreamCacheEntries) {
+      _videoStreamCache.remove(_videoStreamCache.keys.first);
     }
   }
 
@@ -2737,6 +3119,7 @@ class YouTubeMusicService {
 
   void dispose() {
     _streamCache.clear();
+    _videoStreamCache.clear();
     _quickPicksCache.clear();
     _ytClient?.close();
     _ytClient = null;

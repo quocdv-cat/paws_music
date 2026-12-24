@@ -33,9 +33,23 @@ import 'tabs/player_credits_tab.dart';
 import 'tabs/player_effects_tab.dart';
 import 'tabs/player_lyrics_tab.dart';
 import 'tabs/player_queue_tab.dart';
+import 'widgets/music_video_overlay.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
-  const PlayerScreen({super.key});
+  const PlayerScreen({
+    super.key,
+    this.videoStreamResolver,
+    this.videoControllerFactory,
+    this.videoSurfaceBuilder,
+    this.onEnterPip,
+    this.pipSupportedOverride,
+  });
+
+  final VideoStreamResolver? videoStreamResolver;
+  final VideoControllerFactory? videoControllerFactory;
+  final VideoSurfaceBuilder? videoSurfaceBuilder;
+  final EnterPipCallback? onEnterPip;
+  final bool? pipSupportedOverride;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -90,6 +104,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   int _activeTabIndex = 0;
+  bool _isVideoMode = false;
   String? _lastPaletteRequestKey;
   Color? _dynamicAccent;
   Color _dominantBackdropColor = DynamicArtworkPalette.defaultWarmBackdrop;
@@ -248,6 +263,44 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     setState(() => _activeTabIndex = index);
   }
 
+  void _toggleVideoMode(Song song) {
+    if (!YouTubeMusicService.isYouTubeSong(song)) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isVideoMode = !_isVideoMode;
+      if (_isVideoMode) {
+        _activeTabIndex = 0;
+      }
+    });
+  }
+
+  void _closeVideoMode() {
+    if (!_isVideoMode) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isVideoMode = false);
+  }
+
+  Widget _buildMusicVideoOverlay({
+    required Song song,
+    required Color accentColor,
+    required bool reduceMotion,
+    bool compact = false,
+  }) {
+    return MusicVideoOverlay(
+      key: ValueKey('player_video_overlay_${song.id}'),
+      song: song,
+      accentColor: accentColor,
+      onCloseVideo: _closeVideoMode,
+      reduceMotion: reduceMotion,
+      compact: compact,
+      videoStreamResolver: widget.videoStreamResolver,
+      videoControllerFactory: widget.videoControllerFactory,
+      videoSurfaceBuilder: widget.videoSurfaceBuilder,
+      onEnterPip: widget.onEnterPip,
+      pipSupportedOverride: widget.pipSupportedOverride,
+    );
+  }
+
   void _handleHorizontalSwipe(
     DragEndDetails details,
     AudioPlayerService playerSvc,
@@ -311,10 +364,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           key: const ValueKey('player_tab_credits'),
           child: PlayerCreditsTab(song: song),
         ),
-      _ => _buildHeroGestureOverlay(
-          song: song,
-          reduceMotion: reduceMotion,
-        ),
+      _ => (_isVideoMode && YouTubeMusicService.isYouTubeSong(song))
+          ? Padding(
+              key: const ValueKey('player_tab_video'),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: _buildMusicVideoOverlay(
+                song: song,
+                accentColor: accentColor,
+                reduceMotion: reduceMotion,
+              ),
+            )
+          : _buildHeroGestureOverlay(
+              song: song,
+              reduceMotion: reduceMotion,
+            ),
     };
   }
 
@@ -509,7 +572,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               baseBlur: 18.0,
               reduceMotion: reduceMotion,
             ).clamp(0.0, 18.0);
-            final showHeroArtwork = _activeTabIndex == 0;
+            final showVideoMode =
+                _isVideoMode && YouTubeMusicService.isYouTubeSong(song);
+            final showHeroArtwork = _activeTabIndex == 0 && !showVideoMode;
             final paletteTransitionDuration = AppMotion.resolveDuration(
               AppMotion.expressive,
               reduceMotion: reduceMotion,
@@ -1002,6 +1067,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                     child: LayoutBuilder(
                       builder: (context, artBox) {
+                        final showVideoInLeft = _isVideoMode &&
+                            YouTubeMusicService.isYouTubeSong(song);
+                        if (showVideoInLeft) {
+                          return Center(
+                            child: AspectRatio(
+                              aspectRatio: 16 / 9,
+                              child: _buildMusicVideoOverlay(
+                                song: song,
+                                accentColor: accentColor,
+                                reduceMotion: reduceMotion,
+                                compact: isLandscapeCompact,
+                              ),
+                            ),
+                          );
+                        }
                         final artSide = math
                             .min(artBox.maxWidth, artBox.maxHeight)
                             .clamp(0.0, 440.0);
@@ -1299,6 +1379,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
           ),
           const SizedBox(width: 4),
+          if (song != null && YouTubeMusicService.isYouTubeSong(song)) ...[
+            _ImmersiveCircleButton(
+              key: const ValueKey('player_video_mode_toggle'),
+              icon: _isVideoMode
+                  ? Icons.album_rounded
+                  : Icons.videocam_rounded,
+              tooltip: strings.language == AppLanguage.vi
+                  ? (_isVideoMode ? 'Chuyển sang âm thanh' : 'Xem video nhạc')
+                  : (_isVideoMode ? 'Switch to audio' : 'Watch music video'),
+              size: btnSize,
+              fillColor: _isVideoMode
+                  ? accentColor.withValues(alpha: 0.34)
+                  : Colors.black.withValues(alpha: 0.24),
+              borderColor: _isVideoMode
+                  ? accentColor.withValues(alpha: 0.85)
+                  : Colors.white.withValues(alpha: 0.22),
+              onPressed: () => _toggleVideoMode(song),
+            ),
+            const SizedBox(width: 2),
+          ],
           Consumer(
             builder: (ctx, jamRef, _) {
               final isJamActive = jamRef.watch(
@@ -2724,6 +2824,7 @@ class _ImmersiveFrostedSurface extends StatelessWidget {
 
 class _ImmersiveCircleButton extends StatelessWidget {
   const _ImmersiveCircleButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,

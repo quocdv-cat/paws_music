@@ -1,0 +1,739 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:paws_music/core/l10n/app_strings.dart';
+import 'package:paws_music/core/services/audio/audio_player_service.dart';
+import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
+import 'package:paws_music/core/theme/app_theme.dart';
+import 'package:paws_music/models/song.dart';
+import 'package:paws_music/providers/player_provider.dart';
+import 'package:paws_music/providers/settings_provider.dart';
+import 'package:paws_music/repositories/settings_repository.dart';
+import 'package:paws_music/screens/player/player_screen.dart';
+import 'package:paws_music/screens/player/widgets/music_video_overlay.dart';
+import 'package:rxdart/rxdart.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/just_audio_test_mock.dart';
+
+class _StaticAppearanceNotifier extends AppearanceSettingsNotifier {
+  @override
+  Future<AppearanceSettings> build() async => const AppearanceSettings();
+}
+
+class _EnglishAppLanguageNotifier extends AppLanguageNotifier {
+  @override
+  Future<AppLanguage> build() async => AppLanguage.en;
+}
+
+class _FakeAudioPlayerService implements AudioPlayerService {
+  _FakeAudioPlayerService(PlayerStateModel initial)
+      : _subject = BehaviorSubject<PlayerStateModel>.seeded(initial);
+
+  final BehaviorSubject<PlayerStateModel> _subject;
+
+  @override
+  Stream<PlayerStateModel> get stateStream => _subject.stream;
+
+  @override
+  PlayerStateModel get currentState => _subject.value;
+
+  void emit(PlayerStateModel next) => _subject.add(next);
+
+  @override
+  void dispose() {
+    _subject.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeVideoController implements VideoOverlayController {
+  _FakeVideoController();
+
+  bool initialized = false;
+  bool disposed = false;
+  int disposeCount = 0;
+  bool playing = false;
+  double? lastVolume;
+  bool? lastLooping;
+  final List<Duration> seekHistory = [];
+  Duration _position = Duration.zero;
+
+  @override
+  Future<void> initialize() async {
+    initialized = true;
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    lastVolume = volume;
+  }
+
+  @override
+  Future<void> setLooping(bool looping) async {
+    lastLooping = looping;
+  }
+
+  @override
+  Future<void> play() async {
+    playing = true;
+  }
+
+  @override
+  Future<void> pause() async {
+    playing = false;
+  }
+
+  @override
+  Future<void> seekTo(Duration position) async {
+    seekHistory.add(position);
+    _position = position;
+  }
+
+  void setSimulatedPosition(Duration pos) {
+    _position = pos;
+  }
+
+  @override
+  Duration get position => _position;
+
+  @override
+  bool get isPlaying => playing;
+
+  @override
+  bool get isInitialized => initialized;
+
+  @override
+  double get aspectRatio => 16 / 9;
+
+  @override
+  Widget buildView(BuildContext context) =>
+      const ColoredBox(color: Colors.blueGrey);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    disposeCount++;
+  }
+}
+
+Song _ytmSong({
+  String id = 'ytm_abc123',
+  String videoId = 'abc123',
+  String title = 'Midnight Echo',
+}) {
+  return Song(
+    id: id,
+    title: title,
+    artist: 'Luna Drift',
+    album: 'Night Tapes',
+    albumArtist: 'Luna Drift',
+    genre: 'Synth',
+    year: 2026,
+    trackNumber: 1,
+    discNumber: 1,
+    duration: 210000,
+    filePath: 'ytm://$videoId',
+    fileName: '$videoId.webm',
+    format: 'YTM',
+    bitrate: 160,
+    sampleRate: 48000,
+    fileSize: 0,
+    artworkPath: null,
+    dateAdded: DateTime(2026, 3, 1),
+    playCount: 0,
+    isFavorite: false,
+  );
+}
+
+Song _localSong({String id = 'local_1'}) {
+  return Song(
+    id: id,
+    title: 'Warm Vinyl',
+    artist: 'Studio Trio',
+    album: 'Sessions',
+    albumArtist: 'Studio Trio',
+    genre: 'Jazz',
+    year: 2025,
+    trackNumber: 1,
+    discNumber: 1,
+    duration: 185000,
+    filePath: '/music/warm_vinyl.flac',
+    fileName: 'warm_vinyl.flac',
+    format: 'FLAC',
+    bitrate: 1411,
+    sampleRate: 44100,
+    fileSize: 22000000,
+    artworkPath: null,
+    dateAdded: DateTime(2026, 3, 1),
+    playCount: 0,
+    isFavorite: false,
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final justAudioMock = JustAudioTestMock();
+
+  setUpAll(() {
+    justAudioMock.install();
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('Stage 4B: AndroidManifest PiP configuration', () {
+    test('MainActivity declares android:supportsPictureInPicture="true"', () {
+      final manifest =
+          File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      expect(manifest, contains('android:name=".MainActivity"'));
+      expect(manifest, contains('android:supportsPictureInPicture="true"'));
+      expect(manifest, contains('smallestScreenSize'));
+      expect(manifest, contains('screenSize'));
+    });
+  });
+
+  group('Stage 4B: YouTubeMusicService.selectBestVideoFormat', () {
+    test('prefers H.264 MP4 <= 720p over WebM and 1080p', () {
+      final json = <String, dynamic>{
+        'streamingData': {
+          'expiresInSeconds': '3600',
+          'formats': [
+            {
+              'url': 'https://cdn.example.com/muxed_360.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+              'width': 640,
+              'height': 360,
+              'bitrate': 500000,
+            },
+          ],
+          'adaptiveFormats': [
+            {
+              'url': 'https://cdn.example.com/video_1080.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.640028"',
+              'width': 1920,
+              'height': 1080,
+              'bitrate': 4000000,
+            },
+            {
+              'url': 'https://cdn.example.com/video_720.webm',
+              'mimeType': 'video/webm; codecs="vp9"',
+              'width': 1280,
+              'height': 720,
+              'bitrate': 1800000,
+            },
+            {
+              'url': 'https://cdn.example.com/video_720_av1.mp4',
+              'mimeType': 'video/mp4; codecs="av01.0.05M.08"',
+              'width': 1280,
+              'height': 720,
+              'bitrate': 1600000,
+            },
+            {
+              'url': 'https://cdn.example.com/video_720_avc.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.4d401f"',
+              'width': 1280,
+              'height': 720,
+              'bitrate': 1500000,
+            },
+            {
+              'url': 'https://cdn.example.com/audio_140.mp4',
+              'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+              'bitrate': 128000,
+            },
+          ],
+        },
+      };
+
+      final best = YouTubeMusicService.selectBestVideoFormat(
+        json,
+        headers: const {'User-Agent': 'test-ua'},
+        now: DateTime.utc(2026, 12, 24, 18, 0),
+      );
+      expect(best, isNotNull);
+      expect(best!.url, 'https://cdn.example.com/video_720_avc.mp4');
+      expect(best.width, 1280);
+      expect(best.height, 720);
+      expect(best.mimeType, 'video/mp4');
+      expect(best.headers['User-Agent'], 'test-ua');
+      expect(best.expiresAt, isNotNull);
+    });
+
+    test('falls back to lowest resolution above cap when only >720p exists', () {
+      final json = <String, dynamic>{
+        'streamingData': {
+          'adaptiveFormats': [
+            {
+              'url': 'https://cdn.example.com/video_2160.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.640033"',
+              'width': 3840,
+              'height': 2160,
+              'bitrate': 12000000,
+            },
+            {
+              'url': 'https://cdn.example.com/video_1080.mp4',
+              'mimeType': 'video/mp4; codecs="avc1.640028"',
+              'width': 1920,
+              'height': 1080,
+              'bitrate': 4000000,
+            },
+          ],
+        },
+      };
+
+      final best = YouTubeMusicService.selectBestVideoFormat(json);
+      expect(best, isNotNull);
+      expect(best!.height, 1080);
+    });
+
+    test('returns null safely for missing, empty, cipher-only, or audio-only formats', () {
+      expect(YouTubeMusicService.selectBestVideoFormat({}), isNull);
+      expect(
+        YouTubeMusicService.selectBestVideoFormat({'streamingData': {}}),
+        isNull,
+      );
+      expect(
+        YouTubeMusicService.selectBestVideoFormat({
+          'streamingData': {
+            'adaptiveFormats': [
+              {
+                'signatureCipher': 's=abc&url=https://example.com/v.mp4',
+                'mimeType': 'video/mp4; codecs="avc1.4d401f"',
+                'width': 1280,
+                'height': 720,
+              },
+              {
+                'url': 'https://example.com/audio.mp4',
+                'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                'bitrate': 128000,
+              },
+              {
+                'url': 'not-a-valid-host',
+                'mimeType': 'video/mp4',
+                'width': 640,
+                'height': 360,
+              },
+            ],
+          },
+        }),
+        isNull,
+      );
+    });
+
+    test('resolveVideoStreamUrl returns null for blank videoId', () async {
+      final svc = YouTubeMusicService.forTesting();
+      addTearDown(svc.dispose);
+      expect(await svc.resolveVideoStreamUrl('   '), isNull);
+    });
+  });
+
+  group('Stage 4B: MusicVideoOverlay states & disposal', () {
+    Future<void> pumpOverlay(
+      WidgetTester tester, {
+      required Song song,
+      required _FakeAudioPlayerService player,
+      required VideoStreamResolver resolver,
+      required VideoControllerFactory controllerFactory,
+      required VoidCallback onClose,
+      EnterPipCallback? onEnterPip,
+      bool pipSupported = true,
+    }) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            audioPlayerServiceProvider.overrideWithValue(player),
+            appLanguageProvider.overrideWith(_EnglishAppLanguageNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: SizedBox(
+                width: 360,
+                height: 240,
+                child: MusicVideoOverlay(
+                  song: song,
+                  accentColor: const Color(0xFFFF6B4A),
+                  onCloseVideo: onClose,
+                  reduceMotion: true,
+                  videoStreamResolver: resolver,
+                  videoControllerFactory: controllerFactory,
+                  videoSurfaceBuilder: (_, _) => const ColoredBox(
+                    key: ValueKey('fake_video_surface'),
+                    color: Color(0xFF1E293B),
+                  ),
+                  onEnterPip: onEnterPip,
+                  pipSupportedOverride: pipSupported,
+                  audioPlayerServiceOverride: player,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('shows loading state with >=48dp close button, then plays muted and synced',
+        (tester) async {
+      final song = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(
+          currentSong: song,
+          isPlaying: true,
+          position: const Duration(seconds: 12),
+          duration: const Duration(minutes: 3),
+        ),
+      );
+      addTearDown(player.dispose);
+
+      final completer = Completer<ResolvedVideoStream?>();
+      _FakeVideoController? createdCtrl;
+      var closedCount = 0;
+      var pipCalls = 0;
+
+      await pumpOverlay(
+        tester,
+        song: song,
+        player: player,
+        resolver: (_) => completer.future,
+        controllerFactory: (_) {
+          createdCtrl = _FakeVideoController();
+          return createdCtrl!;
+        },
+        onClose: () => closedCount++,
+        onEnterPip: () async {
+          pipCalls++;
+          return true;
+        },
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('music_video_loading')), findsOneWidget);
+      final loadingCloseSize = tester.getSize(
+        find.byKey(const ValueKey('music_video_loading_close_button')),
+      );
+      expect(loadingCloseSize.width, greaterThanOrEqualTo(48));
+      expect(loadingCloseSize.height, greaterThanOrEqualTo(48));
+
+      completer.complete(
+        const ResolvedVideoStream(
+          url: 'https://cdn.example.com/v720.mp4',
+          width: 1280,
+          height: 720,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(const ValueKey('music_video_playing')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fake_video_surface')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music_video_sync_badge')), findsOneWidget);
+
+      final pipSize = tester.getSize(
+        find.byKey(const ValueKey('music_video_pip_button')),
+      );
+      final audioSize = tester.getSize(
+        find.byKey(const ValueKey('music_video_audio_toggle_button')),
+      );
+      expect(pipSize.width, greaterThanOrEqualTo(48));
+      expect(pipSize.height, greaterThanOrEqualTo(48));
+      expect(audioSize.width, greaterThanOrEqualTo(48));
+      expect(audioSize.height, greaterThanOrEqualTo(48));
+
+      expect(createdCtrl, isNotNull);
+      expect(createdCtrl!.lastVolume, 0.0);
+      expect(createdCtrl!.playing, isTrue);
+      expect(createdCtrl!.seekHistory, contains(const Duration(seconds: 12)));
+
+      await tester.tap(find.byKey(const ValueKey('music_video_pip_button')));
+      await tester.pump();
+      expect(pipCalls, 1);
+
+      // Simulate audio drift > 800ms and advance sync timer.
+      player.emit(
+        player.currentState.copyWith(position: const Duration(seconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 1050));
+      expect(createdCtrl!.seekHistory.last, const Duration(seconds: 25));
+
+      // Audio pause pauses video too.
+      player.emit(player.currentState.copyWith(isPlaying: false));
+      await tester.pump();
+      expect(createdCtrl!.playing, isFalse);
+
+      // Tapping back-to-audio triggers callback.
+      await tester.tap(
+        find.byKey(const ValueKey('music_video_audio_toggle_button')),
+      );
+      await tester.pump();
+      expect(closedCount, 1);
+
+      // Unmounting cleanly disposes video controller.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(createdCtrl!.disposed, isTrue);
+    });
+
+    testWidgets('shows error fallback with Retry and Back to Audio (>=48dp) and recovers on retry',
+        (tester) async {
+      final song = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: song, isPlaying: false),
+      );
+      addTearDown(player.dispose);
+
+      var attempts = 0;
+      _FakeVideoController? ctrl;
+      var closedCount = 0;
+
+      await pumpOverlay(
+        tester,
+        song: song,
+        player: player,
+        resolver: (_) async {
+          attempts++;
+          if (attempts == 1) return null;
+          return const ResolvedVideoStream(
+            url: 'https://cdn.example.com/retry.mp4',
+            width: 1280,
+            height: 720,
+          );
+        },
+        controllerFactory: (_) {
+          ctrl = _FakeVideoController();
+          return ctrl!;
+        },
+        onClose: () => closedCount++,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('music_video_error')), findsOneWidget);
+      final retrySize = tester.getSize(
+        find.byKey(const ValueKey('music_video_retry_button')),
+      );
+      final exitSize = tester.getSize(
+        find.byKey(const ValueKey('music_video_back_to_audio_button')),
+      );
+      expect(retrySize.height, greaterThanOrEqualTo(48));
+      expect(exitSize.height, greaterThanOrEqualTo(48));
+
+      await tester.tap(find.byKey(const ValueKey('music_video_retry_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(attempts, 2);
+      expect(find.byKey(const ValueKey('music_video_playing')), findsOneWidget);
+      expect(ctrl!.lastVolume, 0.0);
+
+      await tester.tap(
+        find.byKey(const ValueKey('music_video_audio_toggle_button')),
+      );
+      await tester.pump();
+      expect(closedCount, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(ctrl!.disposed, isTrue);
+    });
+  });
+
+  group('Stage 4B: PlayerScreen Audio <-> Video integration', () {
+    Future<void> pumpPlayer(
+      WidgetTester tester, {
+      required Size size,
+      required _FakeAudioPlayerService player,
+      required Song? song,
+      required VideoControllerFactory controllerFactory,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            audioPlayerServiceProvider.overrideWithValue(player),
+            appearanceSettingsProvider
+                .overrideWith(_StaticAppearanceNotifier.new),
+            appLanguageProvider.overrideWith(_EnglishAppLanguageNotifier.new),
+            playerStateStreamProvider.overrideWith((ref) => player.stateStream),
+            currentSongProvider.overrideWith(
+              (ref) => player.stateStream.map((s) => s.currentSong).distinct(),
+            ),
+            isPlayingProvider.overrideWith(
+              (ref) => player.stateStream.map((s) => s.isPlaying).distinct(),
+            ),
+            playbackProgressProvider.overrideWith(
+              (ref) => player.stateStream
+                  .map((s) => (position: s.position, duration: s.duration))
+                  .distinct(),
+            ),
+            shuffleModeProvider.overrideWith(
+              (ref) => player.stateStream.map((s) => s.shuffleMode).distinct(),
+            ),
+            repeatModeProvider.overrideWith(
+              (ref) => player.stateStream.map((s) => s.repeatMode).distinct(),
+            ),
+            abLoopProvider.overrideWith((ref) => Stream.value(const ABLoopState())),
+            currentSponsorSegmentsProvider
+                .overrideWith((ref) => Stream.value(const [])),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: PlayerScreen(
+              videoStreamResolver: (_) async => const ResolvedVideoStream(
+                url: 'https://cdn.example.com/player_test.mp4',
+                width: 1280,
+                height: 720,
+              ),
+              videoControllerFactory: controllerFactory,
+              videoSurfaceBuilder: (_, _) => const ColoredBox(
+                key: ValueKey('player_fake_video_surface'),
+                color: Color(0xFF0F172A),
+              ),
+              onEnterPip: () async => true,
+              pipSupportedOverride: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    testWidgets('hides video toggle for local tracks', (tester) async {
+      final song = _localSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: song, isPlaying: false),
+      );
+      addTearDown(player.dispose);
+
+      await pumpPlayer(
+        tester,
+        size: const Size(390, 844),
+        player: player,
+        song: song,
+        controllerFactory: (_) => _FakeVideoController(),
+      );
+
+      expect(
+        find.byKey(const ValueKey('player_video_mode_toggle')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('toggles video overlay cleanly in portrait and disposes on switch to local track',
+        (tester) async {
+      final ytm = _ytmSong();
+      final local = _localSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: ytm, isPlaying: true),
+      );
+      addTearDown(player.dispose);
+
+      final created = <_FakeVideoController>[];
+      await pumpPlayer(
+        tester,
+        size: const Size(390, 844),
+        player: player,
+        song: ytm,
+        controllerFactory: (_) {
+          final c = _FakeVideoController();
+          created.add(c);
+          return c;
+        },
+      );
+
+      final toggleFinder =
+          find.byKey(const ValueKey('player_video_mode_toggle'));
+      expect(toggleFinder, findsOneWidget);
+      final toggleSize = tester.getSize(toggleFinder);
+      expect(toggleSize.width, greaterThanOrEqualTo(48));
+      expect(toggleSize.height, greaterThanOrEqualTo(48));
+
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        find.byKey(const ValueKey('player_fake_video_surface')),
+        findsOneWidget,
+      );
+      expect(created, hasLength(1));
+      expect(created.first.lastVolume, 0.0);
+
+      // Switching to a local track removes toggle and disposes video controller.
+      player.emit(player.currentState.copyWith(currentSong: local));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(toggleFinder, findsNothing);
+      expect(
+        find.byKey(const ValueKey('player_fake_video_surface')),
+        findsNothing,
+      );
+      expect(created.first.disposed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('toggles video overlay cleanly in 2-column landscape layout (844x390)',
+        (tester) async {
+      final ytm = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(currentSong: ytm, isPlaying: true),
+      );
+      addTearDown(player.dispose);
+
+      final created = <_FakeVideoController>[];
+      await pumpPlayer(
+        tester,
+        size: const Size(844, 390),
+        player: player,
+        song: ytm,
+        controllerFactory: (_) {
+          final c = _FakeVideoController();
+          created.add(c);
+          return c;
+        },
+      );
+
+      expect(
+        find.byKey(const ValueKey('player_two_column_layout')),
+        findsOneWidget,
+      );
+      final toggleFinder =
+          find.byKey(const ValueKey('player_video_mode_toggle'));
+      expect(toggleFinder, findsOneWidget);
+
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.byKey(const ValueKey('player_fake_video_surface')),
+        findsOneWidget,
+      );
+      expect(created, hasLength(1));
+      expect(created.first.lastVolume, 0.0);
+
+      // Exit video mode via top header toggle button.
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.byKey(const ValueKey('player_fake_video_surface')),
+        findsNothing,
+      );
+      expect(created.first.disposed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
