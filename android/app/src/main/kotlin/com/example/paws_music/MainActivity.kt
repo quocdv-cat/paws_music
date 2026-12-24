@@ -2,11 +2,15 @@ package com.example.paws_music
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -34,7 +38,10 @@ class MainActivity : AudioServiceActivity() {
         private const val CHANNEL_NAME = "com.example.paws_music/app_updater"
         private const val YTM_AUTH_CHANNEL = "com.example.paws_music/ytm_auth"
         private const val MEDIA_SCANNER_CHANNEL = "com.example.paws_music/media_scanner"
+        private const val DEVICE_INFO_CHANNEL = "com.example.paws_music/device_info"
         private const val REQUEST_CODE_YTM_LOGIN = 4091
+        private const val BT_ESTIMATED_LATENCY_MS = 150
+        private const val MAX_BT_NAME_LENGTH = 64
     }
 
     private var pendingYtmLoginResult: MethodChannel.Result? = null
@@ -52,6 +59,15 @@ class MainActivity : AudioServiceActivity() {
         youTubeChallengeSolver = YouTubeChallengeSolver(applicationContext).also {
             it.register(flutterEngine)
         }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_INFO_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getDeviceInfo" -> result.success(getDeviceInfo())
+                    "getAudioOutputInfo" -> result.success(getAudioOutputInfo())
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -570,6 +586,129 @@ class MainActivity : AudioServiceActivity() {
             }
             mainHandler.post { result.success(metadata) }
         }
+    }
+
+    private fun getDeviceInfo(): Map<String, Any> {
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MODEL ?: ""
+        } else {
+            ""
+        }
+        val totalRamMb = try {
+            val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (activityManager != null) {
+                val memInfo = ActivityManager.MemoryInfo()
+                activityManager.getMemoryInfo(memInfo)
+                (memInfo.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
+        } catch (_: Exception) {
+            0
+        }
+        return mapOf(
+            "socModel" to socModel,
+            "hardware" to (Build.HARDWARE ?: ""),
+            "board" to (Build.BOARD ?: ""),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "totalRamMb" to totalRamMb,
+            "manufacturer" to (Build.MANUFACTURER ?: ""),
+            "model" to (Build.MODEL ?: "")
+        )
+    }
+
+    private fun getAudioOutputInfo(): Map<String, Any> {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return mapOf(
+                "outputKey" to "speaker",
+                "isBluetooth" to false,
+                "estimatedLatencyMs" to 0
+            )
+
+        val outputs = try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        } catch (_: Exception) {
+            emptyArray()
+        }
+
+        val btDevice = outputs.firstOrNull { isBluetoothOutputType(it.type) }
+        if (btDevice != null) {
+            val sanitizedName = sanitizeBluetoothName(btDevice.productName?.toString())
+            val latencyMs = estimateBluetoothLatencyMs(audioManager)
+            return mapOf(
+                "outputKey" to "bluetooth:$sanitizedName",
+                "isBluetooth" to true,
+                "estimatedLatencyMs" to latencyMs
+            )
+        }
+
+        val wiredDevice = outputs.firstOrNull { isWiredOutputType(it.type) }
+        if (wiredDevice != null) {
+            return mapOf(
+                "outputKey" to "wired",
+                "isBluetooth" to false,
+                "estimatedLatencyMs" to 0
+            )
+        }
+
+        return mapOf(
+            "outputKey" to "speaker",
+            "isBluetooth" to false,
+            "estimatedLatencyMs" to 0
+        )
+    }
+
+    private fun isBluetoothOutputType(type: Int): Boolean {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun isWiredOutputType(type: Int): Boolean {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+            type == AudioDeviceInfo.TYPE_LINE_DIGITAL
+    }
+
+    private fun sanitizeBluetoothName(rawName: String?): String {
+        if (rawName.isNullOrBlank()) return "unknown"
+        val cleaned = rawName.trim()
+            .replace(Regex("[^A-Za-z0-9_-]+"), "_")
+            .trim('_')
+            .take(MAX_BT_NAME_LENGTH)
+        return cleaned.ifEmpty { "unknown" }
+    }
+
+    private fun estimateBluetoothLatencyMs(audioManager: AudioManager): Int {
+        val framesPerBuffer = audioManager
+            .getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)
+            ?.toIntOrNull()
+        val sampleRate = audioManager
+            .getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toIntOrNull()
+        val bufferLatencyMs = if (framesPerBuffer != null && sampleRate != null && sampleRate > 0) {
+            ((framesPerBuffer * 1000L) / sampleRate).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
+        return maxOf(BT_ESTIMATED_LATENCY_MS, bufferLatencyMs)
     }
 
     override fun onDestroy() {
