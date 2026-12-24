@@ -3,7 +3,6 @@ import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
-import 'package:on_audio_query_pluse/on_audio_query.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 
@@ -57,12 +56,25 @@ class MusicLibraryService {
       MethodChannel('com.example.paws_music/media_scanner');
 
   final SongRepository _songRepository;
-  final OnAudioQuery _audioQuery = OnAudioQuery();
   final Future<bool> Function()? _checkPermission;
   final Future<List<dynamic>?> Function()? _nativeScanner;
-  final Future<List<SongModel>> Function()? _fallbackScanner;
+  final Future<List<Map<String, dynamic>>> Function()? _fallbackScanner;
   final bool? _isAndroidOverride;
   final Future<Map<String, dynamic>?> Function(String path)? _metadataExtractor;
+
+  static int _normalizeBitrateKbps(int rawBitrate) {
+    if (rawBitrate <= 0) return 0;
+    // Android MediaStore / MediaMetadataRetriever report bps (e.g. 320000).
+    return rawBitrate >= 10000 ? (rawBitrate / 1000).round() : rawBitrate;
+  }
+
+  static DateTime _parseDateAdded(Object? rawDateAdded) {
+    final value = (rawDateAdded as num?)?.toInt() ?? 0;
+    if (value <= 0) return DateTime.now();
+    // MediaStore DATE_ADDED is seconds since epoch; guard against ms values.
+    final ms = value < 100000000000 ? value * 1000 : value;
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
 
   String _trimOrEmpty(String? s) => s == null ? '' : s.trim();
 
@@ -184,6 +196,7 @@ class MusicLibraryService {
     }
 
     final isAndroid = _isAndroidOverride ?? Platform.isAndroid;
+    var nativeScanFailed = false;
     if (isAndroid) {
       try {
         final rawTracks = await (_nativeScanner != null
@@ -226,9 +239,9 @@ class MusicLibraryService {
             );
           }
         }
-        // Empty native MediaStore results fall through to on_audio_query_pluse fallback.
+        // Empty native MediaStore results only use the injected fallback seam if provided.
       } on MissingPluginException {
-        // Fallback to on_audio_query if native channel is unavailable
+        nativeScanFailed = true;
       } on PlatformException catch (e) {
         if (e.code == 'PERMISSION_DENIED') {
           throw MusicLibraryException(
@@ -236,18 +249,19 @@ class MusicLibraryService {
                 'Permission denied. Grant access to music files to scan your device.',
           );
         }
-        // Non-permission PlatformExceptions (e.g., SCAN_ERROR) fall back to on_audio_query_pluse.
+        nativeScanFailed = true;
       }
     }
 
-    final tracks = await (_fallbackScanner != null
-        ? _fallbackScanner()
-        : _audioQuery.querySongs(
-            sortType: SongSortType.TITLE,
-            orderType: OrderType.ASC_OR_SMALLER,
-            uriType: UriType.EXTERNAL,
-            ignoreCase: true,
-          ));
+    if (_fallbackScanner == null) {
+      return LibraryScanReport(
+        songs: const <Song>[],
+        scanCompleted: isAndroid && !nativeScanFailed,
+        usedNativeMediaStore: isAndroid && !nativeScanFailed,
+      );
+    }
+
+    final tracks = await _fallbackScanner();
     if (isCancelled?.call() == true) {
       return const LibraryScanReport(
         songs: <Song>[],
@@ -255,87 +269,7 @@ class MusicLibraryService {
       );
     }
 
-    final candidatePaths = <String>[];
-    for (final track in tracks) {
-      final dataPath = track.data;
-      if (dataPath.isEmpty) continue;
-      final extension = p.extension(dataPath).replaceFirst('.', '').toLowerCase();
-      if (supportedFormats.contains(extension)) {
-        candidatePaths.add(dataPath);
-      }
-    }
-
-    final fileStats = await _batchStatFiles(candidatePaths);
-    if (isCancelled?.call() == true) {
-      return const LibraryScanReport(
-        songs: <Song>[],
-        scanCompleted: false,
-      );
-    }
-
-    final songs = <Song>[];
-    for (final track in tracks) {
-      final dataPath = track.data;
-      if (dataPath.isEmpty) {
-        continue;
-      }
-
-      try {
-        final extension = p.extension(dataPath).replaceFirst('.', '').toLowerCase();
-        if (!supportedFormats.contains(extension)) {
-          continue;
-        }
-
-        final stat = fileStats[dataPath];
-        if (stat == null || !stat.exists) {
-          continue;
-        }
-
-        final fileName = p.basename(dataPath);
-        final rawTitle = _trimOrEmpty(track.title);
-        final rawArtist = _trimOrEmpty(track.artist);
-        final rawAlbum = _trimOrEmpty(track.album);
-        final rawGenre = _trimOrEmpty(track.genre);
-        final title =
-            rawTitle.isEmpty ? p.basenameWithoutExtension(fileName) : rawTitle;
-        final artist =
-            rawArtist.isEmpty || rawArtist == '<unknown>' ? 'Unknown Artist' : rawArtist;
-        final album =
-            rawAlbum.isEmpty || rawAlbum == '<unknown>' ? 'Unknown Album' : rawAlbum;
-        final genre =
-            rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
-
-        songs.add(
-          Song(
-            id: _songIdFromPath(dataPath),
-            title: title,
-            artist: artist,
-            album: album,
-            albumArtist: artist,
-            genre: genre,
-            year: 0,
-            trackNumber: track.track ?? 0,
-            discNumber: 0,
-            duration: track.duration ?? 0,
-            filePath: dataPath,
-            fileName: fileName,
-            format: extension.toUpperCase(),
-            bitrate: 0,
-            sampleRate: 0,
-            fileSize: stat.size,
-            artworkPath: null,
-            dateAdded: DateTime.now(),
-            lastPlayed: null,
-            playCount: 0,
-            isFavorite: false,
-          ),
-        );
-      } catch (_) {
-        // Skip corrupted or inaccessible files
-        continue;
-      }
-    }
-
+    final songs = await _mapNativeMediaStoreTracks(tracks);
     if (isCancelled?.call() == true) {
       return const LibraryScanReport(
         songs: <Song>[],
@@ -372,7 +306,9 @@ class MusicLibraryService {
     final candidatePaths = <String>[];
     for (final entry in rawTracks) {
       if (entry is! Map) continue;
-      final dataPath = _trimOrEmpty(entry['data'] as String?);
+      final dataPath = _trimOrEmpty(
+        (entry['data'] ?? entry['_data']) as String?,
+      );
       if (dataPath.isNotEmpty) {
         candidatePaths.add(dataPath);
       }
@@ -382,9 +318,13 @@ class MusicLibraryService {
     final songs = <Song>[];
     for (final entry in rawTracks) {
       if (entry is! Map) continue;
-      final dataPath = _trimOrEmpty(entry['data'] as String?);
+      final dataPath = _trimOrEmpty(
+        (entry['data'] ?? entry['_data']) as String?,
+      );
       final contentUri = _trimOrEmpty(entry['contentUri'] as String?);
-      final displayName = _trimOrEmpty(entry['displayName'] as String?);
+      final displayName = _trimOrEmpty(
+        (entry['displayName'] ?? entry['_display_name']) as String?,
+      );
       final mimeType = _trimOrEmpty(entry['mimeType'] as String?);
 
       String extension = '';
@@ -427,14 +367,26 @@ class MusicLibraryService {
       final genre =
           rawGenre.isEmpty || rawGenre == '<unknown>' ? 'Unknown Genre' : rawGenre;
 
-      var size = (entry['size'] as num?)?.toInt() ?? 0;
-      if (size == 0 && hasReadableFile) {
+      var size = ((entry['size'] ?? entry['_size']) as num?)?.toInt() ?? 0;
+      if (size <= 0 && hasReadableFile) {
         size = stat?.size ?? 0;
       }
+      if (size < 0) size = 0;
+
+      final rawArtworkUri = _trimOrEmpty(entry['artworkUri'] as String?);
       final albumId = (entry['albumId'] as num?)?.toInt() ?? 0;
-      final artworkPath = albumId > 0
-          ? 'content://media/external/audio/albumart/$albumId'
-          : null;
+      final artworkPath = rawArtworkUri.startsWith('content://')
+          ? rawArtworkUri
+          : (albumId > 0 ? 'content://media/external/audio/albumart/$albumId' : null);
+
+      final rawTrack = (entry['track'] as num?)?.toInt() ?? 0;
+      final trackNumber = rawTrack >= 1000
+          ? (rawTrack % 1000)
+          : (rawTrack > 0 ? rawTrack : 0);
+      final discNumber = rawTrack >= 1000 ? (rawTrack ~/ 1000) : 0;
+      final rawYear = (entry['year'] as num?)?.toInt() ?? 0;
+      final rawDuration = (entry['duration'] as num?)?.toInt() ?? 0;
+      final rawBitrate = (entry['bitrate'] as num?)?.toInt() ?? 0;
 
       songs.add(
         Song(
@@ -444,18 +396,18 @@ class MusicLibraryService {
           album: album,
           albumArtist: artist,
           genre: genre,
-          year: (entry['year'] as num?)?.toInt() ?? 0,
-          trackNumber: (entry['track'] as num?)?.toInt() ?? 0,
-          discNumber: 0,
-          duration: (entry['duration'] as num?)?.toInt() ?? 0,
+          year: rawYear > 0 ? rawYear : 0,
+          trackNumber: trackNumber,
+          discNumber: discNumber,
+          duration: rawDuration > 0 ? rawDuration : 0,
           filePath: effectivePath,
           fileName: fileName,
           format: extension.toUpperCase(),
-          bitrate: 0,
+          bitrate: _normalizeBitrateKbps(rawBitrate),
           sampleRate: 0,
           fileSize: size,
           artworkPath: artworkPath,
-          dateAdded: DateTime.now(),
+          dateAdded: _parseDateAdded(entry['dateAdded']),
           lastPlayed: null,
           playCount: 0,
           isFavorite: false,
@@ -533,7 +485,7 @@ class MusicLibraryService {
           filePath: path,
           fileName: fileName,
           format: extension.toUpperCase(),
-          bitrate: (meta?['bitrate'] as num?)?.toInt() ?? 0,
+          bitrate: _normalizeBitrateKbps((meta?['bitrate'] as num?)?.toInt() ?? 0),
           sampleRate: 0,
           fileSize: fileSize,
           artworkPath: null,
