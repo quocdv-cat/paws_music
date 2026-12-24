@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart' show ProcessingState;
 
 import '../../../models/song.dart';
 import '../diagnostics/app_logger.dart';
+import '../lyrics/instrumental_filter.dart';
 import 'audio_player_service.dart';
 import 'notification_artwork_resolver.dart';
 
@@ -189,6 +190,10 @@ class PawsAudioHandler extends BaseAudioHandler
   String? _lastMediaIdentity;
   int _artworkRequestGen = 0;
 
+  String? _liveLyricLine;
+  String? _originalArtistForLiveLyric;
+  String? _liveLyricSongId;
+
   String? _lastQueueSignature;
   int _queueWindowOffset = 0;
 
@@ -205,6 +210,9 @@ class PawsAudioHandler extends BaseAudioHandler
       _playerService.enableNotificationStream.listen((enabled) {
         if (_disposed || _enableNotification == enabled) return;
         _enableNotification = enabled;
+        if (!enabled) {
+          clearLiveLyricLine();
+        }
         _lastMediaIdentity = null;
         _lastQueueSignature = null;
         _handlePlayerState(_playerService.currentState, forcePlaybackSync: true);
@@ -232,6 +240,10 @@ class PawsAudioHandler extends BaseAudioHandler
     _syncQueueWindow(state);
     _syncMediaItem(song, state.duration);
 
+    if (!state.isPlaying && !state.isTransitioningTrack) {
+      clearLiveLyricLine();
+    }
+
     if (hidePausedNotification) {
       _emitHiddenIdleState();
       return;
@@ -243,6 +255,9 @@ class PawsAudioHandler extends BaseAudioHandler
   void _emitClearedState() {
     ++_artworkRequestGen;
     _lastMediaIdentity = null;
+    _liveLyricLine = null;
+    _originalArtistForLiveLyric = null;
+    _liveLyricSongId = null;
     if (_lastQueueSignature != null || queue.value.isNotEmpty) {
       _lastQueueSignature = null;
       _queueWindowOffset = 0;
@@ -337,7 +352,16 @@ class PawsAudioHandler extends BaseAudioHandler
     }
     _lastMediaIdentity = identity;
 
+    if (_liveLyricSongId != song.id) {
+      _liveLyricLine = null;
+      _originalArtistForLiveLyric = null;
+      _liveLyricSongId = null;
+    }
+
     if (!_enableNotification) {
+      _liveLyricLine = null;
+      _originalArtistForLiveLyric = null;
+      _liveLyricSongId = null;
       ++_artworkRequestGen;
       mediaItem.add(_toMediaItem(song, durationOverride: playerDuration));
       return;
@@ -385,15 +409,111 @@ class PawsAudioHandler extends BaseAudioHandler
       return;
     }
 
+    final effectiveArtist =
+        (_liveLyricSongId == song.id && _liveLyricLine != null)
+            ? _liveLyricLine
+            : baseItem.artist;
+
     mediaItem.add(
       MediaItem(
         id: baseItem.id,
         title: baseItem.title,
-        artist: baseItem.artist,
+        artist: effectiveArtist,
         album: baseItem.album,
         duration: baseItem.duration,
         artUri: resolved.artUri,
         extras: nextExtras,
+      ),
+    );
+  }
+
+  // ==================== Opt-In Live Lyrics in Notification ====================
+
+  /// Updates the active lyric line shown in the media notification's artist
+  /// slot only when the text actually changes (zero per-frame IPC spam).
+  ///
+  /// Skips empty or instrumental placeholder lines and automatically clears
+  /// when playback is not active or notifications are disabled.
+  void updateLiveLyricLine(String? line) {
+    if (_disposed || !_enableNotification) {
+      clearLiveLyricLine();
+      return;
+    }
+
+    final state = _playerService.currentState;
+    final song = state.currentSong;
+    if (song == null || (!state.isPlaying && !state.isTransitioningTrack)) {
+      clearLiveLyricLine();
+      return;
+    }
+
+    final trimmed = line?.trim();
+    if (trimmed == null ||
+        trimmed.isEmpty ||
+        InstrumentalFilter.isPlaceholder(trimmed)) {
+      clearLiveLyricLine();
+      return;
+    }
+
+    if (_liveLyricSongId == song.id && _liveLyricLine == trimmed) {
+      return;
+    }
+
+    final currentItem = mediaItem.valueOrNull;
+    if (currentItem == null || currentItem.id != song.id) {
+      return;
+    }
+
+    if (_liveLyricSongId != song.id || _liveLyricLine == null) {
+      final cleanArtist = song.artist.trim();
+      _originalArtistForLiveLyric = cleanArtist.isNotEmpty ? cleanArtist : null;
+    }
+
+    _liveLyricSongId = song.id;
+    _liveLyricLine = trimmed;
+
+    mediaItem.add(
+      MediaItem(
+        id: currentItem.id,
+        title: currentItem.title,
+        artist: trimmed,
+        album: currentItem.album,
+        duration: currentItem.duration,
+        artUri: currentItem.artUri,
+        extras: currentItem.extras,
+      ),
+    );
+  }
+
+  /// Immediately restores the original track artist in the media notification
+  /// when live lyrics are toggled off, paused, stopped, or unavailable.
+  void clearLiveLyricLine() {
+    if (_liveLyricLine == null && _liveLyricSongId == null) {
+      return;
+    }
+
+    final targetSongId = _liveLyricSongId;
+    final originalArtist = _originalArtistForLiveLyric;
+    _liveLyricLine = null;
+    _originalArtistForLiveLyric = null;
+    _liveLyricSongId = null;
+
+    if (_disposed) return;
+
+    final currentItem = mediaItem.valueOrNull;
+    if (currentItem == null) return;
+    if (targetSongId != null && currentItem.id != targetSongId) return;
+    if (currentItem.artist == originalArtist) return;
+
+    mediaItem.add(
+      MediaItem(
+        id: currentItem.id,
+        title: currentItem.title,
+        artist: originalArtist,
+        album: currentItem.album,
+        duration: currentItem.duration,
+        artUri: currentItem.artUri,
+        extras: currentItem.extras,
       ),
     );
   }
@@ -821,6 +941,7 @@ class PawsAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> stop() async {
+    clearLiveLyricLine();
     await _playerService.stop();
     // Ensure MediaSession transitions explicitly to idle so AudioService cancels
     // notification & foreground mode without disposing just_audio's AudioPlayer.

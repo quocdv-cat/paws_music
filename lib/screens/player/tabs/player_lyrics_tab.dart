@@ -9,6 +9,7 @@ import '../../../providers/lyrics_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../providers/settings_provider.dart';
 import '../../../widgets/loading_skeletons.dart';
+import '../../../widgets/lyric_card_sheet.dart';
 import '../../lyrics/widgets/lyrics_motion_engine.dart';
 
 /// Embedded lyrics tab inside [PlayerScreen], matching the translucent frosted
@@ -80,8 +81,9 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(liveLyricsNotificationSyncProvider);
     final lyricsAsync = ref.watch(songLyricsProvider(widget.song));
-    final delayMs = ref.watch(lyricsDelayMsProvider);
+    final delayMs = ref.watch(effectiveLyricsDelayMsProvider);
     final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final secondaryMode = ref.watch(lyricsSecondaryModeProvider);
     final secondaryLines = secondaryMode == LyricsSecondaryMode.off
@@ -165,6 +167,17 @@ class _PlayerLyricsTabState extends ConsumerState<PlayerLyricsTab> {
                                 .seek(line.timestamp);
                           }
                         : null,
+                    onLongPressLine: (index) {
+                      showLyricCardSheet(
+                        context,
+                        song: widget.song,
+                        lines: lyrics.lines
+                            .map((l) => l.text)
+                            .toList(growable: false),
+                        initialIndex: index,
+                        accentColor: widget.accentColor,
+                      );
+                    },
                   );
                 },
               );

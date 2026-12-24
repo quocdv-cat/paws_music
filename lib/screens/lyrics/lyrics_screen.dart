@@ -16,6 +16,7 @@ import '../../providers/lyrics_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../widgets/artwork_image.dart';
+import '../../widgets/lyric_card_sheet.dart';
 import 'widgets/lyrics_motion_engine.dart';
 
 class LyricsScreen extends ConsumerStatefulWidget {
@@ -43,9 +44,10 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(liveLyricsNotificationSyncProvider);
     final currentSongAsync = ref.watch(currentSongProvider);
     final lyricsAsync = ref.watch(currentSongLyricsProvider);
-    final delayMs = ref.watch(lyricsDelayMsProvider);
+    final delayMs = ref.watch(effectiveLyricsDelayMsProvider);
     final strings = ref.watch(appStringsProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -254,6 +256,17 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                                               .seek(line.timestamp);
                                         }
                                       : null,
+                                  onLongPressLine: (index) {
+                                    showLyricCardSheet(
+                                      context,
+                                      song: song,
+                                      lines: lyrics.lines
+                                          .map((l) => l.text)
+                                          .toList(growable: false),
+                                      initialIndex: index,
+                                      accentColor: theme.colorScheme.primary,
+                                    );
+                                  },
                                 );
                               },
                             ),
@@ -939,10 +952,16 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final delayMs = ref.watch(lyricsDelayMsProvider);
+    final effectiveDelayMs = ref.watch(effectiveLyricsDelayMsProvider);
+    final outputInfo = ref.watch(audioOutputInfoProvider).asData?.value ??
+        const AudioOutputInfo();
+    final autoBtOffset = ref.watch(autoBluetoothLyricsOffsetProvider);
     final notifier = ref.read(lyricsDelayMsProvider.notifier);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final sign = delayMs > 0 ? '+' : '';
+    final sign = effectiveDelayMs > 0 ? '+' : '';
+    final manualSign = delayMs > 0 ? '+' : '';
 
     final appearance =
         ref.watch(appearanceSettingsProvider.select((s) => s.value));
@@ -1019,7 +1038,7 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          '$sign$delayMs ms',
+                          '$manualSign$delayMs ms',
                           maxLines: 1,
                           style: theme.textTheme.labelMedium?.copyWith(
                             fontWeight: FontWeight.w800,
@@ -1049,6 +1068,50 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
                 ),
               ],
             ),
+            if (outputInfo.isBluetooth) ...[
+              const SizedBox(height: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  ref
+                      .read(autoBluetoothLyricsOffsetProvider.notifier)
+                      .toggle();
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.bluetooth_audio_rounded,
+                        size: 14,
+                        color: autoBtOffset
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          isVi
+                              ? 'Bù trễ BT (+${outputInfo.estimatedLatencyMs}ms): ${autoBtOffset ? "Bật" : "Tắt"}'
+                              : 'BT auto-offset (+${outputInfo.estimatedLatencyMs}ms): ${autoBtOffset ? "On" : "Off"}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: autoBtOffset
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
           ],
           Wrap(
@@ -1058,8 +1121,8 @@ class _FloatingLyricsToolbar extends ConsumerWidget {
             children: [
               _ToolbarActionPill(
                 icon: Icons.av_timer_rounded,
-                label: '$sign$delayMs ms',
-                isActive: showDelayRow || delayMs != 0,
+                label: '$sign$effectiveDelayMs ms',
+                isActive: showDelayRow || effectiveDelayMs != 0,
                 onTap: onToggleDelayRow,
               ),
               _ToolbarActionPill(

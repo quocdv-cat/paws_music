@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -35,6 +36,7 @@ class AppearanceSettings {
     this.lyricsAnimationSpeed = 1.0,
     this.backgroundBlurIntensity = 1.0,
     this.animatedArtwork = false,
+    this.liveLyricsInNotification = false,
   });
 
   final bool usePureBlack;
@@ -47,6 +49,7 @@ class AppearanceSettings {
   final double lyricsAnimationSpeed;
   final double backgroundBlurIntensity;
   final bool animatedArtwork;
+  final bool liveLyricsInNotification;
 
   AppearanceSettings copyWith({
     bool? usePureBlack,
@@ -59,6 +62,7 @@ class AppearanceSettings {
     double? lyricsAnimationSpeed,
     double? backgroundBlurIntensity,
     bool? animatedArtwork,
+    bool? liveLyricsInNotification,
   }) {
     return AppearanceSettings(
       usePureBlack: usePureBlack ?? this.usePureBlack,
@@ -76,6 +80,8 @@ class AppearanceSettings {
       backgroundBlurIntensity: _clampFiniteDouble(
           backgroundBlurIntensity, this.backgroundBlurIntensity, 0.0, 1.5),
       animatedArtwork: animatedArtwork ?? this.animatedArtwork,
+      liveLyricsInNotification:
+          liveLyricsInNotification ?? this.liveLyricsInNotification,
     );
   }
 
@@ -91,7 +97,8 @@ class AppearanceSettings {
         other.glowIntensity == glowIntensity &&
         other.lyricsAnimationSpeed == lyricsAnimationSpeed &&
         other.backgroundBlurIntensity == backgroundBlurIntensity &&
-        other.animatedArtwork == animatedArtwork;
+        other.animatedArtwork == animatedArtwork &&
+        other.liveLyricsInNotification == liveLyricsInNotification;
   }
 
   @override
@@ -106,6 +113,7 @@ class AppearanceSettings {
         lyricsAnimationSpeed,
         backgroundBlurIntensity,
         animatedArtwork,
+        liveLyricsInNotification,
       );
 }
 
@@ -213,6 +221,9 @@ class SettingsRepository {
   static const _keyBackgroundBlurIntensity =
       'settings_background_blur_intensity';
   static const _keyAnimatedArtwork = 'appearance_animated_artwork';
+  static const keyLiveLyricsInNotification = 'live_lyrics_in_notification';
+  static const keyLyricsDelayPerOutput = 'lyrics_delay_per_output';
+  static const keyAutoBluetoothLyricsOffset = 'auto_bluetooth_lyrics_offset';
   static const _keyResumePlayback = 'settings_resume_playback';
   static const _keyAutoPlay = 'settings_auto_play';
   static const _keyRememberQueue = 'settings_remember_queue';
@@ -263,6 +274,8 @@ class SettingsRepository {
       backgroundBlurIntensity: _clampFiniteDouble(
           prefs.getDouble(_keyBackgroundBlurIntensity), 1.0, 0.0, 1.5),
       animatedArtwork: prefs.getBool(_keyAnimatedArtwork) ?? false,
+      liveLyricsInNotification:
+          prefs.getBool(keyLiveLyricsInNotification) ?? false,
     );
   }
 
@@ -281,6 +294,54 @@ class SettingsRepository {
     await prefs.setDouble(
         _keyBackgroundBlurIntensity, settings.backgroundBlurIntensity);
     await prefs.setBool(_keyAnimatedArtwork, settings.animatedArtwork);
+    await prefs.setBool(
+      keyLiveLyricsInNotification,
+      settings.liveLyricsInNotification,
+    );
+  }
+
+  // ==================== Per-Output Lyrics Delay Preferences ====================
+
+  Future<Map<String, int>> getLyricsDelayPerOutput() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(keyLyricsDelayPerOutput);
+    if (raw == null || raw.trim().isEmpty) return const <String, int>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return const <String, int>{};
+      final result = <String, int>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key.trim();
+        if (key.isEmpty) continue;
+        final val = entry.value;
+        if (val is num) {
+          result[key] = val.round().clamp(-3000, 3000);
+        }
+      }
+      return result;
+    } catch (_) {
+      return const <String, int>{};
+    }
+  }
+
+  Future<void> setLyricsDelayPerOutput(Map<String, int> delays) async {
+    final prefs = await SharedPreferences.getInstance();
+    final sanitized = <String, int>{
+      for (final entry in delays.entries)
+        if (entry.key.trim().isNotEmpty)
+          entry.key.trim(): entry.value.clamp(-3000, 3000),
+    };
+    await prefs.setString(keyLyricsDelayPerOutput, jsonEncode(sanitized));
+  }
+
+  Future<bool> getAutoBluetoothLyricsOffset() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(keyAutoBluetoothLyricsOffset) ?? false;
+  }
+
+  Future<void> setAutoBluetoothLyricsOffset(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(keyAutoBluetoothLyricsOffset, enabled);
   }
 
   Future<ThemeMode> getThemeMode() async {

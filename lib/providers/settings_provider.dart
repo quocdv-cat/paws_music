@@ -141,6 +141,18 @@ class AppearanceSettingsNotifier extends AsyncNotifier<AppearanceSettings> {
       current.copyWith(animatedArtwork: !current.animatedArtwork),
     );
   }
+
+  Future<void> setLiveLyricsInNotification(bool enabled) async {
+    final current = state.value ?? const AppearanceSettings();
+    await updateSettings(
+      current.copyWith(liveLyricsInNotification: enabled),
+    );
+  }
+
+  Future<void> toggleLiveLyricsInNotification() async {
+    final current = state.value ?? const AppearanceSettings();
+    await setLiveLyricsInNotification(!current.liveLyricsInNotification);
+  }
 }
 
 final appearanceSettingsProvider =
