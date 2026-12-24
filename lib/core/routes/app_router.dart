@@ -693,7 +693,7 @@ class _AppShellState extends ConsumerState<AppShell>
                         children: [
                           const DownloadProgressPill(),
                           const MiniPlayer(),
-                          _FloatingPillNavBar(
+                          FloatingPillNavBar(
                             selectedIndex: selectedIndex,
                             labels: labels,
                             reduceMotion: reduceMotion,
@@ -877,8 +877,9 @@ class _CompactFloatingDock extends ConsumerWidget {
   }
 }
 
-class _FloatingPillNavBar extends StatelessWidget {
-  const _FloatingPillNavBar({
+class FloatingPillNavBar extends StatelessWidget {
+  const FloatingPillNavBar({
+    super.key,
     required this.selectedIndex,
     required this.labels,
     required this.onDestinationSelected,
@@ -895,7 +896,7 @@ class _FloatingPillNavBar extends StatelessWidget {
     final semantic = AppSemanticColors.of(context);
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
       child: GlassContainer(
         key: const Key('floating_pill_nav_bar'),
         borderRadius: BorderRadius.circular(34),
@@ -903,7 +904,7 @@ class _FloatingPillNavBar extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 64),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Row(
               children: [
                 for (var i = 0; i < appNavigationItems.length; i++)
@@ -969,7 +970,7 @@ class _FloatingNavItem extends StatelessWidget {
                   ? Duration.zero
                   : const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
               decoration: BoxDecoration(
                 color: selected
                     ? colorScheme.onSurface.withValues(alpha: 0.11)
@@ -985,17 +986,19 @@ class _FloatingNavItem extends StatelessWidget {
                     color: selected ? activeColor : inactiveColor,
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.15,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                      color: selected ? activeColor : inactiveColor,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11.0,
+                        height: 1.15,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        color: selected ? activeColor : inactiveColor,
+                      ),
                     ),
                   ),
                 ],

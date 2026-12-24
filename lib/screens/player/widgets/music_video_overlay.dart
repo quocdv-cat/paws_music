@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../../../core/animation/app_motion.dart';
 import '../../../core/l10n/app_strings.dart';
 import '../../../core/services/audio/audio_player_service.dart';
+import '../../../core/services/diagnostics/app_logger.dart';
 import '../../../core/services/youtube/youtube_music_service.dart';
 import '../../../models/song.dart';
 import '../../../providers/player_provider.dart';
@@ -47,6 +48,7 @@ class _PlatformVideoOverlayController implements VideoOverlayController {
       : _controller = VideoPlayerController.networkUrl(
           Uri.parse(stream.url),
           httpHeaders: stream.headers,
+          videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
         );
 
   final VideoPlayerController _controller;
@@ -326,7 +328,7 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
     }
   }
 
-  Future<void> _loadVideoForCurrentSong() async {
+  Future<void> _loadVideoForCurrentSong({bool forceRefresh = false}) async {
     final generation = ++_loadGeneration;
     _cancelToken?.cancel();
     final token = YouTubeCancelToken();
@@ -368,6 +370,7 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
           : await YouTubeMusicService.instance.resolveVideoStreamUrl(
               videoId,
               cancelToken: token,
+              forceRefresh: forceRefresh,
             );
 
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
@@ -434,10 +437,19 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
       }
     } on YouTubeCancelledException {
       return;
-    } catch (_) {
+    } catch (e) {
       if (_isDisposed || token.isCancelled || generation != _loadGeneration) {
         return;
       }
+      if (widget.videoStreamResolver == null) {
+        YouTubeMusicService.instance.invalidateVideoStreamCache(videoId);
+      }
+      unawaited(
+        AppLogger.w(
+          'Failed to load video $videoId (${e.runtimeType})',
+          tag: 'MusicVideoOverlay',
+        ),
+      );
       _shimmerController.stop();
       setState(() {
         _status = _VideoOverlayStatus.error;
@@ -647,7 +659,8 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
                     height: 48,
                     child: FilledButton.icon(
                       key: const ValueKey('music_video_retry_button'),
-                      onPressed: _loadVideoForCurrentSong,
+                      onPressed: () =>
+                          _loadVideoForCurrentSong(forceRefresh: true),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
                       label: Text(isVi ? 'Thử lại' : 'Retry'),
                     ),

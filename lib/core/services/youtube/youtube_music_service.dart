@@ -785,6 +785,14 @@ class YouTubeMusicService {
     }
   }
 
+  void invalidateVideoStreamCache([String? videoId]) {
+    if (videoId == null) {
+      _videoStreamCache.clear();
+      return;
+    }
+    _videoStreamCache.removeWhere((key, _) => key.startsWith('${videoId}_'));
+  }
+
   void invalidateStreamCache([String? videoId]) {
     if (videoId == null) {
       _streamCache.clear();
@@ -895,17 +903,17 @@ class YouTubeMusicService {
     }
   }
 
-  /// Selects the best playable video stream from an InnerTube `/player` JSON
-  /// response, preferring MP4 (and H.264 `avc1` when present) at or below
-  /// [maxHeight] (default 720p) to keep memory and GPU usage low.
-  static ResolvedVideoStream? selectBestVideoFormat(
+  /// Returns ranked playable video stream candidates from an InnerTube
+  /// `/player` JSON response, preferring MP4 (and H.264 `avc1` when present)
+  /// at or below [maxHeight] (default 720p) to keep memory and GPU usage low.
+  static List<ResolvedVideoStream> selectVideoFormatCandidates(
     Map<String, dynamic> playerJson, {
     int maxHeight = 720,
     Map<String, String> headers = const {},
     DateTime? now,
   }) {
     final streamingData = playerJson['streamingData'];
-    if (streamingData is! Map<String, dynamic>) return null;
+    if (streamingData is! Map<String, dynamic>) return const [];
 
     final expiresInSeconds =
         int.tryParse('${streamingData['expiresInSeconds'] ?? ''}');
@@ -952,7 +960,7 @@ class YouTubeMusicService {
     collect(streamingData['formats'], isMuxed: true);
     collect(streamingData['adaptiveFormats'], isMuxed: false);
 
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty) return const [];
 
     candidates.sort((a, b) {
       final aWithin = a.height <= maxHeight;
@@ -979,20 +987,41 @@ class YouTubeMusicService {
       return b.bitrate.compareTo(a.bitrate);
     });
 
-    final best = candidates.first;
-    return ResolvedVideoStream(
-      url: best.url,
-      width: best.width,
-      height: best.height,
-      mimeType: best.mimeType,
-      isMuxed: best.isMuxed,
+    return candidates
+        .map(
+          (best) => ResolvedVideoStream(
+            url: best.url,
+            width: best.width,
+            height: best.height,
+            mimeType: best.mimeType,
+            isMuxed: best.isMuxed,
+            headers: headers,
+            expiresAt: computeEffectiveStreamExpiry(
+              best.url,
+              expiresInSeconds: expiresInSeconds,
+              now: now,
+            ),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  /// Selects the best playable video stream from an InnerTube `/player` JSON
+  /// response, preferring MP4 (and H.264 `avc1` when present) at or below
+  /// [maxHeight] (default 720p) to keep memory and GPU usage low.
+  static ResolvedVideoStream? selectBestVideoFormat(
+    Map<String, dynamic> playerJson, {
+    int maxHeight = 720,
+    Map<String, String> headers = const {},
+    DateTime? now,
+  }) {
+    final candidates = selectVideoFormatCandidates(
+      playerJson,
+      maxHeight: maxHeight,
       headers: headers,
-      expiresAt: computeEffectiveStreamExpiry(
-        best.url,
-        expiresInSeconds: expiresInSeconds,
-        now: now,
-      ),
+      now: now,
     );
+    return candidates.isEmpty ? null : candidates.first;
   }
 
   /// Resolves a playable video stream URL (muted overlay playback) for a
@@ -1005,6 +1034,8 @@ class YouTubeMusicService {
     YouTubeAccountSession? session,
     YouTubeCancelToken? cancelToken,
     int maxHeight = 720,
+    bool forceRefresh = false,
+    @visibleForTesting bool? skipProbe,
   }) async {
     final cleanId = videoId.trim();
     if (cleanId.isEmpty) return null;
@@ -1012,14 +1043,20 @@ class YouTubeMusicService {
 
     final cacheKey = '${cleanId}_$maxHeight';
     final now = _nowFn();
-    final cached = _videoStreamCache[cacheKey];
-    if (cached != null) {
-      if (cached.expiresAt == null || now.isBefore(cached.expiresAt!)) {
-        return cached;
-      }
+    if (forceRefresh) {
       _videoStreamCache.remove(cacheKey);
+    } else {
+      final cached = _videoStreamCache[cacheKey];
+      if (cached != null) {
+        if (cached.expiresAt == null || now.isBefore(cached.expiresAt!)) {
+          return cached;
+        }
+        _videoStreamCache.remove(cacheKey);
+      }
     }
 
+    final effectiveSkipProbe =
+        skipProbe ?? Platform.environment.containsKey('FLUTTER_TEST');
     final activeSession =
         (session != null && session.isValid) ? session : null;
     final locale = resolveLocale(localeName: localeNameProvider?.call());
@@ -1120,15 +1157,27 @@ class YouTubeMusicService {
           'User-Agent': cfg.userAgent,
           'Accept-Encoding': 'identity',
         };
-        final best = selectBestVideoFormat(
+        final ranked = selectVideoFormatCandidates(
           json,
           maxHeight: maxHeight,
           headers: cdnHeaders,
           now: _nowFn(),
         );
-        if (best != null) {
-          _cacheVideoStream(cacheKey, best);
-          return best;
+        for (final candidate in ranked.take(3)) {
+          cancelToken?.throwIfCancelled();
+          if (!effectiveSkipProbe) {
+            final uri = Uri.tryParse(candidate.url);
+            if (uri == null || !uri.hasAuthority || uri.host.isEmpty) continue;
+            final probe = await _probeStreamDetail(uri, headers: cdnHeaders);
+            if (!probe.ok) {
+              _logStreamDiag(
+                'video ${cfg.name} $cleanId probe ${probe.detail} (${candidate.height}p muxed=${candidate.isMuxed})',
+              );
+              continue;
+            }
+          }
+          _cacheVideoStream(cacheKey, candidate);
+          return candidate;
         }
       } on YouTubeCancelledException {
         rethrow;
@@ -1212,22 +1261,44 @@ class YouTubeMusicService {
           return b.bitrate.compareTo(a.bitrate);
         });
 
-        final best = candidates.first;
         final clientInfo = clients.first.payload['context']?['client'];
         final ua = clientInfo is Map ? clientInfo['userAgent'] as String? : null;
-        final resolved = ResolvedVideoStream(
-          url: best.url,
-          width: best.width,
-          height: best.height,
-          mimeType: best.mimeType.isNotEmpty ? best.mimeType : 'video/mp4',
-          isMuxed: best.isMuxed,
-          headers: <String, String>{
-            if (ua != null && ua.trim().isNotEmpty) 'User-Agent': ua.trim(),
-          },
-          expiresAt: computeEffectiveStreamExpiry(best.url, now: _nowFn()),
-        );
-        _cacheVideoStream(cacheKey, resolved);
-        return resolved;
+        final fallbackHeaders = <String, String>{
+          if (ua != null && ua.trim().isNotEmpty) 'User-Agent': ua.trim(),
+          'Accept-Encoding': 'identity',
+        };
+        for (final candidate in candidates.take(3)) {
+          cancelToken?.throwIfCancelled();
+          if (!effectiveSkipProbe) {
+            final uri = Uri.tryParse(candidate.url);
+            if (uri == null || !uri.hasAuthority || uri.host.isEmpty) continue;
+            final probe = await _probeStreamDetail(
+              uri,
+              headers: fallbackHeaders,
+            );
+            if (!probe.ok) {
+              _logStreamDiag(
+                'video fallback $cleanId probe ${probe.detail} (${candidate.height}p muxed=${candidate.isMuxed})',
+              );
+              continue;
+            }
+          }
+          final resolved = ResolvedVideoStream(
+            url: candidate.url,
+            width: candidate.width,
+            height: candidate.height,
+            mimeType:
+                candidate.mimeType.isNotEmpty ? candidate.mimeType : 'video/mp4',
+            isMuxed: candidate.isMuxed,
+            headers: fallbackHeaders,
+            expiresAt: computeEffectiveStreamExpiry(
+              candidate.url,
+              now: _nowFn(),
+            ),
+          );
+          _cacheVideoStream(cacheKey, resolved);
+          return resolved;
+        }
       } on YouTubeCancelledException {
         rethrow;
       } catch (e) {

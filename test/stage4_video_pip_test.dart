@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
@@ -330,6 +333,79 @@ void main() {
       final svc = YouTubeMusicService.forTesting();
       addTearDown(svc.dispose);
       expect(await svc.resolveVideoStreamUrl('   '), isNull);
+    });
+
+    test('resolveVideoStreamUrl probes candidates, skips 403, and bypasses cache on forceRefresh', () async {
+      final probedUrls = <String>[];
+      var playerCalls = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path.contains('/youtubei/v1/player')) {
+          playerCalls++;
+          final body = jsonEncode({
+            'playabilityStatus': {'status': 'OK'},
+            'streamingData': {
+              'expiresInSeconds': '3600',
+              'formats': [
+                {
+                  'url': 'https://cdn.example.com/muxed_360_v$playerCalls.mp4',
+                  'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                  'width': 640,
+                  'height': 360,
+                  'bitrate': 500000,
+                },
+              ],
+              'adaptiveFormats': [
+                {
+                  'url': 'https://cdn.example.com/video_720_blocked.mp4',
+                  'mimeType': 'video/mp4; codecs="avc1.4d401f"',
+                  'width': 1280,
+                  'height': 720,
+                  'bitrate': 1500000,
+                },
+              ],
+            },
+          });
+          return http.Response(body, 200);
+        }
+        probedUrls.add(request.url.toString());
+        if (request.url.path.contains('blocked')) {
+          return http.Response('forbidden', 403);
+        }
+        return http.Response.bytes([0, 1, 2, 3], 206);
+      });
+
+      final svc = YouTubeMusicService.forTesting(httpClient: mockClient);
+      addTearDown(svc.dispose);
+
+      final first = await svc.resolveVideoStreamUrl('abc123', skipProbe: false);
+      expect(first, isNotNull);
+      expect(first!.url, 'https://cdn.example.com/muxed_360_v1.mp4');
+      expect(first.isMuxed, isTrue);
+      expect(probedUrls.any((u) => u.contains('blocked')), isTrue);
+      expect(playerCalls, 1);
+
+      // Cached hit does not hit player again.
+      final cached = await svc.resolveVideoStreamUrl('abc123', skipProbe: false);
+      expect(cached!.url, first.url);
+      expect(playerCalls, 1);
+
+      // forceRefresh bypasses cache and resolves fresh URL.
+      final refreshed = await svc.resolveVideoStreamUrl(
+        'abc123',
+        skipProbe: false,
+        forceRefresh: true,
+      );
+      expect(refreshed!.url, 'https://cdn.example.com/muxed_360_v2.mp4');
+      expect(playerCalls, 2);
+
+      // invalidateVideoStreamCache clears cached entry cleanly.
+      svc.invalidateVideoStreamCache('abc123');
+      final afterInvalidate = await svc.resolveVideoStreamUrl(
+        'abc123',
+        skipProbe: false,
+      );
+      expect(afterInvalidate!.url, 'https://cdn.example.com/muxed_360_v3.mp4');
+      expect(playerCalls, 3);
     });
   });
 

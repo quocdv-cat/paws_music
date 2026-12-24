@@ -228,12 +228,15 @@ class SettingsScreen extends ConsumerWidget {
 
   void _pushSubPage(
     BuildContext context, {
-    required String title,
+    required String Function(AppStrings) titleBuilder,
     required List<Widget> Function(BuildContext, WidgetRef, AppStrings) builder,
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _SettingsSubPage(title: title, builder: builder),
+        builder: (_) => _SettingsSubPage(
+          titleBuilder: titleBuilder,
+          builder: builder,
+        ),
       ),
     );
   }
@@ -241,7 +244,7 @@ class SettingsScreen extends ConsumerWidget {
   void _openScrobblingPage(BuildContext context) {
     _pushSubPage(
       context,
-      title: 'Scrobbling',
+      titleBuilder: (_) => 'Scrobbling',
       builder: (ctx, ref, strings) => const [_ScrobblingSettings()],
     );
   }
@@ -249,7 +252,7 @@ class SettingsScreen extends ConsumerWidget {
   void _openAccountPage(BuildContext context) {
     _pushSubPage(
       context,
-      title: 'YouTube Music',
+      titleBuilder: (_) => 'YouTube Music',
       builder: (ctx, ref, strings) {
         final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
         final theme = Theme.of(ctx);
@@ -672,12 +675,9 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openPlaybackPage(BuildContext context) {
-    final title = ProviderScope.containerOf(context, listen: false)
-        .read(appStringsProvider)
-        .playbackSection;
     _pushSubPage(
       context,
-      title: title,
+      titleBuilder: (s) => s.playbackSection,
       builder: (ctx, ref, strings) {
         final playbackSettings =
             ref.watch(playbackSettingsProvider).value ?? const PlaybackSettings();
@@ -895,12 +895,9 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openGlassPage(BuildContext context) {
-    final title = ProviderScope.containerOf(context, listen: false)
-        .read(appStringsProvider)
-        .settingsGlassPageTitle;
     _pushSubPage(
       context,
-      title: title,
+      titleBuilder: (s) => s.settingsGlassPageTitle,
       builder: (ctx, ref, strings) {
         final theme = Theme.of(ctx);
         final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
@@ -1104,12 +1101,9 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openStoragePage(BuildContext context) {
-    final title = ProviderScope.containerOf(context, listen: false)
-        .read(appStringsProvider)
-        .settingsStoragePageTitle;
     _pushSubPage(
       context,
-      title: title,
+      titleBuilder: (s) => s.settingsStoragePageTitle,
       builder: (ctx, ref, strings) {
         final theme = Theme.of(ctx);
         final storageStatsAsync = ref.watch(storageStatsProvider);
@@ -1279,12 +1273,9 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openAppPage(BuildContext context) {
-    final title = ProviderScope.containerOf(context, listen: false)
-        .read(appStringsProvider)
-        .settingsAppTitle;
     _pushSubPage(
       context,
-      title: title,
+      titleBuilder: (s) => s.settingsAppTitle,
       builder: (ctx, ref, strings) {
         final theme = Theme.of(ctx);
         final language = ref.watch(appLanguageProvider).value ?? AppLanguage.en;
@@ -1416,12 +1407,9 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _openAboutPage(BuildContext context) {
-    final title = ProviderScope.containerOf(context, listen: false)
-        .read(appStringsProvider)
-        .settingsAboutTitle;
     _pushSubPage(
       context,
-      title: title,
+      titleBuilder: (s) => s.settingsAboutTitle,
       builder: (ctx, ref, strings) {
         final updateState = ref.watch(updateStateProvider);
         return [
@@ -2679,11 +2667,11 @@ class _UpdateBannerCard extends StatelessWidget {
 
 class _SettingsSubPage extends ConsumerWidget {
   const _SettingsSubPage({
-    required this.title,
+    required this.titleBuilder,
     required this.builder,
   });
 
-  final String title;
+  final String Function(AppStrings) titleBuilder;
   final List<Widget> Function(BuildContext, WidgetRef, AppStrings) builder;
 
   @override
@@ -2697,7 +2685,7 @@ class _SettingsSubPage extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
               child: _SettingsHeader(
-                title: title,
+                title: titleBuilder(strings),
                 backTooltip: strings.back,
                 onBack: () => Navigator.of(context).pop(),
               ),

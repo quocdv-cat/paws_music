@@ -949,6 +949,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             context,
                             playerSvc: playerSvc,
                             isCompact: isCompact,
+                            isVi: isVi,
                           ),
                           SizedBox(height: isCompact ? 10 : 18),
                           _buildBottomModePillBar(
@@ -1175,6 +1176,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 context,
                 playerSvc: playerSvc,
                 isCompact: compactControls,
+                isVi: strings.language == AppLanguage.vi,
               ),
               SizedBox(height: isLandscapeCompact ? 6 : 16),
             ],
@@ -1558,6 +1560,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     BuildContext context, {
     required AudioPlayerService playerSvc,
     required bool isCompact,
+    required bool isVi,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1573,7 +1576,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               );
               return _TransportAccessoryButton(
                 icon: Icons.shuffle_rounded,
-                tooltip: 'Shuffle',
+                tooltip: isVi ? 'Phát ngẫu nhiên' : 'Shuffle',
                 isActive: shuffleMode == ShuffleMode.on,
                 onPressed: () {
                   HapticFeedback.selectionClick();
@@ -1584,7 +1587,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           _ImmersiveCircleButton(
             icon: Icons.skip_previous_rounded,
-            tooltip: 'Previous song',
+            tooltip: isVi ? 'Bài trước' : 'Previous song',
             size: isCompact ? 50 : 60,
             iconSize: isCompact ? 28 : 34,
             fillColor: Colors.white.withValues(alpha: 0.14),
@@ -1616,7 +1619,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   iconSize: isCompact ? 34 : 40,
                   showBackground: false,
                   iconColor: Colors.white,
-                  tooltip: isPlaying ? 'Pause' : 'Play',
+                  tooltip: isVi
+                      ? (isPlaying ? 'Tạm dừng' : 'Phát')
+                      : (isPlaying ? 'Pause' : 'Play'),
                   onPressed: () {
                     HapticFeedback.lightImpact();
                     isPlaying ? playerSvc.pause() : playerSvc.play();
@@ -1627,7 +1632,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           _ImmersiveCircleButton(
             icon: Icons.skip_next_rounded,
-            tooltip: 'Next song',
+            tooltip: isVi ? 'Bài tiếp theo' : 'Next song',
             size: isCompact ? 50 : 60,
             iconSize: isCompact ? 28 : 34,
             fillColor: Colors.white.withValues(alpha: 0.14),
@@ -1648,7 +1653,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 icon: repeatMode == RepeatMode.one
                     ? Icons.repeat_one_rounded
                     : Icons.repeat_rounded,
-                tooltip: 'Repeat',
+                tooltip: isVi ? 'Lặp lại' : 'Repeat',
                 isActive: repeatMode != RepeatMode.off,
                 onPressed: () {
                   HapticFeedback.selectionClick();

@@ -649,5 +649,68 @@ void main() {
       expect(find.text('Peak Hour'), findsOneWidget);
       expect(find.byType(ListeningActivityChart), findsOneWidget);
     });
+
+    test('ListeningActivityChart x-axis indices never overlap for 7, 14, and 30 days', () {
+      for (final count in [7, 14, 30]) {
+        for (final chartWidth in [240.0, 290.0, 320.0]) {
+          final slotWidth = chartWidth / count;
+          final indices = ListeningActivityChart.selectAxisLabelIndices(
+            count,
+            slotWidth,
+          ).toList()
+            ..sort();
+
+          expect(indices.first, 0);
+          expect(indices.last, count - 1);
+          for (var i = 1; i < indices.length; i++) {
+            final gapPx = (indices[i] - indices[i - 1]) * slotWidth;
+            expect(
+              gapPx,
+              greaterThanOrEqualTo(46.0),
+              reason: 'count=$count chartWidth=$chartWidth overlap between '
+                  '${indices[i - 1]} and ${indices[i]} (gap=${gapPx}px)',
+            );
+          }
+        }
+      }
+
+      // Specific regression from real-device Active 3 QA (14 days, 12/24 vs 12/25).
+      final day14 = ListeningActivityChart.selectAxisLabelIndices(14, 21.0);
+      expect(day14.contains(12) && day14.contains(13), isFalse);
+      expect(day14.contains(13), isTrue);
+    });
+
+    testWidgets('ListeningActivityChart renders 14-day and 30-day ranges cleanly at 320px', (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      for (final count in [14, 30]) {
+        final activity = List.generate(
+          count,
+          (i) => DailyListeningActivity(
+            date: DateTime(2026, 12, 12 + i),
+            playCount: i % 3 == 0 ? i + 1 : 0,
+            listeningTimeMs: i % 3 == 0 ? (i + 1) * 180000 : 0,
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(16),
+                child: ListeningActivityChart(dailyActivity: activity),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Last $count days'), findsOneWidget);
+      }
+    });
   });
 }

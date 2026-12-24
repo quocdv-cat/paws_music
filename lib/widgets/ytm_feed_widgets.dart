@@ -270,18 +270,19 @@ class PinnedBrandHeaderDelegate extends SliverPersistentHeaderDelegate {
         : 'YouTube Music · $notSignedInLabel';
     final displayTitle = uppercaseTitle ? appTitle.toUpperCase() : appTitle;
 
-    return Container(
+    final isScrolled = overlapsContent || shrinkOffset > 4;
+
+    return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            backgroundColor,
-            backgroundColor.withValues(alpha: 0.94),
-            backgroundColor.withValues(alpha: 0.80),
-          ],
-          stops: const [0.0, 0.72, 1.0],
-        ),
+        color: backgroundColor,
+        border: isScrolled
+            ? Border(
+                bottom: BorderSide(
+                  color: semantic.borderSubtle,
+                  width: 1,
+                ),
+              )
+            : null,
       ),
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, topPadding, 10, 4),

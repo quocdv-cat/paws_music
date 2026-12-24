@@ -199,14 +199,30 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              isVi ? 'CẤU HÌNH SẴN' : 'PRESETS',
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.64),
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.9,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    isVi ? 'CẤU HÌNH SẴN' : 'PRESETS',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.64),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.9,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _SubtleEqPillButton(
+                  label: isVi ? 'EQ 5 băng' : '5-Band EQ',
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    widget.onOpenEqualizer();
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             SingleChildScrollView(
@@ -285,13 +301,6 @@ class _PlayerEffectsTabState extends ConsumerState<PlayerEffectsTab> {
               max: 1.0,
               divisions: 100,
               activeColor: activeTint,
-              leadingAccessory: _SubtleEqPillButton(
-                label: isVi ? 'EQ 5 băng' : '5-Band EQ',
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  widget.onOpenEqualizer();
-                },
-              ),
               onChanged: reverbSupported
                   ? (v) =>
                       ref.read(equalizerStateProvider.notifier).setReverb(v)
@@ -694,7 +703,6 @@ class _EffectSliderRow extends StatelessWidget {
     required this.activeColor,
     required this.onChanged,
     required this.onReset,
-    this.leadingAccessory,
   });
 
   final String label;
@@ -707,7 +715,6 @@ class _EffectSliderRow extends StatelessWidget {
   final Color activeColor;
   final ValueChanged<double>? onChanged;
   final VoidCallback onReset;
-  final Widget? leadingAccessory;
 
   @override
   Widget build(BuildContext context) {
@@ -718,26 +725,16 @@ class _EffectSliderRow extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.64),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.6,
-                      ),
-                    ),
-                  ),
-                  if (leadingAccessory != null) ...[
-                    const SizedBox(width: 6),
-                    leadingAccessory!,
-                  ],
-                ],
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.64),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.6,
+                ),
               ),
             ),
             const SizedBox(width: 8),

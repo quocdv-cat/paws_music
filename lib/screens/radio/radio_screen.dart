@@ -148,6 +148,7 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _liveRadioSectionKey = GlobalKey();
   double _lastScrollOffset = 0;
 
   List<RadioStation> _customStations = const [];
@@ -398,6 +399,21 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
     };
   }
 
+  void _scrollToLiveRadio() {
+    HapticFeedback.selectionClick();
+    final ctx = _liveRadioSectionKey.currentContext;
+    if (ctx != null) {
+      unawaited(
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 380),
+          curve: Curves.easeOutCubic,
+          alignment: 0.05,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
@@ -420,6 +436,9 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
     final isRefreshing = radioFeed?.isRefreshing ?? false;
 
     final allStations = [..._customStations, ...RadioScreen.builtInStations];
+    final leadingShelves = shelves.length > 2 ? shelves.sublist(0, 2) : shelves;
+    final trailingShelves =
+        shelves.length > 2 ? shelves.sublist(2) : const <YtmHomeShelf>[];
     final textScaler = MediaQuery.textScalerOf(context);
     final mixCardHeight = (108.0 +
             textScaler.scale(14.0) * 2.5 +
@@ -493,13 +512,12 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
               ),
             ),
 
-            // Live YTM Mood & Genre Chips Bar
-            if (isInitialLoading || categories.isNotEmpty)
-              SliverToBoxAdapter(
-                child: YtmFeedChipsBar(
-                  isLoading: isInitialLoading,
-                  items: categories
-                      .map(
+            // Live YTM Mood & Genre Chips Bar (+ quick jump to Live Radio)
+            SliverToBoxAdapter(
+              child: YtmFeedChipsBar(
+                isLoading: isInitialLoading,
+                items: [
+                  ...categories.take(2).map(
                         (cat) => YtmFeedChipItem(
                           label: cat.title,
                           isSelected: selectedCat?.key == cat.key,
@@ -512,10 +530,29 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
                             );
                           },
                         ),
-                      )
-                      .toList(growable: false),
-                ),
+                      ),
+                  YtmFeedChipItem(
+                    label: isVi ? 'Đài trực tiếp' : 'Live Radio',
+                    isSelected: false,
+                    onTap: _scrollToLiveRadio,
+                  ),
+                  ...categories.skip(2).map(
+                        (cat) => YtmFeedChipItem(
+                          label: cat.title,
+                          isSelected: selectedCat?.key == cat.key,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(
+                              ref
+                                  .read(ytmRadioFeedProvider.notifier)
+                                  .selectMood(cat),
+                            );
+                          },
+                        ),
+                      ),
+                ],
               ),
+            ),
             if (isRefreshing)
               SliverToBoxAdapter(
                 child: Padding(
@@ -547,11 +584,11 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
                   onRetry: () => ref.invalidate(ytmRadioFeedProvider),
                 ),
               )
-            else if (shelves.isNotEmpty)
+            else if (leadingShelves.isNotEmpty)
               SliverList.builder(
-                itemCount: shelves.length,
+                itemCount: leadingShelves.length,
                 itemBuilder: (context, index) => buildYtmFeedShelf(
-                  shelf: shelves[index],
+                  shelf: leadingShelves[index],
                   onSongTap: _playSongAndOpenPlayer,
                   onPlaylistTap: _openPlaylistDetail,
                 ),
@@ -607,25 +644,9 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
               ),
             ],
 
-            if (radioFeed?.isLoadingMore == true)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Center(
-                    child: SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-            // Bottom Half: Live Internet Radio Stations
+            // Live Internet Radio Stations (surfaced right after top 2 YTM shelves)
             SliverToBoxAdapter(
+              key: _liveRadioSectionKey,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
                 child: LayoutBuilder(
@@ -684,6 +705,34 @@ class _RadioScreenState extends ConsumerState<RadioScreen>
                 },
               ),
             ),
+
+            // Remaining YTM Radio/Mood browse shelves below Live Radio
+            if (trailingShelves.isNotEmpty)
+              SliverList.builder(
+                itemCount: trailingShelves.length,
+                itemBuilder: (context, index) => buildYtmFeedShelf(
+                  shelf: trailingShelves[index],
+                  onSongTap: _playSongAndOpenPlayer,
+                  onPlaylistTap: _openPlaylistDetail,
+                ),
+              ),
+
+            if (radioFeed?.isLoadingMore == true)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
 
             const SliverToBoxAdapter(
               child: SizedBox(height: kYtmFeedBottomClearance),

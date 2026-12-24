@@ -20,6 +20,30 @@ class ListeningActivityChart extends StatefulWidget {
   final double height;
   final ActivityChartMetric initialMetric;
 
+  /// Selects X-axis label indices so adjacent date labels never overlap,
+  /// skipping interior ticks that would crowd the final day label.
+  @visibleForTesting
+  static Set<int> selectAxisLabelIndices(
+    int count,
+    double slotWidth, {
+    double minLabelSpacing = 46.0,
+  }) {
+    if (count <= 0) return const {};
+    if (count == 1) return const {0};
+    final safeSlot = slotWidth > 0 ? slotWidth : 1.0;
+    final stride = math.max(1, (minLabelSpacing / safeSlot).ceil());
+    final lastIndex = count - 1;
+    final indices = <int>{};
+    for (var i = 0; i < count; i += stride) {
+      if (i != lastIndex && (lastIndex - i) * safeSlot < minLabelSpacing) {
+        continue;
+      }
+      indices.add(i);
+    }
+    indices.add(lastIndex);
+    return indices;
+  }
+
   @override
   State<ListeningActivityChart> createState() => _ListeningActivityChartState();
 }
@@ -306,9 +330,11 @@ class _ListeningActivityBarPainter extends CustomPainter {
     final barPaint = Paint()..color = barColor;
     final selectedPaint = Paint()..color = selectedBarColor;
 
-    // Decide X-axis label stride so labels never overlap on narrow screens.
-    final minLabelSpacing = 44.0;
-    final stride = math.max(1, (minLabelSpacing / slotWidth).ceil());
+    // Decide X-axis label indices so adjacent labels never overlap on narrow screens.
+    final labelIndices = ListeningActivityChart.selectAxisLabelIndices(
+      count,
+      slotWidth,
+    );
 
     for (var i = 0; i < count; i++) {
       final centerX = leftPad + slotWidth * (i + 0.5);
@@ -336,7 +362,7 @@ class _ListeningActivityBarPainter extends CustomPainter {
         );
       }
 
-      if (i % stride == 0 || i == count - 1) {
+      if (labelIndices.contains(i)) {
         final d = data[i].date;
         final label = '${d.month}/${d.day}';
         final tp = TextPainter(
