@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
@@ -124,24 +125,25 @@ class SettingsScreen extends ConsumerWidget {
         subtitle: strings.settingsAboutSub,
         onTap: () => _openAboutPage(context),
       ),
-      _BentoItem(
-        icon: updateState.status == UpdateStatus.updateAvailable
-            ? Icons.new_releases_rounded
-            : Icons.system_update_rounded,
-        title: strings.appUpdateSection,
-        subtitle: updateCardSubtitle,
-        highlightBadge: updateState.status == UpdateStatus.updateAvailable,
-        onTap: () => _handleManualUpdateCheck(context, ref),
-        onLongPress: kReleaseMode
-            ? null
-            : () => _showManifestUrlDialog(
-                  context,
-                  ref,
-                  ref.read(updateManifestUrlProvider).asData?.value ??
-                      AppUpdateService.defaultManifestUrl,
-                ),
-      ),
     ];
+
+    final updateBannerItem = _BentoItem(
+      icon: updateState.status == UpdateStatus.updateAvailable
+          ? Icons.new_releases_rounded
+          : Icons.system_update_rounded,
+      title: strings.appUpdateSection,
+      subtitle: updateCardSubtitle,
+      highlightBadge: updateState.status == UpdateStatus.updateAvailable,
+      onTap: () => _handleManualUpdateCheck(context, ref),
+      onLongPress: kReleaseMode
+          ? null
+          : () => _showManifestUrlDialog(
+                context,
+                ref,
+                ref.read(updateManifestUrlProvider).asData?.value ??
+                    AppUpdateService.defaultManifestUrl,
+              ),
+    );
 
     return Scaffold(
       body: SafeArea(
@@ -187,18 +189,18 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: i + 1 < bentoItems.length
-                          ? ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 148),
-                              child: _BentoCard(item: bentoItems[i + 1]),
-                            )
-                          : const SizedBox.shrink(),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 148),
+                        child: _BentoCard(item: bentoItems[i + 1]),
+                      ),
                     ),
                   ],
                 ),
               ),
               if (i + 2 < bentoItems.length) const SizedBox(height: 12),
             ],
+            const SizedBox(height: 12),
+            _UpdateBannerCard(item: updateBannerItem),
             const SizedBox(height: 28),
             Text(
               '${strings.appTitle} $versionLabel',
@@ -865,6 +867,17 @@ class SettingsScreen extends ConsumerWidget {
                 .read(playbackSettingsProvider.notifier)
                 .toggleEnableNotification(),
           ),
+          // TODO(stage2-merge): wire directly to appearanceSettingsProvider.liveLyricsInNotification once 2B merges.
+          _PrefsBoolSwitchTile(
+            tileKey: const ValueKey('settings_live_lyrics_notification_switch'),
+            prefsKey: 'live_lyrics_in_notification',
+            title: strings.language == AppLanguage.vi
+                ? 'Lời bài hát trên thông báo'
+                : 'Live Lyrics in Notification',
+            subtitle: strings.language == AppLanguage.vi
+                ? 'Hiển thị câu hát đang phát trong thông báo điều khiển nhạc'
+                : 'Show the current synced lyric line in the media notification',
+          ),
         ];
       },
     );
@@ -903,6 +916,17 @@ class SettingsScreen extends ConsumerWidget {
             value: appearance.useGlassEffect,
             onChanged: (_) =>
                 ref.read(appearanceSettingsProvider.notifier).toggleGlassEffect(),
+          ),
+          // TODO(stage2-merge): wire directly to fasterGlassProvider once 2A merges.
+          _PrefsBoolSwitchTile(
+            tileKey: const ValueKey('settings_faster_glass_switch'),
+            prefsKey: 'faster_glass_mode',
+            title: strings.language == AppLanguage.vi
+                ? 'Kính nhẹ hơn'
+                : 'Faster Glass',
+            subtitle: strings.language == AppLanguage.vi
+                ? 'Giảm chi phí làm mờ để cuộn mượt hơn trên máy yếu'
+                : 'Reduce live blur cost for smoother scrolling on older devices',
           ),
           if (appearance.useGlassEffect) ...[
             const SizedBox(height: 8),
@@ -2528,6 +2552,147 @@ class _BentoCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _UpdateBannerCard extends StatelessWidget {
+  const _UpdateBannerCard({required this.item});
+
+  final _BentoItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final badgeBg = item.highlightBadge
+        ? theme.colorScheme.primary.withValues(alpha: 0.22)
+        : (isDark
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
+            : theme.colorScheme.primaryContainer.withValues(alpha: 0.7));
+    final badgeIconColor = item.highlightBadge
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onPrimaryContainer;
+
+    return Material(
+      key: const ValueKey('settings_update_banner'),
+      color: theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: semantic.borderSubtle),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: item.onTap,
+        onLongPress: item.onLongPress,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 72),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(item.icon, size: 22, color: badgeIconColor),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        item.subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PrefsBoolSwitchTile extends StatefulWidget {
+  const _PrefsBoolSwitchTile({
+    required this.tileKey,
+    required this.prefsKey,
+    required this.title,
+    required this.subtitle,
+  });
+
+  final Key tileKey;
+  final String prefsKey;
+  final String title;
+  final String subtitle;
+
+  @override
+  State<_PrefsBoolSwitchTile> createState() => _PrefsBoolSwitchTileState();
+}
+
+class _PrefsBoolSwitchTileState extends State<_PrefsBoolSwitchTile> {
+  bool _value = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getBool(widget.prefsKey) ?? false;
+    if (mounted) {
+      setState(() => _value = saved);
+    }
+  }
+
+  Future<void> _toggle(bool next) async {
+    setState(() => _value = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(widget.prefsKey, next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      key: widget.tileKey,
+      title: Text(widget.title),
+      subtitle: Text(widget.subtitle),
+      value: _value,
+      onChanged: _toggle,
     );
   }
 }

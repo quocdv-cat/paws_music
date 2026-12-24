@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/song.dart';
 import '../repositories/album_repository.dart';
@@ -120,3 +121,67 @@ class RecentSearchesNotifier extends AsyncNotifier<List<String>> {
 
 final recentSearchesProvider =
     AsyncNotifierProvider<RecentSearchesNotifier, List<String>>(RecentSearchesNotifier.new);
+
+// ==================== Pinned Playlists Provider ====================
+
+class PinnedPlaylistIdsNotifier extends AsyncNotifier<List<String>> {
+  static const String storageKey = 'pinned_playlist_ids';
+
+  static String localKey(String id) => 'local:$id';
+  static String ytmKey(String id) => 'ytm:$id';
+
+  @override
+  Future<List<String>> build() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(storageKey) ?? const <String>[];
+    final seen = <String>{};
+    return [
+      for (final id in saved)
+        if (id.trim().isNotEmpty && seen.add(id.trim())) id.trim(),
+    ];
+  }
+
+  Future<void> _persist(List<String> ids) async {
+    final seen = <String>{};
+    final normalized = [
+      for (final id in ids)
+        if (id.trim().isNotEmpty && seen.add(id.trim())) id.trim(),
+    ];
+    state = AsyncData(normalized);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(storageKey, normalized);
+  }
+
+  Future<void> togglePin(String id) async {
+    final current = List<String>.from(
+      state.asData?.value ?? await future,
+    );
+    if (current.contains(id)) {
+      current.remove(id);
+    } else {
+      current.add(id);
+    }
+    await _persist(current);
+  }
+
+  Future<void> setOrder(List<String> ids) async {
+    await _persist(ids);
+  }
+
+  Future<void> reorder(int oldIndex, int newIndex) async {
+    final current = List<String>.from(
+      state.asData?.value ?? await future,
+    );
+    if (oldIndex < 0 || oldIndex >= current.length) return;
+    final targetIndex = newIndex.clamp(0, current.length - 1);
+    if (targetIndex == oldIndex) return;
+    final moved = current.removeAt(oldIndex);
+    current.insert(targetIndex, moved);
+    await _persist(current);
+  }
+}
+
+final pinnedPlaylistIdsProvider =
+    AsyncNotifierProvider<PinnedPlaylistIdsNotifier, List<String>>(
+  PinnedPlaylistIdsNotifier.new,
+);
