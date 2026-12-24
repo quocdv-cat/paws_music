@@ -1,20 +1,41 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/settings_provider.dart';
 import '../../repositories/smart_playlist_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
-import 'playlist_detail_screen.dart';
+
+String _playlistsFriendlyError(Object error, bool isVi) {
+  if (error is SocketException) {
+    return isVi
+        ? 'Không có kết nối mạng. Vui lòng kiểm tra và thử lại.'
+        : 'No internet connection. Please check your network and try again.';
+  }
+  if (error is TimeoutException) {
+    return isVi
+        ? 'Yêu cầu quá thời gian chờ. Vui lòng thử lại.'
+        : 'Request timed out. Please try again.';
+  }
+  return isVi
+      ? 'Đã xảy ra lỗi. Vui lòng thử lại.'
+      : 'Something went wrong. Please try again.';
+}
 
 class PlaylistsScreen extends ConsumerStatefulWidget {
   const PlaylistsScreen({super.key});
@@ -135,17 +156,22 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     );
   }
 
-  void _showDeleteDialog(dynamic playlist) {
+  void _showDeleteDialog(dynamic playlist, bool isVi) {
+    final errorColor = Theme.of(context).colorScheme.error;
     showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Delete Playlist'),
-          content: Text('Are you sure you want to delete "${playlist.name}"?'),
+          title: Text(isVi ? 'Xóa playlist' : 'Delete Playlist'),
+          content: Text(
+            isVi
+                ? 'Bạn có chắc muốn xóa "${playlist.name}"?'
+                : 'Are you sure you want to delete "${playlist.name}"?',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+              child: Text(isVi ? 'Hủy' : 'Cancel'),
             ),
             TextButton(
               onPressed: () async {
@@ -156,8 +182,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                   Navigator.pop(context);
                 }
               },
-              style: TextButton.styleFrom(foregroundColor: Colors.red),
-              child: const Text('Delete'),
+              style: TextButton.styleFrom(foregroundColor: errorColor),
+              child: Text(isVi ? 'Xóa' : 'Delete'),
             ),
           ],
         );
@@ -278,10 +304,16 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                                 setDialogState(() => isSubmitting = false);
                               }
                               if (mounted) {
+                                final isVi = ref
+                                        .read(appStringsProvider)
+                                        .language ==
+                                    AppLanguage.vi;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text(
-                                      'Failed to create YTM playlist: $e',
+                                      isVi
+                                          ? 'Không thể tạo playlist YouTube Music. ${_playlistsFriendlyError(e, true)}'
+                                          : 'Could not create YouTube Music playlist. ${_playlistsFriendlyError(e, false)}',
                                     ),
                                   ),
                                 );
@@ -353,17 +385,24 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                               setDialogState(() => isDeleting = false);
                             }
                             if (mounted) {
+                              final isVi =
+                                  ref.read(appStringsProvider).language ==
+                                      AppLanguage.vi;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Failed to delete "${playlist.title}": $e',
+                                    isVi
+                                        ? 'Không thể xóa "${playlist.title}". ${_playlistsFriendlyError(e, true)}'
+                                        : 'Could not delete "${playlist.title}". ${_playlistsFriendlyError(e, false)}',
                                   ),
                                 ),
                               );
                             }
                           }
                         },
-                  style: TextButton.styleFrom(foregroundColor: Colors.red),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(dialogContext).colorScheme.error,
+                  ),
                   child: isDeleting
                       ? const SizedBox(
                           width: 16,
@@ -385,8 +424,10 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     final playlistsAsync = ref.watch(playlistsProvider);
     final ytmAccount = ref.watch(ytmAccountProvider).asData?.value;
     final isYtmSignedIn = ytmAccount != null && ytmAccount.isValid;
+    final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
     return Scaffold(
       body: SafeArea(
@@ -397,48 +438,66 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
             Row(
               children: [
                 if (Navigator.of(context).canPop()) ...[
-                  InkWell(
-                    onTap: () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(24),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isDark
-                            ? const Color(0xFF1A1A22)
-                            : theme.colorScheme.surfaceContainerHighest,
+                  Semantics(
+                    button: true,
+                    label: isVi ? 'Quay lại' : 'Back',
+                    excludeSemantics: true,
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      borderRadius: BorderRadius.circular(24),
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Center(
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: semantic.surfaceElevated,
+                            ),
+                            child: const Icon(Icons.arrow_back_rounded, size: 20),
+                          ),
+                        ),
                       ),
-                      child: const Icon(Icons.arrow_back_rounded, size: 20),
                     ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 8),
                 ],
                 Expanded(
                   child: Text(
-                    'Playlists',
+                    strings.navPlaylists,
                     style: theme.textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.3,
                     ),
                   ),
                 ),
-                InkWell(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    _showCreatePlaylistDialog();
-                  },
-                  borderRadius: BorderRadius.circular(22),
-                  child: Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: isDark
-                          ? const Color(0xFF1A1A22)
-                          : theme.colorScheme.surfaceContainerHighest,
+                Semantics(
+                  button: true,
+                  label: isVi ? 'Tạo playlist mới' : 'New Playlist',
+                  excludeSemantics: true,
+                  child: InkWell(
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      _showCreatePlaylistDialog();
+                    },
+                    borderRadius: BorderRadius.circular(24),
+                    child: SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Center(
+                        child: Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: semantic.surfaceElevated,
+                          ),
+                          child: const Icon(Icons.add_rounded, size: 22),
+                        ),
+                      ),
                     ),
-                    child: const Icon(Icons.add_rounded, size: 22),
                   ),
                 ),
               ],
@@ -448,8 +507,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
             playlistsAsync.when(
               loading: () => const SongListSkeleton(itemCount: 4),
               error: (error, _) => ErrorStateView(
-                title: 'Playlists Error',
-                message: error.toString(),
+                title: isVi ? 'Lỗi tải playlist' : 'Playlists Error',
+                message: _playlistsFriendlyError(error, isVi),
                 onRetry: () => ref.invalidate(playlistsProvider),
               ),
               data: (playlists) {
@@ -474,7 +533,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                                 '${AppRoutes.playlistDetail}?playlistId=${playlists[i].id}',
                               ),
                               onRename: () => _showRenameDialog(playlists[i]),
-                              onDelete: () => _showDeleteDialog(playlists[i]),
+                              onDelete: () =>
+                                  _showDeleteDialog(playlists[i], isVi),
                             ),
                           ),
                           const SizedBox(width: 14),
@@ -487,8 +547,10 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                                     ),
                                     onRename: () =>
                                         _showRenameDialog(playlists[i + 1]),
-                                    onDelete: () =>
-                                        _showDeleteDialog(playlists[i + 1]),
+                                    onDelete: () => _showDeleteDialog(
+                                      playlists[i + 1],
+                                      isVi,
+                                    ),
                                   )
                                 : const SizedBox.shrink(),
                           ),
@@ -526,6 +588,7 @@ class _YtmPlaylistsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ytmPlaylistsAsync = ref.watch(ytmUserPlaylistsProvider);
+    final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final theme = Theme.of(context);
 
     return Column(
@@ -535,7 +598,7 @@ class _YtmPlaylistsSection extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                'YouTube Music Playlists',
+                isVi ? 'Playlist YouTube Music' : 'YouTube Music Playlists',
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -544,7 +607,7 @@ class _YtmPlaylistsSection extends ConsumerWidget {
             TextButton.icon(
               onPressed: onCreatePlaylist,
               icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('New YTM Playlist'),
+              label: Text(isVi ? 'Tạo playlist YTM' : 'New YTM Playlist'),
               style: TextButton.styleFrom(
                 minimumSize: const Size(48, 48),
               ),
@@ -555,8 +618,10 @@ class _YtmPlaylistsSection extends ConsumerWidget {
         ytmPlaylistsAsync.when(
           loading: () => const SongListSkeleton(itemCount: 3),
           error: (error, _) => ErrorStateView(
-            title: 'YouTube Music Playlists Error',
-            message: error.toString(),
+            title: isVi
+                ? 'Lỗi tải playlist YouTube Music'
+                : 'YouTube Music Playlists Error',
+            message: _playlistsFriendlyError(error, isVi),
             onRetry: () => ref.invalidate(ytmUserPlaylistsProvider),
           ),
           data: (ytmPlaylists) {
@@ -620,12 +685,7 @@ class _YtmPlaylistsSection extends ConsumerWidget {
                             )
                           : const Icon(Icons.chevron_right_rounded),
                       onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                YtmPlaylistDetailScreen(playlist: playlist),
-                          ),
-                        );
+                        context.push(AppRoutes.ytmPlaylist, extra: playlist);
                       },
                       onLongPress: playlist.isEditable
                           ? () => onDeletePlaylist(playlist)
@@ -707,7 +767,7 @@ class _PlaylistSquareCard extends ConsumerWidget {
             child: Container(
               decoration: BoxDecoration(
                 color: isDark
-                    ? const Color(0xFF1F306E)
+                    ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
                     : theme.colorScheme.primaryContainer,
                 borderRadius: BorderRadius.circular(24),
               ),

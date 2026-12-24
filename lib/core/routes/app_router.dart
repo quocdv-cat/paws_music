@@ -8,10 +8,13 @@ import '../../core/animation/app_motion.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/audio_player_service.dart';
 import '../../core/services/update/update_models.dart';
+import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/empty_state_view.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/mini_player.dart';
 import '../../widgets/update_dialog.dart';
@@ -305,6 +308,28 @@ class AppRouter {
         },
       ),
       GoRoute(
+        path: AppRoutes.ytmPlaylist,
+        pageBuilder: (context, state) {
+          final extra = state.extra;
+          final child = extra is YtmPlaylistInfo
+              ? YtmPlaylistDetailScreen(playlist: extra)
+              : Scaffold(
+                  appBar: AppBar(),
+                  body: const EmptyStateView(
+                    icon: Icons.queue_music_rounded,
+                    title: 'Playlist Unavailable',
+                    message:
+                        'Open this playlist from your YouTube Music library to view its tracks.',
+                  ),
+                );
+          return buildSlideFadePage(
+            context: context,
+            state: state,
+            child: child,
+          );
+        },
+      ),
+      GoRoute(
         path: AppRoutes.equalizer,
         pageBuilder: (context, state) => buildSlideFadePage(
           context: context,
@@ -451,9 +476,11 @@ class _AppShellState extends ConsumerState<AppShell>
       _ => 0,
     };
 
-    final isHomeRoute = location == AppRoutes.home;
+    final isCompactDockRoute = location == AppRoutes.home ||
+        location == AppRoutes.explore ||
+        location == AppRoutes.radio;
     final rawCollapsed = ref.watch(shellNavCollapsedProvider);
-    final isCollapsed = isHomeRoute && rawCollapsed;
+    final isCollapsed = isCompactDockRoute && rawCollapsed;
 
     final labels = [
       strings.navHome,
@@ -502,11 +529,15 @@ class _AppShellState extends ConsumerState<AppShell>
                         onHomeTap: () {
                           HapticFeedback.selectionClick();
                           ref
-                              .read(homeScrollToTopSignalProvider.notifier)
-                              .trigger();
-                          ref
                               .read(shellNavCollapsedProvider.notifier)
                               .setCollapsed(false);
+                          if (location == AppRoutes.home) {
+                            ref
+                                .read(homeScrollToTopSignalProvider.notifier)
+                                .trigger();
+                          } else {
+                            context.go(AppRoutes.home);
+                          }
                         },
                         onSearchTap: () {
                           HapticFeedback.selectionClick();
@@ -561,6 +592,7 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final semantic = AppSemanticColors.of(context);
     final message = isVi
         ? 'Phiên YouTube Music đã hết hạn. Vui lòng đăng nhập lại.'
         : 'YouTube Music session expired. Please sign in again.';
@@ -569,7 +601,7 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
     return GlassContainer(
       key: const Key('ytm_auth_expired_banner'),
       borderRadius: BorderRadius.circular(18),
-      tintColor: const Color(0xFF1A1A22),
+      tintColor: semantic.surfaceElevated,
       padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
       child: Material(
         type: MaterialType.transparency,
@@ -586,8 +618,8 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
                 message,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: semantic.textPrimary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                   height: 1.3,
@@ -610,10 +642,10 @@ class _YtmAuthExpiredBanner extends StatelessWidget {
             IconButton(
               onPressed: onDismiss,
               tooltip: closeTooltip,
-              icon: const Icon(
+              icon: Icon(
                 Icons.close_rounded,
                 size: 18,
-                color: Colors.white70,
+                color: semantic.textSecondary,
               ),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               padding: EdgeInsets.zero,
@@ -644,10 +676,9 @@ class _CompactFloatingDock extends ConsumerWidget {
     final hasSong = ref.watch(
       currentSongProvider.select((async) => async.asData?.value != null),
     );
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
-    final pillTint =
-        isDark ? const Color(0xFF1A1A20) : colorScheme.surfaceContainerHigh;
+    final semantic = AppSemanticColors.of(context);
+    final pillTint = semantic.surfaceElevated;
 
     Widget circleAction({
       required Key key,
@@ -727,17 +758,14 @@ class _FloatingPillNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final semantic = AppSemanticColors.of(context);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       child: GlassContainer(
         key: const Key('floating_pill_nav_bar'),
         borderRadius: BorderRadius.circular(34),
-        tintColor: isDark
-            ? const Color(0xFF1A1A20)
-            : colorScheme.surfaceContainerHigh,
+        tintColor: semantic.surfaceElevated,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 64),
           child: Padding(

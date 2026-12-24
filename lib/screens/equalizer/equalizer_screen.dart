@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/equalizer_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/settings_provider.dart';
 
 class EqualizerScreen extends ConsumerWidget {
   const EqualizerScreen({super.key});
@@ -30,15 +33,18 @@ class EqualizerScreen extends ConsumerWidget {
         ref.watch(equalizerDeviceParamsProvider).asData?.value ??
             const EqualizerDeviceParams();
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final isDark = theme.brightness == Brightness.dark;
-    final cardColor =
-        isDark ? const Color(0xFF16161B) : theme.colorScheme.surfaceContainerLow;
+    final cardColor = isDark
+        ? theme.colorScheme.surfaceContainer
+        : theme.colorScheme.surfaceContainerLow;
     final cardBorder = isDark
-        ? Colors.white.withValues(alpha: 0.06)
+        ? semantic.borderSubtle
         : theme.colorScheme.outlineVariant.withValues(alpha: 0.45);
 
     return Scaffold(
-      backgroundColor: isDark ? Colors.black : theme.scaffoldBackgroundColor,
+      backgroundColor: semantic.surfaceBase,
       body: SafeArea(
         child: Column(
           children: [
@@ -48,13 +54,13 @@ class EqualizerScreen extends ConsumerWidget {
                 children: [
                   _EqCircleButton(
                     icon: Icons.arrow_back_rounded,
-                    tooltip: 'Back',
+                    tooltip: isVi ? 'Quay lại' : 'Back',
                     onPressed: () => _handleBack(context),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Text(
-                      'Equalizer',
+                      isVi ? 'Bộ cân bằng' : 'Equalizer',
                       style: theme.textTheme.headlineMedium?.copyWith(
                         fontWeight: FontWeight.w800,
                         letterSpacing: -0.3,
@@ -63,13 +69,17 @@ class EqualizerScreen extends ConsumerWidget {
                   ),
                   _EqCircleButton(
                     icon: Icons.refresh_rounded,
-                    tooltip: 'Reset to default',
+                    tooltip: isVi ? 'Đặt lại mặc định' : 'Reset to default',
                     onPressed: () {
                       HapticFeedback.mediumImpact();
                       ref.read(equalizerStateProvider.notifier).reset();
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Equalizer reset to default'),
+                        SnackBar(
+                          content: Text(
+                            isVi
+                                ? 'Đã đặt lại bộ cân bằng mặc định'
+                                : 'Equalizer reset to default',
+                          ),
                         ),
                       );
                     },
@@ -80,7 +90,17 @@ class EqualizerScreen extends ConsumerWidget {
             Expanded(
               child: eqStateAsync.when(
                 loading: () => const Center(child: CircularProgressIndicator()),
-                error: (e, _) => Center(child: Text('Error: $e')),
+                error: (e, _) => Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      isVi
+                          ? 'Không thể tải bộ cân bằng. Vui lòng thử lại.'
+                          : 'Unable to load equalizer settings. Please try again.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
                 data: (eqState) {
                   final activeColor = eqState.enabled
                       ? theme.colorScheme.primary
@@ -145,7 +165,7 @@ class EqualizerScreen extends ConsumerWidget {
                           ),
                           decoration: BoxDecoration(
                             color: isDark
-                                ? const Color(0xFF22222C)
+                                ? theme.colorScheme.surfaceContainerHighest
                                 : theme.colorScheme.surfaceContainerHighest,
                             borderRadius: BorderRadius.circular(999),
                           ),
@@ -283,7 +303,7 @@ class EqualizerScreen extends ConsumerWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Equalizer Effect',
+                                    isVi ? 'Hiệu ứng Equalizer' : 'Equalizer Effect',
                                     style:
                                         theme.textTheme.titleMedium?.copyWith(
                                       fontWeight: FontWeight.w700,
@@ -291,8 +311,8 @@ class EqualizerScreen extends ConsumerWidget {
                                   ),
                                   Text(
                                     eqState.enabled
-                                        ? '${eqState.currentPreset} · $bandCount-band active'
-                                        : 'Bypassed',
+                                        ? '${eqState.currentPreset} · $bandCount-${isVi ? 'băng tần đang bật' : 'band active'}'
+                                        : (isVi ? 'Đã bỏ qua' : 'Bypassed'),
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
@@ -348,7 +368,7 @@ class EqualizerScreen extends ConsumerWidget {
                       ),
                       const SizedBox(height: 10),
                       SizedBox(
-                        height: 40,
+                        height: 48,
                         child: ListView(
                           scrollDirection: Axis.horizontal,
                           children: [
@@ -547,21 +567,21 @@ class _EqCircleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
     return Semantics(
       button: true,
       label: tooltip,
+      excludeSemantics: true,
       child: Tooltip(
         message: tooltip,
         child: Material(
-          color: isDark
-              ? const Color(0xFF1A1A22)
-              : theme.colorScheme.surfaceContainerHighest,
+          color: semantic.surfaceElevated,
           shape: CircleBorder(
             side: BorderSide(
               color: isDark
-                  ? Colors.white.withValues(alpha: 0.08)
+                  ? semantic.borderSubtle
                   : theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
             ),
           ),
@@ -569,8 +589,8 @@ class _EqCircleButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onPressed,
             child: SizedBox(
-              width: 44,
-              height: 44,
+              width: 48,
+              height: 48,
               child: Icon(
                 icon,
                 size: 20,
@@ -600,38 +620,51 @@ class _PresetPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
     final bgColor = selected
-        ? (isDark ? Colors.white : theme.colorScheme.primary)
-        : (isDark
-            ? const Color(0xFF1A1A22)
-            : theme.colorScheme.surfaceContainerHighest);
+        ? (isDark ? theme.colorScheme.onSurface : theme.colorScheme.primary)
+        : semantic.surfaceElevated;
     final fgColor = selected
-        ? (isDark ? Colors.black : theme.colorScheme.onPrimary)
+        ? (isDark ? theme.colorScheme.surface : theme.colorScheme.onPrimary)
         : (enabled ? theme.colorScheme.onSurface : theme.disabledColor);
 
-    return Material(
-      color: bgColor,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected
-              ? Colors.transparent
-              : (isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.45)),
-        ),
-      ),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: enabled ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-          child: Text(
-            label,
-            style: theme.textTheme.labelLarge?.copyWith(
-              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-              color: fgColor,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      child: Center(
+        child: Material(
+          color: bgColor,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: selected
+                  ? Colors.transparent
+                  : (isDark
+                      ? semantic.borderSubtle
+                      : theme.colorScheme.outlineVariant
+                          .withValues(alpha: 0.45)),
+            ),
+          ),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: enabled ? onTap : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    label,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                      color: fgColor,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -662,7 +695,6 @@ class _EnhancementSliderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -703,9 +735,7 @@ class _EnhancementSliderRow extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF22222C)
-                    : theme.colorScheme.surfaceContainerHighest,
+                color: theme.colorScheme.surfaceContainerHighest,
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(

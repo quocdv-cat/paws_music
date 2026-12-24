@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -14,6 +15,7 @@ import '../../core/services/audio/audio_player_service.dart';
 import '../../core/services/youtube/sponsorblock_service.dart';
 import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/theme/dynamic_artwork_palette.dart';
 import '../../models/song.dart';
 import '../../providers/jam_provider.dart';
@@ -41,7 +43,37 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   static bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
-  static const Color _defaultWarmBackdrop = Color(0xFF2B241E);
+  static const Color _defaultWarmBackdrop =
+      DynamicArtworkPalette.defaultWarmBackdrop;
+
+  static String _friendlyError(Object error, bool isVi) {
+    if (error is SocketException) {
+      return isVi
+          ? 'Không có kết nối mạng. Vui lòng kiểm tra và thử lại.'
+          : 'No internet connection. Please check your network and try again.';
+    }
+    if (error is TimeoutException) {
+      return isVi
+          ? 'Yêu cầu quá thời gian chờ. Vui lòng thử lại.'
+          : 'Request timed out. Please try again.';
+    }
+    return isVi
+        ? 'Đã xảy ra lỗi. Vui lòng thử lại.'
+        : 'Something went wrong. Please try again.';
+  }
+
+  static String _sanitizePlaybackError(String raw, bool isVi) {
+    final firstLine = raw.split('\n').first.trim();
+    if (firstLine.isEmpty ||
+        firstLine.contains('Exception:') ||
+        firstLine.contains('StackTrace') ||
+        firstLine.length > 140) {
+      return isVi
+          ? 'Không thể phát bài hát này. Vui lòng thử lại.'
+          : 'Unable to play this track. Please try again.';
+    }
+    return firstLine;
+  }
 
   static String? _upgradeArtworkUrl(String? path) {
     if (path == null) return null;
@@ -398,13 +430,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
+    final isVi = strings.language == AppLanguage.vi;
     ref.listen<AsyncValue<PlayerStateModel>>(playerStateStreamProvider,
         (prev, next) {
       final prevErr = prev?.asData?.value.lastError;
       final nextErr = next.asData?.value.lastError;
       if (nextErr != null && nextErr != prevErr && mounted) {
+        final safeMsg = _sanitizePlaybackError(nextErr, isVi);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Playback error: $nextErr')),
+          SnackBar(content: Text(safeMsg)),
         );
       }
     });
@@ -482,16 +516,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             );
             final backdropTop = Color.lerp(
                   _dominantBackdropColor,
-                  const Color(0xFF1A1613),
+                  Colors.black,
                   0.45,
                 ) ??
-                const Color(0xFF241E19);
+                Colors.black;
             final backdropBottom = Color.lerp(
                   _dominantBackdropColor,
                   Colors.black,
-                  0.72,
+                  0.78,
                 ) ??
-                const Color(0xFF100E0C);
+                Colors.black;
 
             return LayoutBuilder(
               builder: (context, constraints) {
@@ -852,8 +886,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           },
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, st) => ErrorStateView(
-            title: 'Playback Error',
-            message: e.toString(),
+            title: isVi ? 'Lỗi phát nhạc' : 'Playback Error',
+            message: _friendlyError(e, isVi),
             onRetry: () => ref.invalidate(playerStateStreamProvider),
           ),
         ),
@@ -910,7 +944,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 4),
           Consumer(
             builder: (ctx, jamRef, _) {
               final isJamActive = jamRef.watch(
@@ -929,10 +963,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               );
             },
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 2),
           _ImmersiveCircleButton(
             icon: Icons.smart_display_outlined,
-            tooltip: 'More options',
+            tooltip: strings.language == AppLanguage.vi
+                ? 'Tùy chọn khác'
+                : 'More options',
             fillColor: Colors.black.withValues(alpha: 0.24),
             borderColor: Colors.white.withValues(alpha: 0.22),
             onPressed: song == null
@@ -971,7 +1007,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         padding: EdgeInsets.fromLTRB(
           18,
           isCompact ? 9 : 12,
-          10,
+          4,
           isCompact ? 9 : 12,
         ),
         child: Row(
@@ -1006,7 +1042,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 4),
             _ImmersiveCircleButton(
               icon: Icons.sensors_rounded,
               tooltip: strings.startRadio,
@@ -1029,7 +1065,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 }
               },
             ),
-            const SizedBox(width: 8),
             Consumer(
               builder: (context, ref, _) {
                 final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
@@ -1050,7 +1085,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   size: isCompact ? 38 : 42,
                   iconSize: isCompact ? 20 : 22,
                   iconColor:
-                      isFavorite ? const Color(0xFF22C55E) : Colors.white,
+                      isFavorite ? theme.colorScheme.primary : Colors.white,
                   fillColor: Colors.white.withValues(alpha: 0.08),
                   borderColor: Colors.white.withValues(alpha: 0.14),
                   onPressed: () => _toggleFavorite(song),
@@ -1184,7 +1219,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required bool reduceMotion,
     required Duration transitionDuration,
   }) {
-    final pillHeight = isCompact ? 46.0 : 52.0;
+    final pillHeight = isCompact ? 56.0 : 60.0;
     final tabDuration = AppMotion.resolveDuration(
       AppMotion.fast,
       reduceMotion: reduceMotion,
@@ -1196,7 +1231,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: isCompact ? 24 : 36),
       child: _ImmersiveFrostedSurface(
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(30),
         accentTint: accentColor,
         transitionDuration: transitionDuration,
         padding: const EdgeInsets.all(4),
@@ -1207,6 +1242,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               // Tab 0: Now Playing Artwork
               Expanded(
                 child: _BottomModeTab(
+                  key: const ValueKey('player_mode_tab_0'),
                   tooltip: strings.nowPlaying,
                   isActive: _activeTabIndex == 0,
                   duration: tabDuration,
@@ -1221,6 +1257,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               // Tab 1: Lyrics (Aa)
               Expanded(
                 child: _BottomModeTab(
+                  key: const ValueKey('player_mode_tab_1'),
                   tooltip: strings.lyricsTabTitle,
                   isActive: _activeTabIndex == 1,
                   duration: tabDuration,
@@ -1239,6 +1276,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               // Tab 2: Queue
               Expanded(
                 child: _BottomModeTab(
+                  key: const ValueKey('player_mode_tab_2'),
                   tooltip: strings.queueTabTitle,
                   isActive: _activeTabIndex == 2,
                   duration: tabDuration,
@@ -1253,6 +1291,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               // Tab 3: Effects (Speed, Pitch, Reverb, Lyrics Delay, Sleep Timer, EQ)
               Expanded(
                 child: _BottomModeTab(
+                  key: const ValueKey('player_mode_tab_3'),
                   tooltip: strings.effectsTabTitle,
                   isActive: _activeTabIndex == 3,
                   duration: tabDuration,
@@ -1267,6 +1306,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               // Tab 4: Credits & Song Metadata
               Expanded(
                 child: _BottomModeTab(
+                  key: const ValueKey('player_mode_tab_4'),
                   tooltip: strings.creditsTabTitle,
                   isActive: _activeTabIndex == 4,
                   duration: tabDuration,
@@ -1423,6 +1463,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     required Color accentColor,
   }) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -1433,13 +1475,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               width: 136,
               height: 136,
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF16161B)
-                    : theme.colorScheme.surfaceContainerHighest,
+                color: semantic.surfaceElevated,
                 borderRadius: BorderRadius.circular(28),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withValues(alpha: 0.08)
+                      ? semantic.borderSubtle
                       : theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
                 ),
               ),
@@ -1451,7 +1491,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
             const SizedBox(height: 18),
             Text(
-              'Nothing Playing',
+              isVi ? 'Chưa có bài hát nào' : 'Nothing Playing',
               style: theme.textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.3,
@@ -1459,7 +1499,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Pick a track from Home or Library to start listening.',
+              isVi
+                  ? 'Chọn một bài hát từ Trang chủ hoặc Thư viện để bắt đầu nghe.'
+                  : 'Pick a track from Home or Library to start listening.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
@@ -1469,7 +1511,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             FilledButton.tonalIcon(
               onPressed: () => _handleDismiss(context),
               icon: const Icon(Icons.library_music_rounded, size: 18),
-              label: const Text('Browse Music'),
+              label: Text(isVi ? 'Khám phá nhạc' : 'Browse Music'),
             ),
           ],
         ),
@@ -1479,6 +1521,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _toggleFavorite(Song song) async {
     HapticFeedback.lightImpact();
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     final isYtm = YouTubeMusicService.isYouTubeSong(song);
     final ytmSession = ref.read(ytmAccountProvider).asData?.value;
     if (isYtm && ytmSession != null && ytmSession.isValid) {
@@ -1490,8 +1533,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             SnackBar(
               content: Text(
                 liked
-                    ? 'Added "${song.title}" to Liked Music'
-                    : 'Removed "${song.title}" from Liked Music',
+                    ? (isVi
+                        ? 'Đã thêm "${song.title}" vào Nhạc đã thích'
+                        : 'Added "${song.title}" to Liked Music')
+                    : (isVi
+                        ? 'Đã xóa "${song.title}" khỏi Nhạc đã thích'
+                        : 'Removed "${song.title}" from Liked Music'),
               ),
             ),
           );
@@ -1500,7 +1547,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to update YouTube Music like: $e'),
+              content: Text(
+                isVi
+                    ? 'Không thể cập nhật trạng thái thích. ${_friendlyError(e, true)}'
+                    : 'Could not update YouTube Music like. ${_friendlyError(e, false)}',
+              ),
             ),
           );
         }
@@ -1532,11 +1583,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     AudioPlayerService playerSvc,
     Song song,
   ) async {
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
     final videoId = YouTubeMusicService.extractVideoId(song.filePath);
     if (videoId == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Building radio queue from similar tracks...'),
+      SnackBar(
+        content: Text(
+          isVi
+              ? 'Đang tạo hàng đợi Radio từ các bài tương tự...'
+              : 'Building radio queue from similar tracks...',
+        ),
       ),
     );
     try {
@@ -1547,14 +1603,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Added ${related.length} radio tracks to queue'),
+            content: Text(
+              isVi
+                  ? 'Đã thêm ${related.length} bài hát Radio vào hàng đợi'
+                  : 'Added ${related.length} radio tracks to queue',
+            ),
           ),
         );
       }
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Radio unavailable: $e')),
+          SnackBar(
+            content: Text(
+              isVi
+                  ? 'Radio hiện không khả dụng. ${_friendlyError(e, true)}'
+                  : 'Radio unavailable. ${_friendlyError(e, false)}',
+            ),
+          ),
         );
       }
     }
@@ -1618,7 +1684,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   child: relatedAsync.when(
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
-                    error: (e, _) => Center(child: Text('Error: $e')),
+                    error: (e, _) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          _friendlyError(
+                            e,
+                            strings.language == AppLanguage.vi,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
                     data: (tracks) {
                       if (tracks.isEmpty) {
                         return const Center(
@@ -1839,7 +1916,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ),
                 error: (e, st) => SizedBox(
                   height: 200,
-                  child: Center(child: Text('Error: $e')),
+                  child: Center(
+                    child: Text(
+                      _friendlyError(
+                        e,
+                        ref.read(appStringsProvider).language == AppLanguage.vi,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 ),
               );
             }
@@ -1908,7 +1993,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             vertical: 8,
                           ),
                           child: Text(
-                            'Could not load YouTube Music playlists: $e',
+                            _friendlyError(
+                              e,
+                              ref.read(appStringsProvider).language ==
+                                  AppLanguage.vi,
+                            ),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.error,
                             ),
@@ -1980,11 +2069,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       }
                                     } catch (e) {
                                       if (rootContext.mounted) {
+                                        final isVi = ref
+                                                .read(appStringsProvider)
+                                                .language ==
+                                            AppLanguage.vi;
                                         ScaffoldMessenger.of(rootContext)
                                             .showSnackBar(
                                           SnackBar(
                                             content: Text(
-                                              'Failed to add to ${ytmPlaylist.title}: $e',
+                                              isVi
+                                                  ? 'Không thể thêm vào "${ytmPlaylist.title}". ${_friendlyError(e, true)}'
+                                                  : 'Could not add to "${ytmPlaylist.title}". ${_friendlyError(e, false)}',
                                             ),
                                           ),
                                         );
@@ -2017,7 +2112,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             horizontal: 16,
                             vertical: 8,
                           ),
-                          child: Text('Error: $e'),
+                          child: Text(
+                            _friendlyError(
+                              e,
+                              ref.read(appStringsProvider).language ==
+                                  AppLanguage.vi,
+                            ),
+                          ),
                         ),
                         data: (playlists) {
                           if (playlists.isEmpty) {
@@ -2172,10 +2273,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               setDialogState(() => isSubmitting = false);
                             }
                             if (rootContext.mounted) {
+                              final isVi =
+                                  ref.read(appStringsProvider).language ==
+                                      AppLanguage.vi;
                               ScaffoldMessenger.of(rootContext).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Failed to create YTM playlist: $e',
+                                    isVi
+                                        ? 'Không thể tạo playlist YTM. ${_friendlyError(e, true)}'
+                                        : 'Could not create YTM playlist. ${_friendlyError(e, false)}',
                                   ),
                                 ),
                               );
@@ -2282,25 +2388,36 @@ class _ImmersiveCircleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hitSize = math.max(48.0, size);
     return Semantics(
       button: true,
       label: tooltip,
+      excludeSemantics: true,
       child: Tooltip(
         message: tooltip,
         child: Material(
-          color: fillColor ?? Colors.white.withValues(alpha: 0.14),
-          shape: CircleBorder(
-            side: BorderSide(
-              color: borderColor ?? Colors.white.withValues(alpha: 0.18),
-            ),
-          ),
+          type: MaterialType.transparency,
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: onPressed,
             child: SizedBox(
-              width: size,
-              height: size,
-              child: Icon(icon, size: iconSize, color: iconColor),
+              width: hitSize,
+              height: hitSize,
+              child: Center(
+                child: Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: fillColor ?? Colors.white.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color:
+                          borderColor ?? Colors.white.withValues(alpha: 0.18),
+                    ),
+                  ),
+                  child: Icon(icon, size: iconSize, color: iconColor),
+                ),
+              ),
             ),
           ),
         ),
@@ -2360,6 +2477,7 @@ class _TransportAccessoryButton extends StatelessWidget {
 
 class _BottomModeTab extends StatelessWidget {
   const _BottomModeTab({
+    super.key,
     required this.tooltip,
     required this.onTap,
     required this.child,
@@ -2375,30 +2493,54 @@ class _BottomModeTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(24),
-        child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isActive,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
           borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: AppMotion.standard,
-            decoration: BoxDecoration(
-              color: isActive
-                  ? Colors.white.withValues(alpha: 0.22)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(24),
-              border: isActive
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      width: 0.8,
-                    )
-                  : null,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(24),
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: duration,
+              curve: AppMotion.standard,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              decoration: BoxDecoration(
+                color: isActive
+                    ? Colors.white.withValues(alpha: 0.24)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(24),
+                border: isActive
+                    ? Border.all(
+                        color: Colors.white.withValues(alpha: 0.24),
+                        width: 0.9,
+                      )
+                    : null,
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  child,
+                  const SizedBox(height: 3),
+                  AnimatedContainer(
+                    duration: duration,
+                    curve: AppMotion.standard,
+                    width: isActive ? 14 : 4,
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: isActive ? Colors.white : Colors.transparent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            child: Center(child: child),
           ),
         ),
       ),

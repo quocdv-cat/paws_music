@@ -1,12 +1,17 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../models/song.dart';
 import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/settings_provider.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/song_list_tile.dart';
 
@@ -21,20 +26,34 @@ class ArtistScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final artistDetailsAsync = ref.watch(artistDetailsProvider(artistName));
+    final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(artistName.isNotEmpty ? artistName : 'Artist'),
+        title: Text(artistName.isNotEmpty ? artistName : (isVi ? 'Nghệ sĩ' : 'Artist')),
       ),
       body: artistDetailsAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Text('Failed to load artist: $error'),
-          ),
-        ),
+        error: (error, _) {
+          final message = switch (error) {
+            SocketException _ => isVi
+                ? 'Không có kết nối mạng. Vui lòng thử lại.'
+                : 'No internet connection. Please try again.',
+            TimeoutException _ => isVi
+                ? 'Yêu cầu quá thời gian chờ. Vui lòng thử lại.'
+                : 'Request timed out. Please try again.',
+            _ => isVi
+                ? 'Không thể tải nghệ sĩ lúc này. Vui lòng thử lại.'
+                : 'Unable to load this artist right now. Please try again.',
+          };
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Text(message, textAlign: TextAlign.center),
+            ),
+          );
+        },
         data: (details) {
           if (details == null || details.allSongs.isEmpty) {
             return Center(
@@ -47,9 +66,17 @@ class ArtistScreen extends ConsumerWidget {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(height: 16),
-                  Text('Artist not found', style: theme.textTheme.titleLarge),
+                  Text(
+                    isVi ? 'Không tìm thấy nghệ sĩ' : 'Artist not found',
+                    style: theme.textTheme.titleLarge,
+                  ),
                   const SizedBox(height: 8),
-                  Text('No songs found for "$artistName"', style: theme.textTheme.bodyMedium),
+                  Text(
+                    isVi
+                        ? 'Không có bài hát nào cho "$artistName"'
+                        : 'No songs found for "$artistName"',
+                    style: theme.textTheme.bodyMedium,
+                  ),
                 ],
               ),
             );
@@ -101,7 +128,7 @@ class ArtistScreen extends ConsumerWidget {
 
                       // Metadata: Song count, Album count
                       Text(
-                        '${info.songCount} songs • ${info.albumCount} albums',
+                        '${info.songCount} ${isVi ? 'bài hát' : 'songs'} • ${info.albumCount} album${isVi ? '' : 's'}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -118,7 +145,7 @@ class ArtistScreen extends ConsumerWidget {
                             ),
                             onPressed: () => _playSongs(ref, context, allSongs, 0),
                             icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('Play All'),
+                            label: Text(isVi ? 'Phát tất cả' : 'Play All'),
                           ),
                           const SizedBox(width: 16),
                           FilledButton.tonalIcon(
@@ -127,7 +154,7 @@ class ArtistScreen extends ConsumerWidget {
                             ),
                             onPressed: () => _shuffleSongs(ref, context, allSongs),
                             icon: const Icon(Icons.shuffle_rounded),
-                            label: const Text('Shuffle'),
+                            label: Text(isVi ? 'Trộn bài' : 'Shuffle'),
                           ),
                         ],
                       ),
@@ -139,7 +166,7 @@ class ArtistScreen extends ConsumerWidget {
               // Most Played Section (Top Tracks)
               if (topSongs.isNotEmpty && topSongs.any((s) => s.playCount > 0)) ...[
                 SliverToBoxAdapter(
-                  child: _buildSectionHeader(context, 'Top Tracks'),
+                  child: _buildSectionHeader(context, isVi ? 'Bài hát nổi bật' : 'Top Tracks'),
                 ),
                 SliverList(
                   delegate: SliverChildBuilderDelegate(
@@ -169,11 +196,11 @@ class ArtistScreen extends ConsumerWidget {
                           ],
                         ),
                         title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text('${song.album} • ${song.playCount} plays'),
+                        subtitle: Text('${song.album} • ${song.playCount} ${isVi ? 'lượt phát' : 'plays'}'),
                         trailing: IconButton(
                           tooltip: song.isFavorite
-                              ? 'Remove from favorites'
-                              : 'Add to favorites',
+                              ? (isVi ? 'Bỏ yêu thích' : 'Remove from favorites')
+                              : (isVi ? 'Thêm vào yêu thích' : 'Add to favorites'),
                           constraints: const BoxConstraints(
                             minWidth: kMinInteractiveDimension,
                             minHeight: kMinInteractiveDimension,
@@ -214,7 +241,9 @@ class ArtistScreen extends ConsumerWidget {
                         final album = albums[index];
                         return Semantics(
                           button: true,
-                          label: 'Open album ${album.name}',
+                          label: isVi
+                              ? 'Mở album ${album.name}'
+                              : 'Open album ${album.name}',
                           child: Container(
                             width: 130,
                             margin: const EdgeInsets.only(right: 12.0),
@@ -240,7 +269,7 @@ class ArtistScreen extends ConsumerWidget {
                                     style: const TextStyle(fontWeight: FontWeight.bold),
                                   ),
                                   Text(
-                                    '${album.songCount} songs${album.year > 0 ? ' • ${album.year}' : ''}',
+                                    '${album.songCount} ${isVi ? 'bài hát' : 'songs'}${album.year > 0 ? ' • ${album.year}' : ''}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: theme.textTheme.bodySmall,
@@ -259,7 +288,7 @@ class ArtistScreen extends ConsumerWidget {
 
               // All Songs Section
               SliverToBoxAdapter(
-                child: _buildSectionHeader(context, 'All Songs (${allSongs.length})'),
+                child: _buildSectionHeader(context, '${isVi ? 'Tất cả bài hát' : 'All Songs'} (${allSongs.length})'),
               ),
               SliverList(
                 delegate: SliverChildBuilderDelegate(
