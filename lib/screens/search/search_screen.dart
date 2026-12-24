@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
 import '../../models/song.dart';
 import '../../providers/discovery_provider.dart';
@@ -152,7 +153,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final searchResultsAsync = ref.watch(searchResultsProvider);
     final recentSearchesAsync = ref.watch(recentSearchesProvider);
     final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
     final filters = <(_SearchFilter, String)>[
@@ -187,13 +190,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               child: Container(
                 height: 48,
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF1A1A22)
-                      : theme.colorScheme.surfaceContainerHigh,
+                  color: semantic.surfaceElevated,
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(
                     color: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
+                        ? semantic.borderSubtle
                         : theme.colorScheme.outlineVariant
                             .withValues(alpha: 0.45),
                   ),
@@ -216,10 +217,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                     suffixIcon: query.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.close_rounded, size: 20),
-                            tooltip: strings.cancel,
-                            onPressed: _clearSearch,
+                        ? Semantics(
+                            button: true,
+                            label: isVi ? 'Xóa tìm kiếm' : 'Clear search',
+                            excludeSemantics: true,
+                            child: IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 20),
+                              tooltip: strings.cancel,
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              onPressed: _clearSearch,
+                            ),
                           )
                         : null,
                     border: InputBorder.none,
@@ -233,9 +243,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
 
             // Horizontal Filter Pills
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             SizedBox(
-              height: 40,
+              height: 48,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -244,38 +254,43 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 itemBuilder: (context, index) {
                   final (filter, label) = filters[index];
                   final isSelected = _selectedFilter == filter;
-                  return ChoiceChip(
-                    label: Text(label),
+                  return Semantics(
+                    button: true,
                     selected: isSelected,
-                    showCheckmark: false,
-                    backgroundColor: isDark
-                        ? const Color(0xFF1A1A22)
-                        : theme.colorScheme.surfaceContainerHigh,
-                    selectedColor: theme.colorScheme.onSurface,
-                    labelStyle: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
-                      color: isSelected
-                          ? theme.colorScheme.surface
-                          : theme.colorScheme.onSurface,
+                    label: label,
+                    excludeSemantics: true,
+                    child: ChoiceChip(
+                      label: Text(label),
+                      selected: isSelected,
+                      showCheckmark: false,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      backgroundColor: semantic.surfaceElevated,
+                      selectedColor: theme.colorScheme.onSurface,
+                      labelStyle: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        color: isSelected
+                            ? theme.colorScheme.surface
+                            : theme.colorScheme.onSurface,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      side: BorderSide(
+                        color: isSelected
+                            ? Colors.transparent
+                            : (isDark
+                                ? semantic.borderSubtle
+                                : theme.colorScheme.outlineVariant
+                                    .withValues(alpha: 0.4)),
+                      ),
+                      onSelected: (_) => _selectFilter(filter, query),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    side: BorderSide(
-                      color: isSelected
-                          ? Colors.transparent
-                          : (isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : theme.colorScheme.outlineVariant
-                                  .withValues(alpha: 0.4)),
-                    ),
-                    onSelected: (_) => _selectFilter(filter, query),
                   );
                 },
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
 
             // Body
             Expanded(
@@ -301,6 +316,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   ) {
     final genresAsync = ref.watch(genresListProvider);
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isVi = strings.language == AppLanguage.vi;
     final isDark = theme.brightness == Brightness.dark;
 
     return ListView(
@@ -337,20 +354,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   children: recentSearches.map((searchTerm) {
                     return InputChip(
                       label: Text(searchTerm),
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
                       avatar: Icon(
                         Icons.history_rounded,
                         size: 16,
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
-                      backgroundColor: isDark
-                          ? const Color(0xFF1A1A22)
-                          : theme.colorScheme.surfaceContainerHigh,
+                      backgroundColor: semantic.surfaceElevated,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(20),
                       ),
                       side: BorderSide(
                         color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
+                            ? semantic.borderSubtle
                             : theme.colorScheme.outlineVariant
                                 .withValues(alpha: 0.4),
                       ),
@@ -387,13 +403,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               return Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF14141A)
-                      : theme.colorScheme.surfaceContainerLow,
+                  color: theme.colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
                     color: isDark
-                        ? Colors.white.withValues(alpha: 0.07)
+                        ? semantic.borderSubtle
                         : theme.colorScheme.outlineVariant
                             .withValues(alpha: 0.4),
                   ),
@@ -445,9 +459,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 final accent = genreAccents[index % genreAccents.length];
 
                 return Material(
-                  color: isDark
-                      ? const Color(0xFF14141A)
-                      : theme.colorScheme.surfaceContainerLow,
+                  color: theme.colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(18),
                   child: InkWell(
                     onTap: () => _applySearchQuery(genre),
@@ -461,7 +473,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         borderRadius: BorderRadius.circular(18),
                         border: Border.all(
                           color: isDark
-                              ? Colors.white.withValues(alpha: 0.07)
+                              ? semantic.borderSubtle
                               : theme.colorScheme.outlineVariant
                                   .withValues(alpha: 0.4),
                         ),
@@ -516,7 +528,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               child: CircularProgressIndicator(),
             ),
           ),
-          error: (e, _) => Center(child: Text('Error: $e')),
+          error: (_, _) => Center(
+            child: Text(
+              isVi
+                  ? 'Không thể tải danh sách thể loại.'
+                  : 'Unable to load genres right now.',
+            ),
+          ),
         ),
       ],
     );
@@ -537,13 +555,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         padding: EdgeInsets.symmetric(vertical: 16),
         child: SongListSkeleton(itemCount: 8),
       ),
-      error: (error, _) => Center(
-        child: ErrorStateView(
-          title: 'Search Error',
-          message: error.toString(),
-          onRetry: () => ref.invalidate(searchResultsProvider),
-        ),
-      ),
+      error: (error, _) {
+        final isVi = strings.language == AppLanguage.vi;
+        return Center(
+          child: ErrorStateView(
+            title: isVi ? 'Lỗi tìm kiếm' : 'Search Error',
+            message: error is SocketException
+                ? (isVi
+                    ? 'Không có kết nối mạng. Vui lòng thử lại.'
+                    : 'You appear to be offline. Check your connection and try again.')
+                : (isVi
+                    ? 'Không thể thực hiện tìm kiếm lúc này. Vui lòng thử lại.'
+                    : 'Unable to complete your search right now. Please try again.'),
+            onRetry: () => ref.invalidate(searchResultsProvider),
+          ),
+        );
+      },
       data: (result) {
         final sections = _buildCategorySections(context, result, strings);
         if (result.isEmpty || sections.isEmpty) {
@@ -587,9 +614,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Material(
-              color: isDark
-                  ? const Color(0xFF14141A)
-                  : theme.colorScheme.surfaceContainerLow,
+              color: theme.colorScheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(16),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
@@ -636,7 +661,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 context: context,
                 artworkPath: artist.artworkPath,
                 backgroundColor: isDark
-                    ? const Color(0xFF22222C)
+                    ? theme.colorScheme.surfaceContainerHighest
                     : theme.colorScheme.primaryContainer,
               ),
               title: artist.name,
@@ -703,7 +728,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 height: 50,
                 decoration: BoxDecoration(
                   color: isDark
-                      ? const Color(0xFF22222C)
+                      ? theme.colorScheme.surfaceContainerHighest
                       : theme.colorScheme.primaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -740,7 +765,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 height: 44,
                 decoration: BoxDecoration(
                   color: isDark
-                      ? const Color(0xFF22222C)
+                      ? theme.colorScheme.surfaceContainerHighest
                       : theme.colorScheme.primaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -762,18 +787,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildYouTubeSearchResults(String query) {
     final ytmAsync = _isTestEnv
         ? const AsyncData(<Song>[])
+        // TODO(stage1-merge): switch to ytmSearchResultsProvider
         : ref.watch(ytmTracksProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
+    final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
     return ytmAsync.when(
       loading: () => const SongListSkeleton(itemCount: 6),
       error: (e, _) => ErrorStateView(
-        title: 'YouTube Music Unavailable',
+        title: isVi
+            ? 'YouTube Music không khả dụng'
+            : 'YouTube Music Unavailable',
         message: e is SocketException
-            ? 'You appear to be offline. Check your connection and try again.'
-            : 'Unable to load YouTube Music results right now. Try again or sign in under Settings.',
+            ? (isVi
+                ? 'Bạn đang ngoại tuyến. Hãy kiểm tra kết nối mạng và thử lại.'
+                : 'You appear to be offline. Check your connection and try again.')
+            : (isVi
+                ? 'Không thể tải kết quả YouTube Music lúc này. Hãy thử lại hoặc đăng nhập trong Cài đặt.'
+                : 'Unable to load YouTube Music results right now. Try again or sign in under Settings.'),
         onRetry: () => ref.invalidate(ytmTracksProvider),
       ),
       data: (songs) {
@@ -877,10 +910,9 @@ class _SquareResultCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
     return Material(
-      color: isDark
-          ? const Color(0xFF14141A)
-          : theme.colorScheme.surfaceContainerLow,
+      color: theme.colorScheme.surfaceContainerLow,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -891,7 +923,7 @@ class _SquareResultCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: isDark
-                  ? Colors.white.withValues(alpha: 0.06)
+                  ? semantic.borderSubtle
                   : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
             ),
           ),

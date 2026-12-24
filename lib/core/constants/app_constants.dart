@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+abstract final class AppConstants {
+  static const String appVersion = '1.9.0';
+}
+
 abstract final class AppRoutes {
   static const splash = '/splash';
   static const home = '/';
@@ -17,6 +21,7 @@ abstract final class AppRoutes {
   static const queue = '/queue';
   static const statistics = '/statistics';
   static const playlistDetail = '/playlist-detail';
+  static const ytmPlaylist = '/ytm-playlist';
   static const history = '/history';
   static const equalizer = '/equalizer';
   static const lyrics = '/lyrics';
