@@ -1,20 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 22,
-  "versionName": "2.0.1",
+  "versionCode": 23,
+  "versionName": "2.0.2",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.1/app-release.apk",
-  "sha256": "B7CDF3FD6761642E7DC01DB3827C2091E5487CC4A9028DA372F086ACEAB935BC",
-  "fileSize": 83864427,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.2/app-release.apk",
+  "sha256": "80F20CFAF3AC50A9D1C69D7FECF213EBB593CEC8F1D52C490EFAEA635A1FFAFB",
+  "fileSize": 83897195,
   "releaseDate": "2026-12-25",
   "expiresAt": "2027-03-25T00:00:00Z",
   "changelog": [
-    "Chuyển hộp thoại More (icon •••) và Add to Playlist sang hiệu ứng Liquid Glass nổi giữa màn hình",
-    "Nút + thêm vào playlist hiện tích xanh #1DB954 cho cả YouTube Music Playlists và Local Playlists, hỗ trợ đầy đủ bài đã tải offline",
-    "Tối ưu tải nhạc cực nhanh (chunk 1 MB cho googlevideo.com) và chạy cấp ứng dụng để rời màn hình không mất file tải về",
-    "Sửa thời lượng 0:00, nâng cấp ảnh bìa tải offline lên 544×544, cho phép bấm lại nút Download All để hủy và sửa '1 song'"
+    "Lấy ảnh bìa vuông HD 1200×1200 trực tiếp từ YouTube Music (WEB_REMIX) cho cả bài tải mới lẫn tự động nâng cấp bài đã tải, loại bỏ ảnh mờ và viền nâu",
+    "Sửa lỗi bóp méo tỉ lệ ảnh (chỉ đặt 1 chiều cacheWidth/cacheHeight trong ArtworkImage) và xóa cache liveImages để cập nhật ảnh bìa nét ngay lập tức",
+    "Khắc phục triệt để lỗi thời lượng 0:00 trong danh sách nhạc đã tải bằng MediaMetadataRetriever, fallback lengthSeconds và tự động lưu bù vào SQLite khi mở danh sách hoặc phát nhạc"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "ibpvlDxUCG4EVj55dBCqiDGDqCAMSWbKJUCDzA+GYyilCHhUqUqZ5kehng6POYu+uwLUoGJ92+PU4msRUlhdAg=="
+  "manifestSignature": "Erp5EqCaeJT2yq11me67DcTL9w1iPSmWwNBgHOPHzxTD75a29BrjhRlPouXtqrAkjgzx12DkDXMp8LBOTkuICQ=="
 }

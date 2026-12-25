@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/services/youtube/youtube_music_service.dart';
 import '../models/song.dart';
 import 'database_provider.dart';
 
@@ -15,9 +16,35 @@ final localSongCountProvider = FutureProvider<int>((ref) async {
   return songRepository.getLocalDeviceSongCount();
 });
 
+final localDurationProberProvider =
+    Provider<Future<int> Function(String path)?>((ref) => null);
+
 final downloadedSongsProvider = FutureProvider<List<Song>>((ref) async {
   final songRepository = ref.watch(songRepositoryProvider);
-  return songRepository.getDownloadedSongs();
+  final proberOverride = ref.watch(localDurationProberProvider);
+  final songs = await songRepository.getDownloadedSongs();
+  final hasMissing = songs.any(
+    (s) => s.duration <= 0 && s.filePath.trim().isNotEmpty,
+  );
+  if (!hasMissing) return songs;
+
+  final probed = await YouTubeMusicService.probeLocalDurationsBatch(
+    songs,
+    proberOverride: proberOverride,
+  );
+  if (probed.isEmpty) return songs;
+
+  final updated = <Song>[];
+  for (final song in songs) {
+    final dur = probed[song.id];
+    if (dur != null && dur > 0) {
+      await songRepository.updateSongDuration(song.id, dur);
+      updated.add(song.copyWith(duration: dur));
+    } else {
+      updated.add(song);
+    }
+  }
+  return updated;
 });
 
 final downloadedSongCountProvider = FutureProvider<int>((ref) async {

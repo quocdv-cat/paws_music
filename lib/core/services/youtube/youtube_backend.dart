@@ -2162,6 +2162,17 @@ class YouTubeBackend {
   }) =>
       _musicService.cleanupOrphanPartFiles(maxAge: maxAge);
 
+  Future<bool> upgradeExistingOfflineArtwork(
+    Song song, {
+    YouTubeAccountSession? session,
+  }) async {
+    final activeSession = await _resolveActiveSession(session);
+    return _musicService.upgradeExistingOfflineArtwork(
+      song,
+      session: activeSession,
+    );
+  }
+
   void invalidateUserCache() {
     _resetPremiumCache();
     _playlistsCache.clear();

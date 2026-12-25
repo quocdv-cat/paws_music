@@ -1,7 +1,7 @@
 # In-App OTA Update & Signing Key Governance Guide — Paws Music
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `2.0.1+22` (`OTA Stage 2 Active`, tag `v2.0.1`)  
+**Current Version:** `2.0.2+23` (`OTA Stage 2 Active`, tag `v2.0.2`)  
 **Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---

@@ -126,6 +126,7 @@ class ResolvedAudioStream {
     this.requiresProxy = false,
     this.loudnessDb,
     this.durationMs = 0,
+    this.artworkUrl,
     this.expiresAt,
   });
 
@@ -138,6 +139,7 @@ class ResolvedAudioStream {
   final bool requiresProxy;
   final double? loudnessDb;
   final int durationMs;
+  final String? artworkUrl;
   final DateTime? expiresAt;
 }
 
@@ -205,6 +207,7 @@ class YouTubeMusicService {
         downloadsDirectoryProvider = null,
         availableStorageBytesProvider = null,
         downloadQuotaBytesProvider = null,
+        localDurationProber = null,
         challengeSolver = MethodChannelYouTubeChallengeSolver(),
         isPremiumResolver = null,
         clientVersionProvider = null,
@@ -223,6 +226,7 @@ class YouTubeMusicService {
     this.downloadsDirectoryProvider,
     this.availableStorageBytesProvider,
     this.downloadQuotaBytesProvider,
+    this.localDurationProber,
     this.challengeSolver,
     this.isPremiumResolver,
     this.clientVersionProvider,
@@ -257,6 +261,8 @@ class YouTubeMusicService {
   static const String downloadQuotaPrefsKey = 'ytm_offline_download_quota_bytes';
   static const MethodChannel _appUpdaterChannel =
       MethodChannel('com.example.paws_music/app_updater');
+  static const MethodChannel _mediaScannerChannel =
+      MethodChannel('com.example.paws_music/media_scanner');
   static const String _youtubeOrigin = 'https://www.youtube.com';
 
   static final List<List<YoutubeApiClient>> _clientFallbackOrder =
@@ -332,6 +338,8 @@ class YouTubeMusicService {
   final Future<int?> Function(String path)? availableStorageBytesProvider;
   @visibleForTesting
   final Future<int> Function()? downloadQuotaBytesProvider;
+  @visibleForTesting
+  final Future<int> Function(String path)? localDurationProber;
   YouTubeChallengeSolver? challengeSolver;
   Future<bool> Function(YouTubeAccountSession)? isPremiumResolver;
   Future<String> Function()? clientVersionProvider;
@@ -2157,7 +2165,8 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           requiresProxy: true,
           loudnessDb: loudnessDb,
-          durationMs: int.tryParse('${f['approxDurationMs'] ?? ''}') ?? 0,
+          durationMs: _extractDurationMsFromPlayerJson(f, json),
+          artworkUrl: _extractPlayerThumbnailUrl(json),
           expiresAt: computeEffectiveStreamExpiry(
             resolvedUrl,
             expiresInSeconds: expiresInSeconds,
@@ -2332,7 +2341,8 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           requiresProxy: true,
           loudnessDb: loudnessDb,
-          durationMs: int.tryParse('${f['approxDurationMs'] ?? ''}') ?? 0,
+          durationMs: _extractDurationMsFromPlayerJson(f, json),
+          artworkUrl: _extractPlayerThumbnailUrl(json),
           expiresAt: computeEffectiveStreamExpiry(
             resolvedUrl,
             expiresInSeconds: expiresInSeconds,
@@ -2673,10 +2683,6 @@ class YouTubeMusicService {
         }
       }
 
-      final fallbackDurationMs =
-          (int.tryParse('${json['videoDetails']?['lengthSeconds'] ?? ''}') ??
-                  0) *
-              1000;
       return ResolvedAudioStream(
         url: rawUrl,
         format: format,
@@ -2686,8 +2692,8 @@ class YouTubeMusicService {
         mimeType: mimeBase,
         requiresProxy: true,
         loudnessDb: loudnessDb,
-        durationMs:
-            int.tryParse('${f['approxDurationMs'] ?? ''}') ?? fallbackDurationMs,
+        durationMs: _extractDurationMsFromPlayerJson(f, json),
+        artworkUrl: _extractPlayerThumbnailUrl(json),
         expiresAt: computeEffectiveStreamExpiry(
           rawUrl,
           expiresInSeconds: expiresInSeconds,
@@ -2959,77 +2965,590 @@ class YouTubeMusicService {
     return deleted;
   }
 
+  static int _extractDurationMsFromPlayerJson(
+    Map<String, dynamic> format,
+    Map<String, dynamic> playerJson,
+  ) {
+    final approx = int.tryParse('${format['approxDurationMs'] ?? ''}') ?? 0;
+    if (approx > 0) return approx;
+    final lengthSec =
+        int.tryParse('${playerJson['videoDetails']?['lengthSeconds'] ?? ''}') ??
+            0;
+    return lengthSec > 0 ? lengthSec * 1000 : 0;
+  }
+
+  /// Probes exact audio duration in ms from a local file via Android's
+  /// `MediaMetadataRetriever` (`com.example.paws_music/media_scanner`).
+  /// Returns 0 on unsupported platforms, errors, or in `FLUTTER_TEST` unless
+  /// [proberOverride] is provided.
+  static Future<int> probeLocalAudioDurationMs(
+    String filePath, {
+    Future<int> Function(String path)? proberOverride,
+  }) async {
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty) return 0;
+    if (proberOverride != null) {
+      try {
+        final v = await proberOverride(trimmed);
+        return v > 0 ? v : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !Platform.isAndroid) {
+      return 0;
+    }
+    try {
+      final meta = await _mediaScannerChannel
+          .invokeMapMethod<String, dynamic>(
+            'extractAudioMetadata',
+            <String, dynamic>{'path': trimmed},
+          )
+          .timeout(const Duration(seconds: 4));
+      final raw = meta?['duration'];
+      final ms = raw is num ? raw.toInt() : int.tryParse('$raw') ?? 0;
+      return ms > 0 ? ms : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Probes missing local durations for a list of downloaded songs with
+  /// bounded concurrency (4 workers) so opening Downloaded Songs backfills
+  /// quickly without blocking the UI thread.
+  static Future<Map<String, int>> probeLocalDurationsBatch(
+    List<Song> songs, {
+    Future<int> Function(String path)? proberOverride,
+  }) async {
+    final missing = songs
+        .where((s) => s.duration <= 0 && s.filePath.trim().isNotEmpty)
+        .toList();
+    if (missing.isEmpty) return const <String, int>{};
+    if (proberOverride == null &&
+        (Platform.environment.containsKey('FLUTTER_TEST') ||
+            !Platform.isAndroid)) {
+      return const <String, int>{};
+    }
+    final results = <String, int>{};
+    const batchSize = 4;
+    for (var i = 0; i < missing.length; i += batchSize) {
+      final chunk = missing.sublist(i, min(i + batchSize, missing.length));
+      final durations = await Future.wait(
+        chunk.map(
+          (s) => probeLocalAudioDurationMs(
+            s.filePath,
+            proberOverride: proberOverride,
+          ),
+        ),
+      );
+      for (var j = 0; j < chunk.length; j++) {
+        if (durations[j] > 0) {
+          results[chunk[j].id] = durations[j];
+        }
+      }
+    }
+    return results;
+  }
+
+  static String? _extractPlayerThumbnailUrl(Map<String, dynamic> json) {
+    final thumbs = json['videoDetails']?['thumbnail']?['thumbnails'];
+    if (thumbs is! List || thumbs.isEmpty) return null;
+    String? bestUrl;
+    var bestArea = -1;
+    for (final entry in thumbs) {
+      if (entry is! Map) continue;
+      final url = (entry['url'] as String?)?.trim();
+      if (url == null || url.isEmpty) continue;
+      final w = (entry['width'] as num?)?.toInt() ?? 0;
+      final h = (entry['height'] as num?)?.toInt() ?? 0;
+      final area = w * h;
+      if (area >= bestArea) {
+        bestArea = area;
+        bestUrl = url;
+      }
+    }
+    return bestUrl;
+  }
+
+  /// Fast header-only dimension reader for PNG, JPEG, and WebP bytes.
+  @visibleForTesting
+  static ({int width, int height})? readImageDimensions(Uint8List bytes) {
+    if (bytes.length < 16) return null;
+
+    // PNG: 8-byte signature + IHDR chunk (length 13, type 'IHDR', width, height)
+    if (bytes.length >= 24 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A &&
+        bytes[12] == 0x49 &&
+        bytes[13] == 0x48 &&
+        bytes[14] == 0x44 &&
+        bytes[15] == 0x52) {
+      final w = (bytes[16] << 24) |
+          (bytes[17] << 16) |
+          (bytes[18] << 8) |
+          bytes[19];
+      final h = (bytes[20] << 24) |
+          (bytes[21] << 16) |
+          (bytes[22] << 8) |
+          bytes[23];
+      if (w > 0 && h > 0) return (width: w, height: h);
+      return null;
+    }
+
+    // JPEG: SOI (FF D8), scan SOF0/SOF1/SOF2 markers (FF C0..C2)
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      var i = 2;
+      while (i + 8 < bytes.length) {
+        if (bytes[i] != 0xFF) {
+          i++;
+          continue;
+        }
+        while (i < bytes.length && bytes[i] == 0xFF) {
+          i++;
+        }
+        if (i >= bytes.length) break;
+        final marker = bytes[i++];
+        if (marker == 0xD8 || marker == 0xD9 || marker == 0x01) continue;
+        if (marker >= 0xD0 && marker <= 0xD7) continue;
+        if (i + 1 >= bytes.length) break;
+        final segLen = (bytes[i] << 8) | bytes[i + 1];
+        if (segLen < 2) break;
+        if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+          if (i + 6 >= bytes.length) break;
+          final h = (bytes[i + 3] << 8) | bytes[i + 4];
+          final w = (bytes[i + 5] << 8) | bytes[i + 6];
+          if (w > 0 && h > 0) return (width: w, height: h);
+          return null;
+        }
+        i += segLen;
+      }
+      return null;
+    }
+
+    // WebP: RIFF....WEBP
+    if (bytes.length >= 30 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      final b12 = bytes[12];
+      final b13 = bytes[13];
+      final b14 = bytes[14];
+      final b15 = bytes[15];
+      // VP8X
+      if (b12 == 0x56 && b13 == 0x50 && b14 == 0x38 && b15 == 0x58) {
+        final w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+        final h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+        if (w > 0 && h > 0) return (width: w, height: h);
+      }
+      // VP8L
+      if (b12 == 0x56 && b13 == 0x50 && b14 == 0x38 && b15 == 0x4C) {
+        final b0 = bytes[21];
+        final b1 = bytes[22];
+        final b2 = bytes[23];
+        final b3 = bytes[24];
+        final w = 1 + (((b1 & 0x3F) << 8) | b0);
+        final h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6));
+        if (w > 0 && h > 0) return (width: w, height: h);
+      }
+      // VP8  (lossy)
+      if (b12 == 0x56 && b13 == 0x50 && b14 == 0x38 && b15 == 0x20 &&
+          bytes[23] == 0x9D &&
+          bytes[24] == 0x01 &&
+          bytes[25] == 0x2A) {
+        final w = (bytes[26] | (bytes[27] << 8)) & 0x3FFF;
+        final h = (bytes[28] | (bytes[29] << 8)) & 0x3FFF;
+        if (w > 0 && h > 0) return (width: w, height: h);
+      }
+    }
+
+    return null;
+  }
+
   @visibleForTesting
   static String upgradeArtworkUrlForOffline(String rawUrl) {
     final trimmed = rawUrl.trim();
     final uri = Uri.tryParse(trimmed);
     if (uri == null || !uri.hasAuthority) return trimmed;
     final host = uri.host.toLowerCase();
-    if (host != 'lh3.googleusercontent.com' && host != 'yt3.ggpht.com') {
-      return trimmed;
+    if (host.endsWith('googleusercontent.com') || host.endsWith('ggpht.com')) {
+      final upgradedWH = trimmed.replaceFirst(
+        RegExp(r'=w\d+-h\d+[^&\s]*'),
+        '=w1200-h1200-l90-rj',
+      );
+      if (upgradedWH != trimmed) return upgradedWH;
+      return trimmed.replaceFirst(
+        RegExp(r'=s\d+[^&\s]*'),
+        '=w1200-h1200-l90-rj',
+      );
     }
-    return trimmed.replaceFirstMapped(
-      RegExp(r'=w(\d+)-h(\d+)([^&\s]*)'),
-      (match) {
-        final w = int.tryParse(match.group(1) ?? '') ?? 0;
-        final suffix = match.group(3) ?? '';
-        if (w > 0 && w < 544) {
-          return '=w544-h544$suffix';
-        }
-        return match.group(0) ?? trimmed;
-      },
+    if (host == 'i.ytimg.com' || host == 'img.youtube.com') {
+      return trimmed.replaceFirst(
+        RegExp(r'/(default|mqdefault|hqdefault|sddefault)\.jpg'),
+        '/maxresdefault.jpg',
+      );
+    }
+    return trimmed;
+  }
+
+  @visibleForTesting
+  static List<String> buildOfflineArtworkCandidates(
+    String? rawUrl,
+    String videoId, {
+    String? playerThumbUrl,
+  }) {
+    final candidates = <String>[];
+    void addUnique(String? value) {
+      if (value == null) return;
+      final t = value.trim();
+      if (t.isEmpty) return;
+      if (!t.startsWith('https://') && !t.startsWith('http://')) return;
+      if (!candidates.contains(t)) candidates.add(t);
+    }
+
+    final rawTrimmed = rawUrl?.trim();
+    final playerTrimmed = playerThumbUrl?.trim();
+    final rawIsNet = rawTrimmed != null &&
+        (rawTrimmed.startsWith('https://') || rawTrimmed.startsWith('http://'));
+    final playerIsNet = playerTrimmed != null &&
+        (playerTrimmed.startsWith('https://') ||
+            playerTrimmed.startsWith('http://'));
+
+    if (rawIsNet) addUnique(upgradeArtworkUrlForOffline(rawTrimmed));
+    if (playerIsNet) addUnique(upgradeArtworkUrlForOffline(playerTrimmed));
+
+    final hasYtImg = candidates.any(
+      (c) => c.contains('i.ytimg.com') || c.contains('img.youtube.com'),
     );
+    if (videoId.isNotEmpty && (hasYtImg || (!rawIsNet && !playerIsNet))) {
+      addUnique('https://i.ytimg.com/vi/$videoId/maxresdefault.jpg');
+      addUnique('https://i.ytimg.com/vi/$videoId/sddefault.jpg');
+      addUnique('https://i.ytimg.com/vi/$videoId/hqdefault.jpg');
+    }
+
+    if (rawIsNet) addUnique(rawTrimmed);
+    if (playerIsNet) addUnique(playerTrimmed);
+    return candidates;
+  }
+
+  static bool _isGoogleArtworkUrl(String? url) {
+    if (url == null) return false;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasAuthority) return false;
+    final host = uri.host.toLowerCase();
+    return host.endsWith('googleusercontent.com') || host.endsWith('ggpht.com');
+  }
+
+  static bool _isNearlySquare(({int width, int height}) dims) {
+    final maxDim = max(dims.width, dims.height);
+    if (maxDim <= 0) return false;
+    return (dims.width - dims.height).abs() <= maxDim * 0.15;
+  }
+
+  static bool _isAlreadyHighResSquare(({int width, int height}) dims) {
+    return min(dims.width, dims.height) >= 900 && _isNearlySquare(dims);
+  }
+
+  static bool _isStrictlyBetterArtwork(
+    ({int width, int height})? fetched,
+    ({int width, int height})? existing, {
+    required int fetchedBytes,
+    required int existingBytes,
+  }) {
+    if (existingBytes <= 0) return true;
+    if (fetched != null && existing != null) {
+      final fetchedMin = min(fetched.width, fetched.height);
+      final existingMin = min(existing.width, existing.height);
+      if (fetchedMin > existingMin) return true;
+      if (fetchedMin == existingMin &&
+          _isNearlySquare(fetched) &&
+          !_isNearlySquare(existing)) {
+        return true;
+      }
+      return false;
+    }
+    return fetchedBytes > max(existingBytes, 20000);
+  }
+
+  Future<String?> fetchWebRemixArtworkUrl(
+    String videoId, {
+    YouTubeAccountSession? session,
+  }) async {
+    final trimmedId = videoId.trim();
+    if (trimmedId.isEmpty) return null;
+    final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+    if (isFlutterTest && _ownsProbeClient) return null;
+    try {
+      final clientVersion = await _resolveWebRemixClientVersion();
+      final sendAuth = session != null && session.isValid;
+      final headers = <String, String>{
+        if (sendAuth)
+          ...YouTubeAuthService.buildAuthHeaders(
+            session,
+            origin: 'https://music.youtube.com',
+          ),
+        'Content-Type': 'application/json',
+        'Origin': 'https://music.youtube.com',
+        'Referer': 'https://music.youtube.com/',
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      };
+      final resp = await _probeClient
+          .post(
+            Uri.parse(
+              'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+            ),
+            headers: headers,
+            body: jsonEncode({
+              'videoId': trimmedId,
+              'context': {
+                'client': {
+                  'clientName': 'WEB_REMIX',
+                  'clientVersion': clientVersion,
+                },
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+      final json = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+      if (json is! Map<String, dynamic>) return null;
+      return _extractPlayerThumbnailUrl(json);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<String?> _saveOfflineArtwork(
     String? rawUrl,
     String videoId,
-    Directory downloadsDir,
-  ) async {
+    Directory downloadsDir, {
+    String? playerThumbUrl,
+    YouTubeAccountSession? session,
+  }) async {
     final url = rawUrl?.trim();
-    if (url == null ||
-        (!url.startsWith('https://') && !url.startsWith('http://'))) {
-      return url;
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null) return url;
-    final upgradedUrl = upgradeArtworkUrlForOffline(url);
-    final upgradedUri = Uri.tryParse(upgradedUrl);
-
     final artDir = Directory(p.join(downloadsDir.path, 'art'));
     if (!await artDir.exists()) {
       await artDir.create(recursive: true);
     }
     final targetFile = File(p.join(artDir.path, '$videoId.jpg'));
-    if (await targetFile.exists() && (await targetFile.length()) > 0) {
-      return targetFile.path;
+    var existingLen = 0;
+    ({int width, int height})? existingDims;
+    if (await targetFile.exists()) {
+      existingLen = await targetFile.length();
+      if (existingLen > 0) {
+        try {
+          final existingBytes = await targetFile.readAsBytes();
+          existingDims = readImageDimensions(existingBytes);
+          if (existingDims != null && _isAlreadyHighResSquare(existingDims)) {
+            unawaited(
+              AppLogger.d(
+                'save skipped $videoId: already ${existingDims.width}x${existingDims.height}',
+                tag: 'YTM-Art',
+              ),
+            );
+            return targetFile.path;
+          }
+        } catch (_) {}
+      }
+    }
+
+    var effectivePlayerThumb = playerThumbUrl;
+    if (!_isGoogleArtworkUrl(url) && !_isGoogleArtworkUrl(effectivePlayerThumb)) {
+      final webRemixThumb =
+          await fetchWebRemixArtworkUrl(videoId, session: session);
+      if (webRemixThumb != null && webRemixThumb.isNotEmpty) {
+        effectivePlayerThumb = webRemixThumb;
+      }
+    }
+
+    final candidates = buildOfflineArtworkCandidates(
+      url,
+      videoId,
+      playerThumbUrl: effectivePlayerThumb,
+    );
+    if (candidates.isEmpty) {
+      return existingLen > 0 ? targetFile.path : url;
     }
 
     final partFile = File('${targetFile.path}.part');
     await _safeDeleteFile(partFile);
-    final candidates = <Uri>[
-      if (upgradedUri != null && upgradedUrl != url) upgradedUri,
-      uri,
-    ];
-    for (final candidate in candidates) {
+    for (final candidateStr in candidates) {
+      final candidate = Uri.tryParse(candidateStr);
+      if (candidate == null) continue;
       try {
         final resp =
             await _probeClient.get(candidate).timeout(const Duration(seconds: 10));
-        if (resp.statusCode == 200 &&
-            resp.bodyBytes.isNotEmpty &&
-            resp.bodyBytes.length <= 5 * 1024 * 1024) {
-          await partFile.writeAsBytes(resp.bodyBytes, flush: true);
-          if (Platform.isWindows && await targetFile.exists()) {
-            await targetFile.delete();
-          }
-          await partFile.rename(targetFile.path);
-          return targetFile.path;
+        if (resp.statusCode != 200 ||
+            resp.bodyBytes.isEmpty ||
+            resp.bodyBytes.length > 5 * 1024 * 1024) {
+          continue;
         }
+        final fetchedDims = readImageDimensions(resp.bodyBytes);
+        // Skip tiny YouTube 120x90 placeholder responses on maxresdefault probes.
+        if (candidateStr.contains('i.ytimg.com') &&
+            fetchedDims != null &&
+            fetchedDims.width <= 120 &&
+            fetchedDims.height <= 90 &&
+            candidateStr != candidates.last) {
+          continue;
+        }
+        if (existingLen > 0 &&
+            !_isStrictlyBetterArtwork(
+              fetchedDims,
+              existingDims,
+              fetchedBytes: resp.bodyBytes.length,
+              existingBytes: existingLen,
+            )) {
+          continue;
+        }
+        await partFile.writeAsBytes(resp.bodyBytes, flush: true);
+        if (Platform.isWindows && await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        await partFile.rename(targetFile.path);
+        unawaited(
+          AppLogger.i(
+            'saved $videoId: ${existingDims?.width ?? 0}x${existingDims?.height ?? 0} -> ${fetchedDims?.width ?? 0}x${fetchedDims?.height ?? 0} (${candidate.host})',
+            tag: 'YTM-Art',
+          ),
+        );
+        return targetFile.path;
       } catch (_) {
         await _safeDeleteFile(partFile);
       }
     }
-    return upgradedUrl != url ? upgradedUrl : url;
+    return existingLen > 0 ? targetFile.path : candidates.first;
+  }
+
+  Future<bool> upgradeExistingOfflineArtwork(
+    Song song, {
+    YouTubeAccountSession? session,
+  }) async {
+    final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+    if (isFlutterTest && _ownsProbeClient) {
+      return false;
+    }
+    final rawArt = song.artworkPath?.trim();
+    if (rawArt == null ||
+        rawArt.isEmpty ||
+        rawArt.startsWith('http://') ||
+        rawArt.startsWith('https://')) {
+      return false;
+    }
+    final videoId = song.id.startsWith('local_ytm_') && song.id.length > 10
+        ? song.id.substring(10)
+        : extractVideoId(song.filePath);
+    if (videoId == null || videoId.isEmpty) return false;
+
+    final targetFile = File(rawArt);
+    var existingLen = 0;
+    ({int width, int height})? existingDims;
+    if (await targetFile.exists()) {
+      existingLen = await targetFile.length();
+      if (existingLen > 0) {
+        try {
+          existingDims = readImageDimensions(await targetFile.readAsBytes());
+          if (existingDims != null && _isAlreadyHighResSquare(existingDims)) {
+            unawaited(
+              AppLogger.d(
+                'upgrade skipped $videoId: already ${existingDims.width}x${existingDims.height}',
+                tag: 'YTM-Art',
+              ),
+            );
+            return false;
+          }
+        } catch (_) {}
+      }
+    }
+
+    String? playerThumbUrl =
+        await fetchWebRemixArtworkUrl(videoId, session: session);
+    if (playerThumbUrl == null || playerThumbUrl.isEmpty) {
+      final cachedStream = _streamCache.entries
+          .where((e) => e.key.startsWith('$videoId|'))
+          .map((e) => e.value.stream)
+          .firstOrNull;
+      playerThumbUrl = cachedStream?.artworkUrl;
+    }
+
+    final candidates = buildOfflineArtworkCandidates(
+      null,
+      videoId,
+      playerThumbUrl: playerThumbUrl,
+    );
+    if (candidates.isEmpty) {
+      unawaited(
+        AppLogger.i(
+          'upgrade $videoId: no candidates (existing ${existingDims?.width ?? 0}x${existingDims?.height ?? 0})',
+          tag: 'YTM-Art',
+        ),
+      );
+      return false;
+    }
+
+    final partFile = File('${targetFile.path}.part');
+    await _safeDeleteFile(partFile);
+    for (final candidateStr in candidates) {
+      final candidate = Uri.tryParse(candidateStr);
+      if (candidate == null) continue;
+      try {
+        final resp =
+            await _probeClient.get(candidate).timeout(const Duration(seconds: 10));
+        if (resp.statusCode != 200 ||
+            resp.bodyBytes.isEmpty ||
+            resp.bodyBytes.length > 5 * 1024 * 1024) {
+          continue;
+        }
+        final dims = readImageDimensions(resp.bodyBytes);
+        if (dims != null && dims.width <= 120 && dims.height <= 90) {
+          continue;
+        }
+        final meetsQualityFloor = dims != null
+            ? min(dims.width, dims.height) >= 480
+            : resp.bodyBytes.length > max(existingLen, 20000);
+        if (!meetsQualityFloor) continue;
+        final improved = _isStrictlyBetterArtwork(
+          dims,
+          existingDims,
+          fetchedBytes: resp.bodyBytes.length,
+          existingBytes: existingLen,
+        );
+        if (!improved) continue;
+
+        await partFile.writeAsBytes(resp.bodyBytes, flush: true);
+        if (Platform.isWindows && await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        await partFile.rename(targetFile.path);
+        unawaited(
+          AppLogger.i(
+            'upgraded $videoId: ${existingDims?.width ?? 0}x${existingDims?.height ?? 0} -> ${dims?.width ?? 0}x${dims?.height ?? 0} (${candidate.host})',
+            tag: 'YTM-Art',
+          ),
+        );
+        return true;
+      } catch (_) {
+        await _safeDeleteFile(partFile);
+      }
+    }
+    unawaited(
+      AppLogger.i(
+        'upgrade $videoId: kept existing ${existingDims?.width ?? 0}x${existingDims?.height ?? 0} (${candidates.length} candidates checked)',
+        tag: 'YTM-Art',
+      ),
+    );
+    return false;
   }
 
   Future<Song> downloadTrackToLocal(
@@ -3186,12 +3705,20 @@ class YouTubeMusicService {
                 ytmSong.artworkPath,
                 videoId,
                 downloadsDir,
+                playerThumbUrl: resolved.artworkUrl,
+                session: session,
               );
+              var finalDurationMs =
+                  ytmSong.duration > 0 ? ytmSong.duration : resolved.durationMs;
+              if (finalDurationMs <= 0) {
+                finalDurationMs = await probeLocalAudioDurationMs(
+                  filePath,
+                  proberOverride: localDurationProber,
+                );
+              }
               return ytmSong.copyWith(
                 id: 'local_ytm_$videoId',
-                duration: ytmSong.duration > 0
-                    ? ytmSong.duration
-                    : resolved.durationMs,
+                duration: finalDurationMs,
                 filePath: filePath,
                 fileName: '$videoId.$ext',
                 format: ext.toUpperCase(),
@@ -3266,12 +3793,20 @@ class YouTubeMusicService {
                 ytmSong.artworkPath,
                 videoId,
                 downloadsDir,
+                playerThumbUrl: resolved.artworkUrl,
+                session: session,
               );
+              var finalDurationMs =
+                  ytmSong.duration > 0 ? ytmSong.duration : resolved.durationMs;
+              if (finalDurationMs <= 0) {
+                finalDurationMs = await probeLocalAudioDurationMs(
+                  filePath,
+                  proberOverride: localDurationProber,
+                );
+              }
               return ytmSong.copyWith(
                 id: 'local_ytm_$videoId',
-                duration: ytmSong.duration > 0
-                    ? ytmSong.duration
-                    : resolved.durationMs,
+                duration: finalDurationMs,
                 filePath: filePath,
                 fileName: '$videoId.$ext',
                 format: ext.toUpperCase(),
@@ -3379,9 +3914,18 @@ class YouTubeMusicService {
         ytmSong.artworkPath,
         videoId,
         downloadsDir,
+        session: session,
       );
+      var finalDurationMs = ytmSong.duration;
+      if (finalDurationMs <= 0) {
+        finalDurationMs = await probeLocalAudioDurationMs(
+          filePath,
+          proberOverride: localDurationProber,
+        );
+      }
       return ytmSong.copyWith(
         id: 'local_ytm_$videoId',
+        duration: finalDurationMs,
         filePath: filePath,
         fileName: '$videoId.$ext',
         format: ext.toUpperCase(),

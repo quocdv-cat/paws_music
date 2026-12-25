@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -28,6 +29,7 @@ import 'package:paws_music/repositories/playlist_repository.dart';
 import 'package:paws_music/repositories/settings_repository.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:paws_music/screens/player/player_screen.dart';
+import 'package:paws_music/widgets/artwork_image.dart';
 import 'package:paws_music/widgets/glass_container.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -339,12 +341,24 @@ void main() {
       expect(YtmLikedStateNotifier.videoIdForSong(offline), 'abcXYZ123');
     });
 
-    test('upgradeArtworkUrlForOffline upgrades Google artwork URLs to 544x544', () {
+    test('upgradeArtworkUrlForOffline upgrades Google and ytimg URLs to HD', () {
       expect(
         YouTubeMusicService.upgradeArtworkUrlForOffline(
           'https://lh3.googleusercontent.com/abc=w120-h120-l90-rj',
         ),
-        'https://lh3.googleusercontent.com/abc=w544-h544-l90-rj',
+        'https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj',
+      );
+      expect(
+        YouTubeMusicService.upgradeArtworkUrlForOffline(
+          'https://lh5.googleusercontent.com/def=s120-c-k',
+        ),
+        'https://lh5.googleusercontent.com/def=w1200-h1200-l90-rj',
+      );
+      expect(
+        YouTubeMusicService.upgradeArtworkUrlForOffline(
+          'https://i.ytimg.com/vi/xyz/hqdefault.jpg',
+        ),
+        'https://i.ytimg.com/vi/xyz/maxresdefault.jpg',
       );
       expect(
         YouTubeMusicService.upgradeArtworkUrlForOffline(
@@ -352,6 +366,117 @@ void main() {
         ),
         'https://example.com/cover=w120-h120.jpg',
       );
+    });
+
+    test('readImageDimensions parses PNG and JPEG headers accurately', () {
+      // Minimal valid PNG header with width=1200, height=1200
+      final png = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // signature
+        0x00, 0x00, 0x00, 0x0D, // length 13
+        0x49, 0x48, 0x44, 0x52, // 'IHDR'
+        0x00, 0x00, 0x04, 0xB0, // width 1200
+        0x00, 0x00, 0x04, 0xB0, // height 1200
+      ]);
+      expect(
+        YouTubeMusicService.readImageDimensions(png),
+        (width: 1200, height: 1200),
+      );
+
+      // Minimal valid JPEG SOI + SOF0 with height=120, width=120
+      final jpeg = Uint8List.fromList([
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, // SOF0
+        0x00, 0x11, // length
+        0x08, // precision
+        0x00, 0x78, // height 120
+        0x00, 0x78, // width 120
+        0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01,
+      ]);
+      expect(
+        YouTubeMusicService.readImageDimensions(jpeg),
+        (width: 120, height: 120),
+      );
+    });
+
+    test('downloadTrackToLocal upgrades existing low-res cached artwork to HD', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ytm_art_upg_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final artDir = Directory('${tempDir.path}/art');
+      await artDir.create(recursive: true);
+      final lowResFile = File('${artDir.path}/art_upg_1.jpg');
+      await lowResFile.writeAsBytes([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x78, // 120px
+        0x00, 0x00, 0x00, 0x78, // 120px
+      ]);
+      final hdBytes = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+      ];
+      final payload = List<int>.filled(256, 3);
+      final requestedArtUrls = <String>[];
+
+      final client = MockClient.streaming((req, _) async {
+        final url = req.url.toString();
+        if (url.contains('youtubei/v1/player')) {
+          final body = utf8.encode(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'videoDetails': {
+                'thumbnail': {
+                  'thumbnails': [
+                    {
+                      'url': 'https://lh3.googleusercontent.com/cover=w120-h120-l90-rj',
+                      'width': 120,
+                      'height': 120,
+                    },
+                  ],
+                },
+              },
+              'streamingData': {
+                'adaptiveFormats': [
+                  {
+                    'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    'bitrate': 128000,
+                    'contentLength': '${payload.length}',
+                    'url': 'https://cdn.example/audio/art_upg_1',
+                  },
+                ],
+              },
+            }),
+          );
+          return http.StreamedResponse(Stream.value(body), 200);
+        }
+        if (req.url.host.contains('googleusercontent.com')) {
+          requestedArtUrls.add(url);
+          return http.StreamedResponse(Stream.value(hdBytes), 200);
+        }
+        return http.StreamedResponse(
+          Stream.value(payload),
+          200,
+          contentLength: payload.length,
+        );
+      });
+
+      final svc = YouTubeMusicService.forTesting(
+        httpClient: client,
+        downloadsDirectoryProvider: () async => tempDir,
+        availableStorageBytesProvider: (_) async => 1024 * 1024 * 1024,
+        downloadQuotaBytesProvider: () async => 500 * 1024 * 1024,
+      );
+      addTearDown(svc.dispose);
+
+      await svc.downloadTrackToLocal(_ytmSong('art_upg_1', 'HD Art Track'));
+      expect(
+        requestedArtUrls,
+        contains('https://lh3.googleusercontent.com/cover=w1200-h1200-l90-rj'),
+      );
+      final upgradedDims =
+          YouTubeMusicService.readImageDimensions(await lowResFile.readAsBytes());
+      expect(upgradedDims, (width: 1200, height: 1200));
     });
 
     test('downloadTrackToLocal fills duration from approxDurationMs when song duration is 0', () async {
@@ -397,6 +522,275 @@ void main() {
       final zeroDurSong = _ytmSong('dur_track', 'Zero Duration').copyWith(duration: 0);
       final saved = await svc.downloadTrackToLocal(zeroDurSong);
       expect(saved.duration, 218000);
+    });
+
+    test('upgradeExistingOfflineArtwork upgrades 640x480 sddefault to 1200x1200 square via WEB_REMIX', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ytm_webremix_upg_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final artFile = File('${tempDir.path}/GTjetMxu5dA.jpg');
+      // 640x480 PNG (non-square sddefault equivalent)
+      await artFile.writeAsBytes([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x02, 0x80, // 640px
+        0x00, 0x00, 0x01, 0xE0, // 480px
+      ]);
+      // 1200x1200 PNG
+      final hdBytes = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+      ];
+
+      var hitWebRemix = false;
+      String? requestedGoogleUrl;
+      final client = MockClient.streaming((req, _) async {
+        final url = req.url.toString();
+        if (url.contains('music.youtube.com/youtubei/v1/player')) {
+          hitWebRemix = true;
+          final body = utf8.encode(
+            jsonEncode({
+              'videoDetails': {
+                'thumbnail': {
+                  'thumbnails': [
+                    {
+                      'url': 'https://yt3.googleusercontent.com/abc123=w544-h544-l90-rj',
+                      'width': 544,
+                      'height': 544,
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+          return http.StreamedResponse(Stream.value(body), 200);
+        }
+        if (url.contains('yt3.googleusercontent.com')) {
+          requestedGoogleUrl = url;
+          return http.StreamedResponse(Stream.value(hdBytes), 200);
+        }
+        return http.StreamedResponse(const Stream.empty(), 404);
+      });
+
+      final svc = YouTubeMusicService.forTesting(httpClient: client);
+      addTearDown(svc.dispose);
+
+      final offline = _ytmSong('GTjetMxu5dA', '10 toes down').copyWith(
+        id: 'local_ytm_GTjetMxu5dA',
+        filePath: '${tempDir.path}/GTjetMxu5dA.webm',
+        artworkPath: artFile.path,
+      );
+      final upgraded = await svc.upgradeExistingOfflineArtwork(offline);
+      expect(upgraded, isTrue);
+      expect(hitWebRemix, isTrue);
+      expect(
+        requestedGoogleUrl,
+        'https://yt3.googleusercontent.com/abc123=w1200-h1200-l90-rj',
+      );
+      expect(
+        YouTubeMusicService.readImageDimensions(await artFile.readAsBytes()),
+        (width: 1200, height: 1200),
+      );
+    });
+
+    test('upgradeExistingOfflineArtwork skips network when artwork is already 1200x1200 square', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ytm_hd_skip_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final artFile = File('${tempDir.path}/already_hd.jpg');
+      await artFile.writeAsBytes([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+        0x00, 0x00, 0x04, 0xB0, // 1200px
+      ]);
+
+      var requests = 0;
+      final client = MockClient.streaming((req, _) async {
+        requests++;
+        return http.StreamedResponse(const Stream.empty(), 500);
+      });
+      final svc = YouTubeMusicService.forTesting(httpClient: client);
+      addTearDown(svc.dispose);
+
+      final offline = _ytmSong('already_hd', 'Already HD').copyWith(
+        id: 'local_ytm_already_hd',
+        filePath: '${tempDir.path}/already_hd.webm',
+        artworkPath: artFile.path,
+      );
+      final upgraded = await svc.upgradeExistingOfflineArtwork(offline);
+      expect(upgraded, isFalse);
+      expect(requests, 0);
+    });
+
+    testWidgets('ArtworkImage sets only one of cacheWidth/cacheHeight to preserve aspect ratio', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('art_aspect_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final imgFile = File('${tempDir.path}/sample.png');
+      imgFile.writeAsBytesSync([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ArtworkImage(
+                artworkPath: imgFile.path,
+                width: 320,
+                height: 480,
+                maxCacheDimension: 1200,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final image = tester.widget<Image>(find.byType(Image));
+      final provider = image.image;
+      expect(provider, isA<ResizeImage>());
+      final resized = provider as ResizeImage;
+      expect((resized.width != null) ^ (resized.height != null), isTrue);
+      expect(resized.width, isNull);
+      expect(resized.height, isNotNull);
+    });
+
+    test('downloadTrackToLocal falls back to localDurationProber when player JSON has no duration', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ytm_dur_probe_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final payload = List<int>.filled(512, 5);
+
+      final client = MockClient.streaming((req, _) async {
+        if (req.url.toString().contains('youtubei/v1/player')) {
+          final body = utf8.encode(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'streamingData': {
+                'adaptiveFormats': [
+                  {
+                    'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    'bitrate': 128000,
+                    'contentLength': '${payload.length}',
+                    'url': 'https://cdn.example/audio/probe_track',
+                  },
+                ],
+              },
+            }),
+          );
+          return http.StreamedResponse(Stream.value(body), 200);
+        }
+        return http.StreamedResponse(
+          Stream.value(payload),
+          200,
+          contentLength: payload.length,
+        );
+      });
+
+      final svc = YouTubeMusicService.forTesting(
+        httpClient: client,
+        downloadsDirectoryProvider: () async => tempDir,
+        availableStorageBytesProvider: (_) async => 1024 * 1024 * 1024,
+        downloadQuotaBytesProvider: () async => 500 * 1024 * 1024,
+        localDurationProber: (path) async => path.endsWith('probe_track.m4a') ? 218000 : 0,
+      );
+      addTearDown(svc.dispose);
+
+      final zeroDurSong = _ytmSong('probe_track', 'No Metadata Duration').copyWith(duration: 0);
+      final saved = await svc.downloadTrackToLocal(zeroDurSong);
+      expect(saved.duration, 218000);
+    });
+
+    test('downloadTrackToLocal falls back to videoDetails.lengthSeconds when approxDurationMs is missing', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ytm_dur_len_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final payload = List<int>.filled(512, 9);
+
+      final client = MockClient.streaming((req, _) async {
+        if (req.url.toString().contains('youtubei/v1/player')) {
+          final body = utf8.encode(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'videoDetails': {'lengthSeconds': '198'},
+              'streamingData': {
+                'adaptiveFormats': [
+                  {
+                    'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    'bitrate': 128000,
+                    'contentLength': '${payload.length}',
+                    'url': 'https://cdn.example/audio/len_track',
+                  },
+                ],
+              },
+            }),
+          );
+          return http.StreamedResponse(Stream.value(body), 200);
+        }
+        return http.StreamedResponse(
+          Stream.value(payload),
+          200,
+          contentLength: payload.length,
+        );
+      });
+
+      final svc = YouTubeMusicService.forTesting(
+        httpClient: client,
+        downloadsDirectoryProvider: () async => tempDir,
+        availableStorageBytesProvider: (_) async => 1024 * 1024 * 1024,
+        downloadQuotaBytesProvider: () async => 500 * 1024 * 1024,
+      );
+      addTearDown(svc.dispose);
+
+      final zeroDurSong = _ytmSong('len_track', 'Length Seconds Track').copyWith(duration: 0);
+      final saved = await svc.downloadTrackToLocal(zeroDurSong);
+      expect(saved.duration, 198000);
+    });
+
+    test('downloadedSongsProvider backfills missing durations into SQLite and skips re-probing', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final songRepo = SongRepository(db);
+      final zeroDurLocal = _ytmSong('dl_zero', 'Downloaded Zero').copyWith(
+        id: 'local_ytm_dl_zero',
+        filePath: '/data/user/0/com.example.paws_music/app_flutter/downloads/dl_zero.webm',
+        duration: 0,
+      );
+      await songRepo.upsertSongs([zeroDurLocal]);
+
+      var probeCalls = 0;
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          localDurationProberProvider.overrideWithValue((path) async {
+            probeCalls++;
+            return 218000;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final first = await container.read(downloadedSongsProvider.future);
+      expect(first.single.duration, 218000);
+      expect(probeCalls, 1);
+
+      // Verify persisted to SQLite and second read skips probing entirely.
+      final dbRow = await songRepo.getDownloadedSongs();
+      expect(dbRow.single.duration, 218000);
+
+      container.invalidate(downloadedSongsProvider);
+      final second = await container.read(downloadedSongsProvider.future);
+      expect(second.single.duration, 218000);
+      expect(probeCalls, 1);
     });
   });
 }

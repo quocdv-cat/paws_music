@@ -217,13 +217,18 @@ class _ArtworkImageState extends State<ArtworkImage> {
     final effectiveWidth = widget.effectiveWidth;
     final effectiveHeight = widget.effectiveHeight;
 
-    final maxDim = (widget.maxCacheDimension ?? 768).clamp(64, 1024);
+    final maxDim = (widget.maxCacheDimension ?? 768).clamp(64, 1280);
+    final fallbackWidth = MediaQuery.maybeSizeOf(context)?.width ?? 360.0;
     final targetCacheWidth = effectiveWidth.isFinite
         ? (effectiveWidth * pixelRatio).round().clamp(64, maxDim)
-        : (240 * pixelRatio).round().clamp(64, maxDim);
+        : (fallbackWidth * pixelRatio).round().clamp(64, maxDim);
     final targetCacheHeight = effectiveHeight.isFinite
         ? (effectiveHeight * pixelRatio).round().clamp(64, maxDim)
-        : (240 * pixelRatio).round().clamp(64, maxDim);
+        : (fallbackWidth * pixelRatio).round().clamp(64, maxDim);
+    final bool constrainByHeight =
+        widget.fit == BoxFit.cover && targetCacheHeight >= targetCacheWidth;
+    final int? decodeCacheWidth = constrainByHeight ? null : targetCacheWidth;
+    final int? decodeCacheHeight = constrainByHeight ? targetCacheHeight : null;
 
     Widget imageWidget;
 
@@ -239,8 +244,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
             height: effectiveHeight,
             fit: widget.fit,
             gaplessPlayback: true,
-            cacheWidth: targetCacheWidth,
-            cacheHeight: targetCacheHeight,
+            cacheWidth: decodeCacheWidth,
+            cacheHeight: decodeCacheHeight,
             errorBuilder: (context, error, stackTrace) =>
                 _buildPlaceholder(theme),
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
@@ -259,8 +264,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
             height: effectiveHeight,
             fit: widget.fit,
             gaplessPlayback: true,
-            cacheWidth: targetCacheWidth,
-            cacheHeight: targetCacheHeight,
+            cacheWidth: decodeCacheWidth,
+            cacheHeight: decodeCacheHeight,
             errorBuilder: (context, error, stackTrace) =>
                 _buildPlaceholder(theme),
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
@@ -283,8 +288,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
             height: effectiveHeight,
             fit: widget.fit,
             gaplessPlayback: true,
-            cacheWidth: targetCacheWidth,
-            cacheHeight: targetCacheHeight,
+            cacheWidth: decodeCacheWidth,
+            cacheHeight: decodeCacheHeight,
             errorBuilder: (context, error, stackTrace) =>
                 _buildPlaceholder(theme),
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
@@ -307,8 +312,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
           height: effectiveHeight,
           fit: widget.fit,
           gaplessPlayback: true,
-          cacheWidth: targetCacheWidth,
-          cacheHeight: targetCacheHeight,
+          cacheWidth: decodeCacheWidth,
+          cacheHeight: decodeCacheHeight,
           errorBuilder: (context, error, stackTrace) => _buildPlaceholder(theme),
           frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
               _buildFrameWithFade(

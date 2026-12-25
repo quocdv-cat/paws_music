@@ -12,6 +12,7 @@ import '../../core/animation/app_motion.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/audio_player_service.dart';
+import '../../core/services/audio/notification_artwork_resolver.dart';
 import '../../core/services/youtube/sponsorblock_service.dart';
 import '../../core/services/youtube/youtube_backend.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
@@ -108,6 +109,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return trimmed;
   }
 
+  static final Set<String> _upgradedOfflineArtIds = <String>{};
+  final Set<String> _persistedDurationSongIds = <String>{};
+  int _artworkRefreshVersion = 0;
   int _activeTabIndex = 0;
   bool _isVideoMode = false;
   String? _lastPaletteRequestKey;
@@ -122,6 +126,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void dispose() {
     _seekIndicatorTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _maybeUpgradeOfflineArtwork(Song song) async {
+    if (_isTestEnv) return;
+    if (!song.id.startsWith('local_ytm_')) return;
+    if (!_upgradedOfflineArtIds.add(song.id)) return;
+    try {
+      final upgraded =
+          await YouTubeBackend.instance.upgradeExistingOfflineArtwork(song);
+      if (upgraded && mounted) {
+        final artPath = song.artworkPath?.trim();
+        if (artPath != null && artPath.isNotEmpty) {
+          await FileImage(File(artPath)).evict();
+          NotificationArtworkResolver.instance.invalidate(artPath);
+        }
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        ref.read(dynamicArtworkPaletteServiceProvider).clearCache();
+        _lastPaletteRequestKey = null;
+        if (mounted) {
+          setState(() => _artworkRefreshVersion++);
+        }
+      }
+    } catch (_) {
+      _upgradedOfflineArtIds.remove(song.id);
+    }
   }
 
   Future<void> _resolveDynamicPalette(
@@ -509,6 +539,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           SnackBar(content: Text(safeMsg)),
         );
       }
+      final nextState = next.asData?.value;
+      final activeSong = nextState?.currentSong;
+      final resolvedDurMs = nextState?.duration.inMilliseconds ?? 0;
+      if (!_isTestEnv &&
+          activeSong != null &&
+          activeSong.duration <= 0 &&
+          resolvedDurMs > 0 &&
+          !YouTubeMusicService.isYouTubeSong(activeSong) &&
+          _persistedDurationSongIds.add(activeSong.id)) {
+        final updatedSong = activeSong.copyWith(duration: resolvedDurMs);
+        playerSvc.updateSongMetadata(updatedSong);
+        unawaited(() async {
+          try {
+            await ref
+                .read(songRepositoryProvider)
+                .updateSongDuration(activeSong.id, resolvedDurMs);
+            if (mounted) {
+              ref.invalidate(downloadedSongsProvider);
+              ref.invalidate(librarySongsProvider);
+            }
+          } catch (_) {
+            _persistedDurationSongIds.remove(activeSong.id);
+          }
+        }());
+      }
     });
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -571,6 +626,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             }
 
             final heroArtworkPath = _upgradeArtworkUrl(song.artworkPath);
+            if (!_isTestEnv &&
+                song.id.startsWith('local_ytm_') &&
+                !_upgradedOfflineArtIds.contains(song.id)) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) unawaited(_maybeUpgradeOfflineArtwork(song));
+              });
+            }
             final hasArtwork = heroArtworkPath != null;
             final bgBlurSigma = AppMotion.resolveBackgroundBlur(
               appearance.backgroundBlurIntensity,
@@ -656,7 +718,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     ),
                                     child: AnimatedArtworkSwitcher(
                                       artworkKey: ValueKey(
-                                        'backdrop_art_${song.id}_$heroArtworkPath',
+                                        'backdrop_art_${song.id}_${heroArtworkPath}_$_artworkRefreshVersion',
                                       ),
                                       artworkPath: heroArtworkPath,
                                       width: double.infinity,
@@ -784,12 +846,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       reduceMotion: reduceMotion,
                                       child: AnimatedArtworkSwitcher(
                                         artworkKey: ValueKey(
-                                          'hero_art_${song.id}_${heroArtworkPath ?? ''}',
+                                          'hero_art_${song.id}_${heroArtworkPath ?? ''}_$_artworkRefreshVersion',
                                         ),
                                         artworkPath: heroArtworkPath,
                                         width: double.infinity,
                                         height: heroHeight,
                                         fit: BoxFit.cover,
+                                        maxCacheDimension: 1200,
                                         iconSize: isCompact ? 72 : 96,
                                         duration: AppMotion.resolveDuration(
                                           AppMotion.pageTransition,
@@ -1127,12 +1190,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                           reduceMotion: reduceMotion,
                                           child: AnimatedArtworkSwitcher(
                                             artworkKey: ValueKey(
-                                              'hero_art_2col_${song.id}_${heroArtworkPath ?? ''}',
+                                              'hero_art_2col_${song.id}_${heroArtworkPath ?? ''}_$_artworkRefreshVersion',
                                             ),
                                             artworkPath: heroArtworkPath,
                                             width: artSide,
                                             height: artSide,
                                             fit: BoxFit.cover,
+                                            maxCacheDimension: 1200,
                                             iconSize:
                                                 (artSide * 0.36).clamp(32, 96),
                                             borderRadius: radius,

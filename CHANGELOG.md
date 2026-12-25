@@ -10,6 +10,23 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.2+23] — 2026-12-25
+
+### Fixed & Improved
+- **HD Square Offline Artwork (`1200×1200` via `WEB_REMIX`):**
+  - Added lightweight `fetchWebRemixArtworkUrl` targeting `music.youtube.com/youtubei/v1/player` (`WEB_REMIX`) to fetch true 1:1 `yt3.googleusercontent.com` square covers upgraded to `=w1200-h1200-l90-rj` for both fresh downloads (`_saveOfflineArtwork`) and automatic on-open upgrades of previously downloaded tracks (`upgradeExistingOfflineArtwork`), replacing blurry or pillarboxed `i.ytimg.com` (`sddefault`/`hqdefault`/`maxresdefault`) covers.
+  - Only skips re-fetching when the cached file on disk is already a nearly square high-res image (`min(width, height) >= 900`).
+  - Added structured `AppLogger` diagnostics (`tag: 'YTM-Art'`) and fixed the `FLUTTER_TEST` client-ownership guard typo.
+- **Live Image Cache Eviction & Aspect-Ratio Preserving Decode:**
+  - Evicted `FileImage(File(artPath))`, `PaintingBinding.instance.imageCache.clearLiveImages()`, `NotificationArtworkResolver`, and `DynamicArtworkPaletteService` after upgrading artwork in `PlayerScreen` so hero and backdrop layers refresh immediately without restarting the app.
+  - Updated `ArtworkImage` to pass only one of `cacheWidth` or `cacheHeight` (never both simultaneously) so non-square covers are never horizontally squished, and raised the hero cache clamp to `1280` (`maxCacheDimension: 1200` on `PlayerScreen`).
+- **Offline Duration Backfill & Persistence (`0:00` Fix):**
+  - Unified `_extractDurationMsFromPlayerJson` (`approxDurationMs` → `videoDetails.lengthSeconds * 1000`) across all 3 player resolvers (`WEB_REMIX` Premium, `TVHTML5`, and primary).
+  - Added `probeLocalAudioDurationMs` and bounded-concurrency `probeLocalDurationsBatch` (Android `MediaMetadataRetriever` via `com.example.paws_music/media_scanner`) across all 3 download paths (`googlevideo.com` chunked, single-GET, and `youtube_explode_dart` fallback).
+  - Added `SongRepository.updateSongDuration` and automatic one-time SQLite backfill inside `downloadedSongsProvider`, plus playback-resolved duration persistence from `PlayerScreen` for local / `local_ytm_` tracks.
+
+---
+
 ## [2.0.1+22] — 2026-12-25
 
 ### Fixed & Improved

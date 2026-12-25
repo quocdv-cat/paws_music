@@ -1398,4 +1398,11 @@ class SongRepository {
       ),
     );
   }
+
+  Future<void> updateSongDuration(String id, int durationMs) async {
+    if (durationMs <= 0) return;
+    await (database.update(database.musicSongs)
+          ..where((tbl) => tbl.id.equals(id)))
+        .write(MusicSongsCompanion(duration: Value(durationMs)));
+  }
 }
