@@ -14,11 +14,13 @@ class ListeningActivityChart extends StatefulWidget {
     required this.dailyActivity,
     this.height = 176,
     this.initialMetric = ActivityChartMetric.minutes,
+    this.isVi = false,
   });
 
   final List<DailyListeningActivity> dailyActivity;
   final double height;
   final ActivityChartMetric initialMetric;
+  final bool isVi;
 
   /// Selects X-axis label indices so adjacent date labels never overlap,
   /// skipping interior ticks that would crowd the final day label.
@@ -73,14 +75,18 @@ class _ListeningActivityChartState extends State<ListeningActivityChart> {
   }
 
   String _formatDate(DateTime date) {
-    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final weekdays = widget.isVi
+        ? const ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
+        : const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     final wd = weekdays[(date.weekday - 1).clamp(0, 6)];
     return '$wd ${date.month}/${date.day}';
   }
 
   String _buildSemanticsLabel() {
     if (widget.dailyActivity.isEmpty) {
-      return 'Listening activity chart with no data.';
+      return widget.isVi
+          ? 'Biểu đồ hoạt động nghe chưa có dữ liệu.'
+          : 'Listening activity chart with no data.';
     }
     final totalPlays = widget.dailyActivity.fold<int>(
       0,
@@ -96,10 +102,14 @@ class _ListeningActivityChartState extends State<ListeningActivityChart> {
       }
     }
     final peakText = peakDay != null && _valueFor(peakDay) > 0
-        ? ' Peak day ${_formatDate(peakDay.date)} with ${peakDay.playCount} plays and ${peakDay.minutes.round()} minutes.'
+        ? (widget.isVi
+            ? ' Ngày cao nhất ${_formatDate(peakDay.date)} với ${peakDay.playCount} lượt phát và ${peakDay.minutes.round()} phút.'
+            : ' Peak day ${_formatDate(peakDay.date)} with ${peakDay.playCount} plays and ${peakDay.minutes.round()} minutes.')
         : '';
-    return 'Listening activity for the last ${widget.dailyActivity.length} days: '
-        '$totalPlays plays, $totalMinutes minutes total.$peakText';
+    return widget.isVi
+        ? 'Hoạt động nghe ${widget.dailyActivity.length} ngày qua: $totalPlays lượt phát, $totalMinutes phút.$peakText'
+        : 'Listening activity for the last ${widget.dailyActivity.length} days: '
+            '$totalPlays plays, $totalMinutes minutes total.$peakText';
   }
 
   @override
@@ -141,15 +151,19 @@ class _ListeningActivityChartState extends State<ListeningActivityChart> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Listening Activity',
+                      widget.isVi ? 'Hoạt động nghe' : 'Listening Activity',
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     Text(
                       selected != null
-                          ? '${_formatDate(selected.date)}: ${selected.minutes.toStringAsFixed(1)} min • ${selected.playCount} plays'
-                          : 'Last ${data.length} days',
+                          ? (widget.isVi
+                              ? '${_formatDate(selected.date)}: ${selected.minutes.toStringAsFixed(1)} phút • ${selected.playCount} lượt'
+                              : '${_formatDate(selected.date)}: ${selected.minutes.toStringAsFixed(1)} min • ${selected.playCount} plays')
+                          : (widget.isVi
+                              ? '${data.length} ngày gần nhất'
+                              : 'Last ${data.length} days'),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
@@ -162,14 +176,14 @@ class _ListeningActivityChartState extends State<ListeningActivityChart> {
                     visualDensity: VisualDensity.compact,
                     tapTargetSize: MaterialTapTargetSize.padded,
                   ),
-                  segments: const [
+                  segments: [
                     ButtonSegment(
                       value: ActivityChartMetric.minutes,
-                      label: Text('Min'),
+                      label: Text(widget.isVi ? 'Phút' : 'Min'),
                     ),
                     ButtonSegment(
                       value: ActivityChartMetric.plays,
-                      label: Text('Plays'),
+                      label: Text(widget.isVi ? 'Lượt' : 'Plays'),
                     ),
                   ],
                   selected: {_metric},
@@ -187,7 +201,9 @@ class _ListeningActivityChartState extends State<ListeningActivityChart> {
                 height: widget.height,
                 child: Center(
                   child: Text(
-                    'No listening activity recorded yet.',
+                    widget.isVi
+                        ? 'Chưa ghi nhận hoạt động nghe nhạc nào.'
+                        : 'No listening activity recorded yet.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

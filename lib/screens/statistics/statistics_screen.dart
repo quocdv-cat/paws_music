@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/library_provider.dart';
@@ -45,17 +46,20 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
   Widget build(BuildContext context) {
     final statsAsync = ref.watch(detailedStatisticsProvider);
     final insightsAsync = ref.watch(listeningInsightsProvider);
+    final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Statistics & Insights'),
+        title: Text(isVi ? 'Thống kê & Phân tích' : 'Statistics & Insights'),
       ),
       body: statsAsync.when(
         loading: () => const _StatisticsLoadingSkeleton(),
         error: (e, _) => ErrorStateView(
-          title: 'Statistics Error',
+          title: isVi ? 'Lỗi thống kê' : 'Statistics Error',
           message: e.toString(),
+          language: strings.language,
           onRetry: () {
             ref.invalidate(detailedStatisticsProvider);
             ref.invalidate(listeningInsightsProvider);
@@ -88,10 +92,10 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
-                          Expanded(child: _buildStatItem('Songs', '${stats.totalSongs}')),
-                          Expanded(child: _buildStatItem('Albums', '${stats.totalAlbums}')),
-                          Expanded(child: _buildStatItem('Artists', '${stats.totalArtists}')),
-                          Expanded(child: _buildStatItem('Time', '$totalHours hrs')),
+                          Expanded(child: _buildStatItem(isVi ? 'Bài hát' : 'Songs', '${stats.totalSongs}')),
+                          Expanded(child: _buildStatItem(isVi ? 'Album' : 'Albums', '${stats.totalAlbums}')),
+                          Expanded(child: _buildStatItem(isVi ? 'Nghệ sĩ' : 'Artists', '${stats.totalArtists}')),
+                          Expanded(child: _buildStatItem(isVi ? 'Thời gian' : 'Time', isVi ? '$totalHours giờ' : '$totalHours hrs')),
                         ],
                       ),
                     ),
@@ -104,11 +108,11 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                       controller: _tabController,
                       isScrollable: true,
                       tabAlignment: TabAlignment.start,
-                      tabs: const [
-                        Tab(text: 'Insights'),
-                        Tab(text: 'Top Songs'),
-                        Tab(text: 'Top Artists'),
-                        Tab(text: 'Top Albums'),
+                      tabs: [
+                        Tab(text: isVi ? 'Tổng quan' : 'Insights'),
+                        Tab(text: isVi ? 'Bài hát nhiều' : 'Top Songs'),
+                        Tab(text: isVi ? 'Nghệ sĩ nhiều' : 'Top Artists'),
+                        Tab(text: isVi ? 'Album nhiều' : 'Top Albums'),
                       ],
                     ),
                     theme.scaffoldBackgroundColor,
@@ -119,10 +123,10 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
             body: TabBarView(
               controller: _tabController,
               children: [
-                _buildInsightsTab(stats, insightsAsync),
-                _buildSongsTab(stats),
-                _buildArtistsTab(stats),
-                _buildAlbumsTab(stats),
+                _buildInsightsTab(stats, insightsAsync, isVi),
+                _buildSongsTab(stats, isVi),
+                _buildArtistsTab(stats, isVi),
+                _buildAlbumsTab(stats, isVi),
               ],
             ),
           );
@@ -134,6 +138,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
   Widget _buildInsightsTab(
     DetailedStatistics stats,
     AsyncValue<ListeningInsights> insightsAsync,
+    bool isVi,
   ) {
     final theme = Theme.of(context);
     return ListView(
@@ -153,10 +158,11 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
           data: (insights) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _InsightsSummaryCard(insights: insights),
+              _InsightsSummaryCard(insights: insights, isVi: isVi),
               const SizedBox(height: 12),
               ListeningActivityChart(
                 dailyActivity: insights.dailyActivity,
+                isVi: isVi,
               ),
             ],
           ),
@@ -175,7 +181,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'All-Time Highlights',
+                  isVi ? 'Nổi bật mọi thời đại' : 'All-Time Highlights',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),
@@ -184,23 +190,29 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                 if (stats.mostPlayedSong != null)
                   _buildHighlightRow(
                     Icons.music_note_rounded,
-                    'Top Song',
+                    isVi ? 'Bài hát đầu bảng' : 'Top Song',
                     stats.mostPlayedSong!.title,
-                    '${stats.mostPlayedSong!.playCount} plays',
+                    isVi
+                        ? '${stats.mostPlayedSong!.playCount} lượt'
+                        : '${stats.mostPlayedSong!.playCount} plays',
                   ),
                 if (stats.mostPlayedArtist != null)
                   _buildHighlightRow(
                     Icons.person_rounded,
-                    'Top Artist',
+                    isVi ? 'Nghệ sĩ đầu bảng' : 'Top Artist',
                     stats.mostPlayedArtist!.key,
-                    '${stats.mostPlayedArtist!.value} plays',
+                    isVi
+                        ? '${stats.mostPlayedArtist!.value} lượt'
+                        : '${stats.mostPlayedArtist!.value} plays',
                   ),
                 if (stats.mostPlayedAlbum != null)
                   _buildHighlightRow(
                     Icons.album_rounded,
-                    'Top Album',
+                    isVi ? 'Album đầu bảng' : 'Top Album',
                     stats.mostPlayedAlbum!.key,
-                    '${stats.mostPlayedAlbum!.value} plays',
+                    isVi
+                        ? '${stats.mostPlayedAlbum!.value} lượt'
+                        : '${stats.mostPlayedAlbum!.value} plays',
                   ),
               ],
             ),
@@ -249,9 +261,15 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
     );
   }
 
-  Widget _buildSongsTab(DetailedStatistics stats) {
+  Widget _buildSongsTab(DetailedStatistics stats, bool isVi) {
     if (stats.rankedSongs.isEmpty) {
-      return const Center(child: Text('No song play statistics recorded yet.'));
+      return Center(
+        child: Text(
+          isVi
+              ? 'Chưa ghi nhận thống kê lượt phát bài hát nào.'
+              : 'No song play statistics recorded yet.',
+        ),
+      );
     }
 
     return ListView.builder(
@@ -284,7 +302,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    '${song.playCount} plays',
+                    isVi ? '${song.playCount} lượt' : '${song.playCount} plays',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
@@ -305,9 +323,15 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
     );
   }
 
-  Widget _buildArtistsTab(DetailedStatistics stats) {
+  Widget _buildArtistsTab(DetailedStatistics stats, bool isVi) {
     if (stats.rankedArtists.isEmpty) {
-      return const Center(child: Text('No artist play statistics recorded yet.'));
+      return Center(
+        child: Text(
+          isVi
+              ? 'Chưa ghi nhận thống kê nghệ sĩ nào.'
+              : 'No artist play statistics recorded yet.',
+        ),
+      );
     }
 
     return ListView.builder(
@@ -337,7 +361,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
-              '${entry.value} plays',
+              isVi ? '${entry.value} lượt' : '${entry.value} plays',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
@@ -353,9 +377,15 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
     );
   }
 
-  Widget _buildAlbumsTab(DetailedStatistics stats) {
+  Widget _buildAlbumsTab(DetailedStatistics stats, bool isVi) {
     if (stats.rankedAlbums.isEmpty) {
-      return const Center(child: Text('No album play statistics recorded yet.'));
+      return Center(
+        child: Text(
+          isVi
+              ? 'Chưa ghi nhận thống kê album nào.'
+              : 'No album play statistics recorded yet.',
+        ),
+      );
     }
 
     return ListView.builder(
@@ -385,7 +415,7 @@ class _StatisticsScreenState extends ConsumerState<StatisticsScreen>
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
-              '${entry.value} plays',
+              isVi ? '${entry.value} lượt' : '${entry.value} plays',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
@@ -532,9 +562,10 @@ class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
 }
 
 class _InsightsSummaryCard extends StatelessWidget {
-  const _InsightsSummaryCard({required this.insights});
+  const _InsightsSummaryCard({required this.insights, required this.isVi});
 
   final ListeningInsights insights;
+  final bool isVi;
 
   @override
   Widget build(BuildContext context) {
@@ -554,29 +585,33 @@ class _InsightsSummaryCard extends StatelessWidget {
           Expanded(
             child: _InsightMetricTile(
               icon: Icons.local_fire_department_rounded,
-              label: 'Streak',
-              value: '${insights.currentStreakDays}d',
+              label: isVi ? 'Chuỗi ngày' : 'Streak',
+              value: isVi
+                  ? '${insights.currentStreakDays}n'
+                  : '${insights.currentStreakDays}d',
             ),
           ),
           Expanded(
             child: _InsightMetricTile(
               icon: Icons.emoji_events_rounded,
-              label: 'Best',
-              value: '${insights.longestStreakDays}d',
+              label: isVi ? 'Cao nhất' : 'Best',
+              value: isVi
+                  ? '${insights.longestStreakDays}n'
+                  : '${insights.longestStreakDays}d',
             ),
           ),
           Expanded(
             child: _InsightMetricTile(
               icon: Icons.schedule_rounded,
-              label: 'Peak Hour',
+              label: isVi ? 'Giờ cao điểm' : 'Peak Hour',
               value: insights.formattedPeakHour,
             ),
           ),
           Expanded(
             child: _InsightMetricTile(
               icon: Icons.headphones_rounded,
-              label: '14d Min',
-              value: '${periodMinutes}m',
+              label: isVi ? 'Phút 14n' : '14d Min',
+              value: isVi ? '${periodMinutes}p' : '${periodMinutes}m',
             ),
           ),
         ],

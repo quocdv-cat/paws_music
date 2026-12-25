@@ -327,7 +327,9 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
     } catch (_) {
       return;
     }
-    final audioPos = audioState.position;
+    final audioPos = (audioState.duration == Duration.zero && !audioState.isPlaying)
+        ? Duration.zero
+        : audioState.position;
     final videoPos = ctrl.position;
     final drift = (videoPos - audioPos).abs();
     if (drift > MusicVideoOverlay.syncDriftThreshold) {
@@ -532,8 +534,13 @@ class _MusicVideoOverlayState extends ConsumerState<MusicVideoOverlay>
         audioState = null;
       }
 
-      if (audioState != null && audioState.position > Duration.zero) {
-        await ctrl.seekTo(audioState.position);
+      final initialPos = (audioState != null &&
+              !(audioState.duration == Duration.zero && !audioState.isPlaying) &&
+              audioState.position > Duration.zero)
+          ? audioState.position
+          : Duration.zero;
+      if (initialPos > Duration.zero) {
+        await ctrl.seekTo(initialPos);
       }
       if (audioState?.isPlaying ?? false) {
         await ctrl.play();

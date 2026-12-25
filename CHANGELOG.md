@@ -10,6 +10,42 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.0+21] — 2026-12-25
+
+### Added
+- **Home / New / Radio Feed Synchronization (`v1.9.0`):**
+  - Isolated `ytmSearchResultsProvider` from `New` and `Radio` feeds (fixing P0 cross-tab state contamination).
+  - Rebuilt `New` (`FEmusic_new_releases` + `FEmusic_charts`) and Hybrid `Radio` (`FEmusic_moods_and_genres` + Live Internet Radio with `Live Radio` / `Đài trực tiếp` jump chip surfaced after top 2 YTM shelves) using shared `lib/widgets/ytm_feed_widgets.dart`, supporting signed-in and anonymous browsing, `hl`/`gl` + `US` fallback, pull-to-refresh, `syncIfStale`, and `_CompactFloatingDock` on scroll.
+- **Square-Inspired Performance & Lyrics Craft (`v1.9.5`):**
+  - Added `DeviceTierService` + adaptive `GlassContainer` (`freezeDuringMotion`, `lowEnd` blur bypass, `midRange` sigma cap, `Faster Glass` toggle) and ART startup `android/app/src/main/baseline-prof.txt`.
+  - Added `InstrumentalFilter` placeholder rejection, shareable **Lyric Cards** (`RepaintBoundary` 3x PNG via `share_plus`), opt-in **Live Lyrics in Media Notification**, per-output lyrics delay + optional Bluetooth auto-compensation, and duet (`v2:`) / background vocal styling.
+  - Added Library playlist pinning & reordering, Songs multi-select batch action bar, Playlist remove Undo SnackBar, Search `Top Result` card + reload retention, and balanced 8-tile Settings Bento + full-width App Update banner.
+- **Adaptive Platform, Material You & ADR-002 Closure (`v2.0.0`):**
+  - Added responsive Material 3 `NavigationRail` (`>=600dp`, extended `>=840dp`) and 2-column landscape `PlayerScreen`.
+  - Added zero-dependency native **Material You Dynamic Color** (`getMaterialYouSeedColor` on Android 12+ with `#1DB954` fallback on Android < 12).
+  - Added `DownloadProgressPill` glass indicator above `MiniPlayer` and smooth ~250ms cosine-eased AudioFocus ducking (preventing permanent 30% volume lock on pause-during-duck).
+- **Offline Listening Recap Stories & In-Place Music Video + PiP (`v2.1` capabilities shipped in `v2.0.0+21`):**
+  - Added 5-card offline **Listening Recap Stories** (`AppRoutes.recap`) backed by SQLite `HistoryRepository` with PNG story export.
+  - Hardened bidirectional Local ↔ Stream crossfade (preserving `shuffleMode` and resetting envelope on pause/error).
+  - Added in-place muted **YouTube Music Video** toggle (`video_player: ^2.14.1` synced to `AudioPlayerService`) routed through `YouTubeStreamProxy` with Android Picture-in-Picture (`API 26+`), `VideoViewType.platformView` (SurfaceView), and automatic 360p H.264/VP9 decoder fallback for MediaTek Android 10.
+- **Split-ABI Release Packaging:**
+  - Updated `.github/workflows/android-release.yml` to build, verify, checksum, and attach `arm64-v8a`, `armeabi-v7a`, `x86_64`, and universal APKs alongside `app-release.aab`.
+
+### Changed & Removed
+- **Retired Legacy Dependencies (`ADR-002`):** Removed `on_audio_query_pluse` (100% native `MainActivity.kt` MediaStore bridge hardened for API 26–37) and `sqlite3_flutter_libs: ^0.6.0+eol` (`drift` + `sqlite3` 3.x Native Assets now bundle `libsqlite3.so` across all 3 Android ABIs).
+- **Unified Navigation & Fast Startup:** Enabled Predictive Back (`android:enableOnBackInvokedCallback="true"`), registered `AppRoutes.ytmPlaylist`, replaced raw `MaterialPageRoute` pushes, and removed the blocking `1400ms` splash timer (Pixel 6a cold start measured at `418ms`).
+- **Design Tokens, i18n & Accessibility:** Added `UserFriendlyError` (EN/VI), migrated hardcoded hex surfaces to `AppSemanticColors`, localized Settings/Library/PlaylistDetail/Player/Statistics/ListeningActivityChart strings into EN/VI, enforced `>=48dp` interactive targets, and added `FittedBox` scaling on the bottom pill nav bar.
+
+### Fixed (Hardware Verified on Vsmart Active 3 Android 10 & Pixel 6a Android 17)
+- Fixed `DeviceTierService.classifyTier` RAM floor (`6000` → `5200 MB`) so 6GB flagship SoC phones (e.g., Pixel 6a Tensor `5589 MB`) classify as `DeviceTier.flagship` with `Faster Glass` auto OFF.
+- Fixed `ListeningActivityChart` rightmost X-axis date overlap (`12/242/25`) using `minLabelSpacing`.
+- Fixed Vietnamese bottom dock truncation at `font_scale 1.0` and `1.3`.
+- Fixed reactive Vietnamese AppBar title (`Ứng dụng`) in Settings sub-pages and localized remaining `StatisticsScreen` / `ListeningActivityChart` / Player transport labels.
+- Fixed scrolled sticky header ghosting (`PinnedBrandHeaderDelegate`), Player bright-artwork top scrim contrast, and Music Video paused-zero-duration seek guard.
+- Fixed Music Video HTTP 403 (`YouTubeStreamProxy` loopback) and MediaTek Android 10 `OMX.MTK.VIDEO.DECODER.AVC` (`VideoViewType.platformView` + 360p fallback).
+
+---
+
 ## [1.8.8+20] — 2026-12-23
 
 ### Added

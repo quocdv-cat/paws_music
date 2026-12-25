@@ -4,9 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/routes/app_router.dart';
 import 'package:paws_music/core/theme/app_theme.dart';
+import 'package:paws_music/providers/advanced_features_provider.dart';
 import 'package:paws_music/providers/settings_provider.dart';
+import 'package:paws_music/repositories/history_repository.dart';
 import 'package:paws_music/screens/radio/radio_screen.dart';
 import 'package:paws_music/screens/settings/settings_screen.dart';
+import 'package:paws_music/screens/statistics/statistics_screen.dart';
+import 'package:paws_music/widgets/listening_activity_chart.dart';
 import 'package:paws_music/widgets/ytm_feed_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -200,6 +204,90 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Đài trực tiếp'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ListeningActivityChart localizes labels cleanly in Vietnamese mode',
+    (tester) async {
+      final now = DateTime(2026, 12, 25);
+      final activity = List.generate(
+        14,
+        (i) => DailyListeningActivity(
+          date: now.subtract(Duration(days: 13 - i)),
+          playCount: i == 13 ? 4 : 0,
+          listeningTimeMs: i == 13 ? 12 * 60000 : 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: ListeningActivityChart(
+              dailyActivity: activity,
+              isVi: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hoạt động nghe'), findsOneWidget);
+      expect(find.text('14 ngày gần nhất'), findsOneWidget);
+      expect(find.text('Phút'), findsOneWidget);
+      expect(find.text('Lượt'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StatisticsScreen renders Vietnamese labels when appLanguageProvider is VI',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appLanguageProvider.overrideWith(
+              () => _ToggleableLanguageNotifier(AppLanguage.vi),
+            ),
+            detailedStatisticsProvider.overrideWith(
+              (ref) async => const DetailedStatistics(
+                totalSongs: 0,
+                totalAlbums: 0,
+                totalArtists: 0,
+                totalListeningTimeMs: 0,
+                rankedSongs: [],
+                rankedArtists: [],
+                rankedAlbums: [],
+              ),
+            ),
+            listeningInsightsProvider.overrideWith(
+              (ref) async => const ListeningInsights(
+                dailyActivity: [],
+                currentStreakDays: 0,
+                longestStreakDays: 0,
+                totalPlaysInPeriod: 0,
+                totalTimeMsInPeriod: 0,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const StatisticsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Thống kê & Phân tích'), findsOneWidget);
+      expect(find.text('Tổng quan'), findsOneWidget);
+      expect(find.text('Bài hát nhiều'), findsOneWidget);
+      expect(find.text('Nghệ sĩ nhiều'), findsOneWidget);
+      expect(find.text('Album nhiều'), findsOneWidget);
+      expect(find.text('Thời gian'), findsOneWidget);
+      expect(find.text('Hoạt động nghe'), findsOneWidget);
+      expect(find.text('Statistics & Insights'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

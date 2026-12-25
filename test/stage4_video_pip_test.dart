@@ -828,6 +828,47 @@ void main() {
       expect(createdCtrl!.disposed, isTrue);
     });
 
+    testWidgets('stays at Duration.zero when audio is paused with unknown duration',
+        (tester) async {
+      final song = _ytmSong();
+      final player = _FakeAudioPlayerService(
+        PlayerStateModel(
+          currentSong: song,
+          isPlaying: false,
+          position: const Duration(minutes: 3, seconds: 5),
+          duration: Duration.zero,
+        ),
+      );
+      addTearDown(player.dispose);
+
+      _FakeVideoController? createdCtrl;
+      await pumpOverlay(
+        tester,
+        song: song,
+        player: player,
+        resolver: (_) async => const ResolvedVideoStream(
+          url: 'https://cdn.example.com/v720.mp4',
+          width: 1280,
+          height: 720,
+        ),
+        controllerFactory: (_) {
+          createdCtrl = _FakeVideoController();
+          return createdCtrl!;
+        },
+        onClose: () {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(createdCtrl, isNotNull);
+      expect(createdCtrl!.seekHistory, isEmpty);
+      expect(createdCtrl!.playing, isFalse);
+
+      // Sync timer also avoids seeking to stale restored position while duration == 0.
+      await tester.pump(const Duration(milliseconds: 1050));
+      expect(createdCtrl!.seekHistory, isEmpty);
+    });
+
     testWidgets('shows error fallback with Retry and Back to Audio (>=48dp) and recovers on retry',
         (tester) async {
       final song = _ytmSong();

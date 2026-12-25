@@ -120,6 +120,17 @@ void main() {
         ),
         DeviceTier.flagship,
       );
+      // 6GB flagship SoC (Pixel 6a Tensor reports ~5589 MB usable RAM)
+      expect(
+        DeviceTierService.classifyTier(
+          socModel: 'Tensor',
+          hardware: 'bluejay',
+          board: 'bluejay',
+          sdkInt: 37,
+          totalRamMb: 5589,
+        ),
+        DeviceTier.flagship,
+      );
       expect(
         DeviceTierService.classifyTier(
           socModel: 'canoe',
@@ -153,14 +164,14 @@ void main() {
         ),
         DeviceTier.midRange,
       );
-      // Flagship SoC with < 6000MB RAM stays midRange
+      // Flagship SoC with < 5200MB RAM stays midRange
       expect(
         DeviceTierService.classifyTier(
           socModel: 'SM8650',
           hardware: 'qcom',
           board: 'pineapple',
           sdkInt: 34,
-          totalRamMb: 5500,
+          totalRamMb: 5000,
         ),
         DeviceTier.midRange,
       );

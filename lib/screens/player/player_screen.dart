@@ -814,7 +814,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                               colors: [
-                                Colors.black.withValues(alpha: 0.36),
+                                Colors.black.withValues(alpha: 0.52),
                                 Colors.transparent,
                               ],
                             ),
@@ -1348,7 +1348,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             icon: Icons.keyboard_arrow_down_rounded,
             tooltip: strings.close,
             size: btnSize,
-            fillColor: Colors.black.withValues(alpha: 0.24),
+            fillColor: Colors.black.withValues(alpha: 0.36),
             borderColor: Colors.white.withValues(alpha: 0.22),
             onPressed: () => _handleDismiss(context),
           ),
@@ -1393,7 +1393,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               size: btnSize,
               fillColor: _isVideoMode
                   ? accentColor.withValues(alpha: 0.34)
-                  : Colors.black.withValues(alpha: 0.24),
+                  : Colors.black.withValues(alpha: 0.36),
               borderColor: _isVideoMode
                   ? accentColor.withValues(alpha: 0.85)
                   : Colors.white.withValues(alpha: 0.22),
@@ -1412,7 +1412,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 size: btnSize,
                 fillColor: isJamActive
                     ? accentColor.withValues(alpha: 0.34)
-                    : Colors.black.withValues(alpha: 0.24),
+                    : Colors.black.withValues(alpha: 0.36),
                 borderColor: isJamActive
                     ? accentColor.withValues(alpha: 0.85)
                     : Colors.white.withValues(alpha: 0.22),
@@ -1427,7 +1427,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ? 'Tùy chọn khác'
                 : 'More options',
             size: btnSize,
-            fillColor: Colors.black.withValues(alpha: 0.24),
+            fillColor: Colors.black.withValues(alpha: 0.36),
             borderColor: Colors.white.withValues(alpha: 0.22),
             onPressed: song == null
                 ? () {}

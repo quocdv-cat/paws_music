@@ -1,19 +1,20 @@
 {
   "schemaVersion": 1,
-  "versionCode": 18,
-  "versionName": "1.8.6",
+  "versionCode": 21,
+  "versionName": "2.0.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v1.8.6/app-release.apk",
-  "sha256": "CB4E82C7CDF7B01810288A2B5E67CAFD349FD8C0A77414BE0A41D138AD06E5E6",
-  "fileSize": 79461832,
-  "releaseDate": "2026-12-13",
-  "expiresAt": "2027-03-13T00:00:00Z",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.0/app-release.apk",
+  "sha256": "F447466DC1AA8B0D453B54C0CFF0838016DFFF831BA4A5797CB49E4781188095",
+  "fileSize": 83749751,
+  "releaseDate": "2026-12-25",
+  "expiresAt": "2027-03-25T00:00:00Z",
   "changelog": [
-    "Khắc phục triệt để lỗi giao diện MediaStore khi thu hồi quyền truy cập nhạc và bảo vệ dữ liệu thư viện/playlist/lịch sử khi quét tệp",
-    "Khôi phục chính xác hàng đợi, vị trí phát và trạng thái phát/tạm dừng sau khi đóng ứng dụng hoàn toàn; giữ Foreground Service & Wakelock ổn định khi chuyển bài ở nền/Deep Doze",
-    "Loại bỏ độ trễ timeout 2 giây của AndroidEqualizer lúc khởi động và siết an toàn sao lưu/truy vấn SQLite (P2-7, P2-9, P2-10)"
+    "Đồng bộ tab Mới & Radio với YouTube Music, bố cục responsive 2 cột cho màn hình ngang & NavigationRail",
+    "Liquid Glass thích ứng theo cấu hình máy (nhận diện chính xác flagship Tensor 6GB+), Material You Dynamic Color & Baseline Profiles",
+    "Listening Recap Stories 5 thẻ ngoại tuyến, YouTube Music Video kèm Android PiP và dọn gọn sqlite3_flutter_libs / on_audio_query_pluse",
+    "Việt hóa 100% Thống kê nghe nhạc & biểu đồ, tăng tương phản thanh trên màn hình Phát nhạc và hỗ trợ bộ cài split-ABI gọn nhẹ (~30MB)"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "mB6Y/8MkLOyWEybXwGp1N+u7MYf5sfpahg8eR7m+iVgnZDGgGbjsrK4pmHNKHjyq+2X/LsjdELmcH5x+DJ1hCg=="
+  "manifestSignature": "FAH09vs6XwwvLxf4SF2+IHEI8SdqB7D+Q6veQRVRcjJmrliNStVtrINHelCxdlPWFYyL/CknycfvbD2BXZGTCA=="
 }

@@ -95,7 +95,7 @@ jobs:
       - name: Run Flutter unit and widget tests
         run: flutter test --no-pub
 
-      - name: Build signed Release APK and App Bundle
+      - name: Build signed Release APKs (Universal + Split-ABI) and App Bundle
         env:
           PAWS_KEYSTORE_PATH: ${{ runner.temp }}/paws-music-release.jks
           PAWS_KEYSTORE_PASSWORD: ${{ secrets.PAWS_KEYSTORE_PASSWORD }}
@@ -103,9 +103,10 @@ jobs:
           PAWS_KEY_PASSWORD: ${{ secrets.PAWS_KEY_PASSWORD }}
         run: |
           flutter build apk --release
+          flutter build apk --release --split-per-abi
           flutter build appbundle --release
 
-      - name: Verify APK signature & pinned certificate SHA-256 with apksigner
+      - name: Verify APK signatures & pinned certificate SHA-256 with apksigner
         run: |
           sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           apksigner_bin=$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)
@@ -113,18 +114,25 @@ jobs:
             echo "ERROR: apksigner binary not found under $sdk_root/build-tools"
             exit 1
           fi
-          verify_out=$("$apksigner_bin" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk)
-          echo "$verify_out"
-          if echo "$verify_out" | grep -q "CN=Android Debug"; then
-            echo "ERROR: Release APK is signed with Android Debug certificate."
-            exit 1
-          fi
-          apk_sha256=$(echo "$verify_out" | grep -E 'certificate SHA-256 digest:' | head -n 1 | sed -E 's/.*certificate SHA-256 digest:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-          if [ "$apk_sha256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "ERROR: Release APK cert SHA-256 ($apk_sha256) does not match expected production cert ($EXPECTED_CERT_SHA256)."
-            exit 1
-          fi
-          echo "APK_CERT_SHA256=$apk_sha256" >> "$GITHUB_ENV"
+          for apk_path in \
+            build/app/outputs/flutter-apk/app-release.apk \
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+            build/app/outputs/flutter-apk/app-x86_64-release.apk; do
+            verify_out=$("$apksigner_bin" verify --verbose --print-certs "$apk_path")
+            echo "=== $apk_path ==="
+            echo "$verify_out" | head -n 20
+            if echo "$verify_out" | grep -q "CN=Android Debug"; then
+              echo "ERROR: $apk_path is signed with Android Debug certificate."
+              exit 1
+            fi
+            apk_sha256=$(echo "$verify_out" | grep -E 'certificate SHA-256 digest:' | head -n 1 | sed -E 's/.*certificate SHA-256 digest:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+            if [ "$apk_sha256" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "ERROR: $apk_path cert SHA-256 ($apk_sha256) does not match expected production cert ($EXPECTED_CERT_SHA256)."
+              exit 1
+            fi
+          done
+          echo "APK_CERT_SHA256=$EXPECTED_CERT_SHA256" >> "$GITHUB_ENV"
 
       - name: Verify AAB signature & APK/AAB signer parity with jarsigner/keytool
         run: |
@@ -144,7 +152,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         run: |
-          (cd build/app/outputs/flutter-apk && sha256sum app-release.apk) > build/SHA256SUMS.txt
+          (cd build/app/outputs/flutter-apk && sha256sum app-release.apk app-arm64-v8a-release.apk app-armeabi-v7a-release.apk app-x86_64-release.apk) > build/SHA256SUMS.txt
           (cd build/app/outputs/bundle/release && sha256sum app-release.aab) >> build/SHA256SUMS.txt
           cat build/SHA256SUMS.txt
 
@@ -154,6 +162,9 @@ jobs:
           name: paws-music-android-release-${{ github.ref_name }}
           path: |
             build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            build/app/outputs/flutter-apk/app-x86_64-release.apk
             build/app/outputs/bundle/release/app-release.aab
             build/SHA256SUMS.txt
           retention-days: 30
@@ -167,12 +178,18 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" \
               build/app/outputs/flutter-apk/app-release.apk \
+              build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+              build/app/outputs/flutter-apk/app-x86_64-release.apk \
               build/app/outputs/bundle/release/app-release.aab \
               build/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$tag" \
               build/app/outputs/flutter-apk/app-release.apk \
+              build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+              build/app/outputs/flutter-apk/app-x86_64-release.apk \
               build/app/outputs/bundle/release/app-release.aab \
               build/SHA256SUMS.txt \
               --title "Paws Music $tag" \

@@ -152,7 +152,7 @@ class DeviceTierService {
       return DeviceTier.lowEnd;
     }
 
-    if (totalRamMb >= 6000 &&
+    if (totalRamMb >= 5200 &&
         _isFlagshipSoc(socModel: socModel, hardware: hardware, board: board)) {
       return DeviceTier.flagship;
     }
