@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-2.0.0%2B21-1DB954?style=flat-square" alt="Version 2.0.0+21" />
+    <img src="https://img.shields.io/badge/version-2.0.1%2B22-1DB954?style=flat-square" alt="Version 2.0.1+22" />
     <img src="https://img.shields.io/badge/Dart-%5E3.12.2-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart ^3.12.2" />
     <img src="https://img.shields.io/badge/Android-minSdk%2026%20%7C%20compileSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 26, compileSdk 37" />
     <img src="https://img.shields.io/badge/State-Riverpod%203%20%2B%20Drift%20v3-0A0A0D?style=flat-square" alt="Riverpod 3 and Drift v3" />
@@ -20,7 +20,7 @@
 
 **Pawse** (`com.example.paws_music`) is a hybrid offline and YouTube Music player for Android built with **Flutter**, **Riverpod 3**, **Drift v3 (`sqlite3` Native Assets)**, **`just_audio`**, **`video_player`**, and **`audio_service`**. Designed around a dark-OLED **DeviceTier-aware Liquid Glass** aesthetic with opt-in **Material You Dynamic Color**, bundled **Google Sans** typography, and full **English / Tiếng Việt** localization, it unifies local audio playback, authenticated YouTube Music streaming, live hybrid Radio, word-synced multi-provider lyrics with shareable Lyric Cards, in-place Music Video + PiP, offline Listening Recap Stories, a 5-band hardware equalizer with auto-headroom protection, Android Auto, Discord RPC, and Ed25519-signed in-app OTA updates.
 
-> **Distribution Model (`v2.0.0+21` Published Release):** Distributed via signed GitHub Releases (universal `app-release.apk`, split-ABI `arm64-v8a` / `armeabi-v7a` / `x86_64` APKs, and `app-release.aab`, tag [`v2.0.0`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.0)) using application ID `com.example.paws_music` with live Ed25519-signed in-app OTA updates ([`update/manifest.json`](update/manifest.json)). Release builds enforce **R8 code/resource shrinking**, **ART Startup Baseline Profiles**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
+> **Distribution Model (`v2.0.1+22` Published Release):** Distributed via signed GitHub Releases (universal `app-release.apk`, split-ABI `arm64-v8a` / `armeabi-v7a` / `x86_64` APKs, and `app-release.aab`, tag [`v2.0.1`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.1)) using application ID `com.example.paws_music` with live Ed25519-signed in-app OTA updates ([`update/manifest.json`](update/manifest.json)). Release builds enforce **R8 code/resource shrinking**, **ART Startup Baseline Profiles**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
 
 ---
 

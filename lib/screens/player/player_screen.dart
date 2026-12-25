@@ -18,8 +18,11 @@ import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/dynamic_artwork_palette.dart';
 import '../../models/song.dart';
+import '../../providers/database_provider.dart';
+import '../../providers/download_progress_provider.dart';
 import '../../providers/jam_provider.dart';
 import '../../providers/library_provider.dart';
+import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
@@ -27,7 +30,9 @@ import '../../repositories/settings_repository.dart';
 import '../../widgets/animated_artwork_canvas.dart';
 import '../../widgets/animated_play_pause_button.dart';
 import '../../widgets/artwork_image.dart';
+import '../../widgets/download_progress_pill.dart';
 import '../../widgets/error_state_view.dart';
+import '../../widgets/glass_container.dart';
 import '../../widgets/jam_session_sheet.dart';
 import 'tabs/player_credits_tab.dart';
 import 'tabs/player_effects_tab.dart';
@@ -952,6 +957,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             isVi: isVi,
                           ),
                           SizedBox(height: isCompact ? 10 : 18),
+                          const DownloadProgressPill(),
                           _buildBottomModePillBar(
                             context,
                             strings: strings,
@@ -1422,7 +1428,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           const SizedBox(width: 2),
           _ImmersiveCircleButton(
-            icon: Icons.smart_display_outlined,
+            icon: Icons.more_horiz_rounded,
             tooltip: strings.language == AppLanguage.vi
                 ? 'Tùy chọn khác'
                 : 'More options',
@@ -1510,7 +1516,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               borderColor: Colors.white.withValues(alpha: 0.14),
               onPressed: () {
                 HapticFeedback.selectionClick();
-                if (isYtm) {
+                if (isYtm || YtmLikedStateNotifier.videoIdForSong(song) != null) {
                   _startRadioFromSong(context, playerSvc, song);
                 } else {
                   _showTrackMoreSheet(
@@ -1525,28 +1531,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
             Consumer(
               builder: (context, ref, _) {
-                final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
-                final isYtmSignedIn =
-                    isYtm && ytmSession != null && ytmSession.isValid;
-                final bool isFavorite;
-                if (isYtmSignedIn) {
-                  final videoId = YtmLikedStateNotifier.videoIdForSong(song);
-                  isFavorite = videoId != null &&
-                      ref.watch(ytmLikedStatusProvider).contains(videoId);
-                } else {
-                  isFavorite =
-                      ref.watch(isSongFavoriteProvider(song.id)).value ?? false;
-                }
+                final playlistIds =
+                    ref.watch(songPlaylistIdsProvider(song.id)).asData?.value ??
+                        const <String>{};
+                final inAnyPlaylist = playlistIds.isNotEmpty;
                 return _ImmersiveCircleButton(
-                  icon: isFavorite ? Icons.check_rounded : Icons.add_rounded,
-                  tooltip: strings.favorites,
+                  key: const ValueKey('player_add_to_playlist_button'),
+                  icon: inAnyPlaylist
+                      ? Icons.check_rounded
+                      : Icons.add_rounded,
+                  tooltip: strings.addToPlaylist,
                   size: isCompact ? 38 : 42,
                   iconSize: isCompact ? 20 : 22,
-                  iconColor:
-                      isFavorite ? theme.colorScheme.primary : Colors.white,
+                  iconColor: inAnyPlaylist
+                      ? const Color(0xFF1DB954)
+                      : Colors.white,
                   fillColor: Colors.white.withValues(alpha: 0.08),
                   borderColor: Colors.white.withValues(alpha: 0.14),
-                  onPressed: () => _toggleFavorite(song),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    _showAddToPlaylistBottomSheet(
+                      context,
+                      ref,
+                      song,
+                      accentColor: accentColor,
+                    );
+                  },
                 );
               },
             ),
@@ -1786,6 +1796,96 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
+  Future<void> _showLiquidGlassCenterDialog({
+    required BuildContext context,
+    required Key glassKey,
+    Color? accentColor,
+    required WidgetBuilder builder,
+  }) {
+    final appearance = ref.read(appearanceSettingsProvider).asData?.value;
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final baseTheme = Theme.of(context);
+    final darkBase = baseTheme.brightness == Brightness.dark
+        ? baseTheme
+        : AppTheme.darkTheme;
+    final dialogTheme = accentColor == null
+        ? darkBase
+        : darkBase.copyWith(
+            colorScheme: darkBase.colorScheme.copyWith(primary: accentColor),
+          );
+    final glassTint = accentColor != null
+        ? Color.alphaBlend(
+            accentColor.withValues(alpha: 0.14),
+            const Color(0xFF14151C),
+          )
+        : const Color(0xFF14151C);
+
+    return showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.black.withValues(alpha: 0.44),
+      transitionDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+      transitionBuilder: (ctx, animation, secondaryAnimation, child) {
+        if (reduceMotion) return child;
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final maxHeight = MediaQuery.sizeOf(dialogContext).height * 0.76;
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 420,
+                  maxHeight: maxHeight,
+                ),
+                child: Theme(
+                  data: dialogTheme,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(28),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.36),
+                          blurRadius: 32,
+                          offset: const Offset(0, 14),
+                        ),
+                      ],
+                    ),
+                    child: GlassContainer(
+                      key: glassKey,
+                      borderRadius: BorderRadius.circular(28),
+                      blurOverride: 24.0,
+                      tintColor: glassTint,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: builder(dialogContext),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _showTrackMoreSheet(
     BuildContext context,
     Song song,
@@ -1795,124 +1895,208 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   ) {
     HapticFeedback.selectionClick();
     final isYtm = YouTubeMusicService.isYouTubeSong(song);
+    final ytmVideoId = YtmLikedStateNotifier.videoIdForSong(song);
+    final hasYtmOrigin = isYtm || ytmVideoId != null;
 
-    showModalBottomSheet<void>(
+    _showLiquidGlassCenterDialog(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: ArtworkImage(
-                  artworkPath: song.artworkPath,
-                  size: 48,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                title: Text(
-                  song.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: Text(
-                  '${song.artist} · ${_formatQualityBadge(song)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+      glassKey: const ValueKey('player_more_glass_dialog'),
+      accentColor: accentColor,
+      builder: (ctx) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(8, 12, 8, 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: ArtworkImage(
+                artworkPath: song.artworkPath,
+                size: 48,
+                borderRadius: BorderRadius.circular(10),
               ),
-              const Divider(height: 12),
-              ListTile(
-                leading: Icon(Icons.high_quality_rounded, color: accentColor),
-                title: Text(strings.audioQuality),
-                subtitle: Text(_formatQualityBadge(song)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _showQualitySheet(context, playerSvc, song);
-                },
+              title: Text(
+                song.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-              ListTile(
-                leading: const Icon(Icons.playlist_add_rounded),
-                title: Text(strings.addToPlaylist),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _showAddToPlaylistBottomSheet(context, ref, song);
-                },
+              subtitle: Text(
+                '${song.artist} · ${_formatQualityBadge(song)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              if (isYtm) ...[
-                ListTile(
-                  leading: const Icon(Icons.radio_rounded),
-                  title: Text(strings.startRadio),
+              trailing: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: strings.close,
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ),
+            Divider(height: 12, color: Colors.white.withValues(alpha: 0.12)),
+            ListTile(
+              leading: Icon(Icons.high_quality_rounded, color: accentColor),
+              title: Text(strings.audioQuality),
+              subtitle: Text(_formatQualityBadge(song)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showQualitySheet(context, playerSvc, song);
+              },
+            ),
+            Consumer(
+              builder: (_, favRef, _) {
+                final isVi = strings.language == AppLanguage.vi;
+                final ytmSession =
+                    favRef.watch(ytmAccountProvider).asData?.value;
+                final isYtmSignedIn =
+                    hasYtmOrigin && ytmSession != null && ytmSession.isValid;
+                final bool isFavorite;
+                if (isYtmSignedIn) {
+                  isFavorite = ytmVideoId != null &&
+                      favRef.watch(ytmLikedStatusProvider).contains(ytmVideoId);
+                } else {
+                  isFavorite =
+                      favRef.watch(isSongFavoriteProvider(song.id)).value ??
+                          false;
+                }
+                return ListTile(
+                  leading: Icon(
+                    isFavorite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    color: isFavorite ? const Color(0xFF1DB954) : null,
+                  ),
+                  title: Text(
+                    isFavorite
+                        ? (isVi ? 'Đã thích' : 'Liked')
+                        : strings.favorites,
+                  ),
                   onTap: () {
                     Navigator.pop(ctx);
-                    _startRadioFromSong(context, playerSvc, song);
+                    _toggleFavorite(song);
                   },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.auto_awesome_rounded),
-                  title: Text(strings.relatedTracks),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _showRelatedTracksSheet(context, playerSvc, song);
-                  },
-                ),
-              ],
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.playlist_add_rounded),
+              title: Text(strings.addToPlaylist),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showAddToPlaylistBottomSheet(
+                  context,
+                  ref,
+                  song,
+                  accentColor: accentColor,
+                );
+              },
+            ),
+            if (hasYtmOrigin)
               Consumer(
-                builder: (_, jamRef, _) {
-                  final jamSummary = jamRef.watch(
-                    jamProvider.select(
-                      (s) => (
-                        isActive: s.isActive,
-                        code: s.displayRoomCode,
-                        count: s.participantCount,
-                      ),
-                    ),
-                  );
+                builder: (_, dlRef, _) {
                   final isVi = strings.language == AppLanguage.vi;
+                  final downloadedIds = _isTestEnv
+                      ? const <String>{}
+                      : (dlRef.watch(downloadedSongIdsProvider).asData?.value ??
+                          const <String>{});
+                  final isDownloaded = !isYtm ||
+                      downloadedIds.contains(song.id) ||
+                      (ytmVideoId != null &&
+                          downloadedIds.contains('local_ytm_$ytmVideoId'));
                   return ListTile(
                     leading: Icon(
-                      Icons.group_rounded,
-                      color: jamSummary.isActive ? accentColor : null,
+                      isDownloaded
+                          ? Icons.check_circle_rounded
+                          : Icons.download_rounded,
+                      color: isDownloaded ? const Color(0xFF1DB954) : null,
                     ),
                     title: Text(
-                      isVi ? 'Nghe cùng nhau (Jam)' : 'Listen Together (Jam)',
+                      isDownloaded
+                          ? (isVi ? 'Đã tải xuống' : 'Downloaded')
+                          : strings.downloadLocal,
                     ),
-                    subtitle: jamSummary.isActive && jamSummary.code != null
-                        ? Text(
-                            isVi
-                                ? 'Phòng ${jamSummary.code} · ${jamSummary.count} người nghe'
-                                : 'Room ${jamSummary.code} · ${jamSummary.count} listeners',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          )
-                        : Text(
-                            isVi
-                                ? 'Đồng bộ phát nhạc theo thời gian thực'
-                                : 'Sync playback in real time',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      showJamSessionSheet(context);
-                    },
+                    onTap: isDownloaded
+                        ? null
+                        : () {
+                            Navigator.pop(ctx);
+                            unawaited(_downloadCurrentSong(context, song));
+                          },
                   );
                 },
               ),
+            if (hasYtmOrigin) ...[
               ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('Song Details'),
+                leading: const Icon(Icons.radio_rounded),
+                title: Text(strings.startRadio),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _pushRoute(
-                    context,
-                    '${AppRoutes.songDetails}?songId=${Uri.encodeComponent(song.id)}',
-                  );
+                  _startRadioFromSong(context, playerSvc, song);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.auto_awesome_rounded),
+                title: Text(strings.relatedTracks),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showRelatedTracksSheet(context, playerSvc, song);
                 },
               ),
             ],
-          ),
+            Consumer(
+              builder: (_, jamRef, _) {
+                final jamSummary = jamRef.watch(
+                  jamProvider.select(
+                    (s) => (
+                      isActive: s.isActive,
+                      code: s.displayRoomCode,
+                      count: s.participantCount,
+                    ),
+                  ),
+                );
+                final isVi = strings.language == AppLanguage.vi;
+                return ListTile(
+                  leading: Icon(
+                    Icons.group_rounded,
+                    color: jamSummary.isActive ? accentColor : null,
+                  ),
+                  title: Text(
+                    isVi ? 'Nghe cùng nhau (Jam)' : 'Listen Together (Jam)',
+                  ),
+                  subtitle: jamSummary.isActive && jamSummary.code != null
+                      ? Text(
+                          isVi
+                              ? 'Phòng ${jamSummary.code} · ${jamSummary.count} người nghe'
+                              : 'Room ${jamSummary.code} · ${jamSummary.count} listeners',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : Text(
+                          isVi
+                              ? 'Đồng bộ phát nhạc theo thời gian thực'
+                              : 'Sync playback in real time',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    showJamSessionSheet(context);
+                  },
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.info_outline_rounded),
+              title: Text(
+                strings.language == AppLanguage.vi
+                    ? 'Chi tiết bài hát'
+                    : 'Song Details',
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pushRoute(
+                  context,
+                  '${AppRoutes.songDetails}?songId=${Uri.encodeComponent(song.id)}',
+                );
+              },
+            ),
+          ],
         ),
       ),
     );
@@ -1980,6 +2164,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
+  Future<void> _downloadCurrentSong(BuildContext context, Song song) async {
+    if (!YouTubeMusicService.isYouTubeSong(song)) return;
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final localSong = await ref
+        .read(downloadProgressProvider.notifier)
+        .enqueueTrackDownload(song);
+    if (!mounted) return;
+    if (localSong != null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            strings.downloadedToLibrary.replaceFirst('{title}', song.title),
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _toggleFavorite(Song song) async {
     HapticFeedback.lightImpact();
     final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
@@ -2045,7 +2248,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     Song song,
   ) async {
     final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
-    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    final videoId = YtmLikedStateNotifier.videoIdForSong(song);
     if (videoId == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -2092,7 +2295,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     AudioPlayerService playerSvc,
     Song song,
   ) {
-    final videoId = YouTubeMusicService.extractVideoId(song.filePath);
+    final videoId = YtmLikedStateNotifier.videoIdForSong(song);
     if (videoId == null) return;
 
     showModalBottomSheet<void>(
@@ -2285,282 +2488,87 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
+  Future<void> _ensureSongPersisted(WidgetRef ref, Song song) async {
+    final songRepo = ref.read(songRepositoryProvider);
+    final existing = await songRepo.getSongById(song.id);
+    if (existing == null) {
+      await songRepo.upsertSongs([song]);
+    }
+  }
+
   void _showAddToPlaylistBottomSheet(
     BuildContext context,
     WidgetRef ref,
-    Song song,
-  ) {
+    Song song, {
+    Color? accentColor,
+  }) {
     final rootContext = context;
-    final isYtm = YouTubeMusicService.isYouTubeSong(song);
-    final videoId = isYtm ? YtmLikedStateNotifier.videoIdForSong(song) : null;
+    final videoId = YtmLikedStateNotifier.videoIdForSong(song);
+    final busyIds = <String>{};
 
-    showModalBottomSheet<void>(
+    _showLiquidGlassCenterDialog(
       context: context,
-      isScrollControlled: true,
+      glassKey: const ValueKey('player_playlist_glass_dialog'),
+      accentColor: accentColor,
       builder: (sheetContext) {
-        return Consumer(
-          builder: (sheetContext, ref, child) {
-            final playlistsAsync = ref.watch(playlistsProvider);
-            final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
-            final showYtmSection = isYtm &&
-                videoId != null &&
-                ytmSession != null &&
-                ytmSession.isValid;
+        return StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            return Consumer(
+              builder: (sheetContext, ref, child) {
+                final strings = ref.watch(appStringsProvider);
+                final isVi = strings.language == AppLanguage.vi;
+                final playlistsAsync = ref.watch(playlistsProvider);
+                final localMemberIds =
+                    ref.watch(songPlaylistIdsProvider(song.id)).asData?.value ??
+                        const <String>{};
+                final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
+                final showYtmSection = videoId != null &&
+                    ytmSession != null &&
+                    ytmSession.isValid;
+                final theme = Theme.of(sheetContext);
+                const checkedColor = Color(0xFF1DB954);
 
-            if (!showYtmSection) {
-              return playlistsAsync.when(
-                data: (playlists) {
-                  if (playlists.isEmpty) {
-                    return const SizedBox(
-                      height: 200,
-                      child: Center(child: Text('No playlists found.')),
-                    );
-                  }
-                  return SafeArea(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.all(16.0),
-                          child: Text(
-                            'Add to Playlist',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        Flexible(
-                          child: ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: playlists.length,
-                            itemBuilder: (ctx, index) {
-                              final playlist = playlists[index];
-                              return ListTile(
-                                leading: const Icon(Icons.playlist_play),
-                                title: Text(
-                                  playlist.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onTap: () async {
-                                  await ref
-                                      .read(playlistRepositoryProvider)
-                                      .addSongToPlaylist(playlist.id, song.id);
-                                  ref.invalidate(
-                                    playlistWithSongsProvider(playlist.id),
-                                  );
-                                  if (sheetContext.mounted) {
-                                    Navigator.of(sheetContext).pop();
-                                  }
-                                  if (rootContext.mounted) {
-                                    ScaffoldMessenger.of(rootContext)
-                                        .showSnackBar(
-                                      SnackBar(
-                                        content:
-                                            Text('Added to ${playlist.name}'),
-                                      ),
-                                    );
-                                  }
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                loading: () => const SizedBox(
-                  height: 200,
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-                error: (e, st) => SizedBox(
-                  height: 200,
-                  child: Center(
-                    child: Text(
-                      _friendlyError(
-                        e,
-                        ref.read(appStringsProvider).language == AppLanguage.vi,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            final ytmPlaylistsAsync = ref.watch(ytmUserPlaylistsProvider);
-            final theme = Theme.of(sheetContext);
-            final maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.75;
-
-            return SafeArea(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxHeight),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Column(
+                Widget buildLocalSection() {
+                  return Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                        child: Text(
-                          'Add to Playlist',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                      if (showYtmSection) ...[
+                        Divider(
+                          height: 16,
+                          color: Colors.white.withValues(alpha: 0.12),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                          child: Text(
+                            isVi ? 'Playlist trên máy' : 'Local Playlists',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                        child: Text(
-                          'YouTube Music Playlists',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      ),
+                      ],
                       ListTile(
                         leading: Icon(
                           Icons.add_circle_outline_rounded,
                           color: theme.colorScheme.primary,
                         ),
-                        title: const Text('Create YTM Playlist'),
-                        subtitle: const Text(
-                          'Create a new playlist and add this track',
+                        title: Text(
+                          isVi
+                              ? 'Tạo playlist trên máy'
+                              : 'Create Local Playlist',
                         ),
-                        onTap: () {
-                          Navigator.of(sheetContext).pop();
-                          _showCreateYtmPlaylistAndAddDialog(
-                            rootContext,
-                            ref,
-                            song,
-                            videoId,
-                          );
-                        },
-                      ),
-                      ytmPlaylistsAsync.when(
-                        loading: () => const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          child: Center(child: CircularProgressIndicator()),
+                        subtitle: Text(
+                          isVi
+                              ? 'Tạo playlist mới và thêm bài này'
+                              : 'Create a new playlist and add this track',
                         ),
-                        error: (e, _) => Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          child: Text(
-                            _friendlyError(
-                              e,
-                              ref.read(appStringsProvider).language ==
-                                  AppLanguage.vi,
-                            ),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                        data: (ytmPlaylists) {
-                          final editable = ytmPlaylists
-                              .where((p) => p.isEditable)
-                              .toList(growable: false);
-                          if (editable.isEmpty) {
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                'No editable YouTube Music playlists found.',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            );
-                          }
-                          return Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              for (final ytmPlaylist in editable)
-                                ListTile(
-                                  leading: ArtworkImage(
-                                    artworkPath: ytmPlaylist.thumbnailUrl,
-                                    size: 40,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  title: Text(
-                                    ytmPlaylist.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  subtitle: (ytmPlaylist.songCountText ??
-                                              ytmPlaylist.subtitle)
-                                          .isNotEmpty
-                                      ? Text(
-                                          ytmPlaylist.songCountText ??
-                                              ytmPlaylist.subtitle,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        )
-                                      : null,
-                                  onTap: () async {
-                                    try {
-                                      await ref
-                                          .read(ytmLibraryActionsProvider)
-                                          .addTracksToYtmPlaylist(
-                                            playlistId: ytmPlaylist.id,
-                                            videoIds: [videoId],
-                                          );
-                                      if (sheetContext.mounted) {
-                                        Navigator.of(sheetContext).pop();
-                                      }
-                                      if (rootContext.mounted) {
-                                        ScaffoldMessenger.of(rootContext)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              'Added to ${ytmPlaylist.title}',
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    } catch (e) {
-                                      if (rootContext.mounted) {
-                                        final isVi = ref
-                                                .read(appStringsProvider)
-                                                .language ==
-                                            AppLanguage.vi;
-                                        ScaffoldMessenger.of(rootContext)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              isVi
-                                                  ? 'Không thể thêm vào "${ytmPlaylist.title}". ${_friendlyError(e, true)}'
-                                                  : 'Could not add to "${ytmPlaylist.title}". ${_friendlyError(e, false)}',
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
-                                ),
-                            ],
-                          );
-                        },
-                      ),
-                      const Divider(height: 16),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                        child: Text(
-                          'Local Playlists',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                        onTap: () => _showCreateLocalPlaylistAndAddDialog(
+                          sheetContext,
+                          rootContext,
+                          ref,
+                          song,
                         ),
                       ),
                       playlistsAsync.when(
@@ -2574,11 +2582,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             vertical: 8,
                           ),
                           child: Text(
-                            _friendlyError(
-                              e,
-                              ref.read(appStringsProvider).language ==
-                                  AppLanguage.vi,
-                            ),
+                            _friendlyError(e, isVi),
+                            textAlign: TextAlign.center,
                           ),
                         ),
                         data: (playlists) {
@@ -2586,10 +2591,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             return Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
-                                vertical: 8,
+                                vertical: 12,
                               ),
                               child: Text(
-                                'No local playlists found.',
+                                isVi
+                                    ? 'Chưa có playlist trên máy nào.'
+                                    : 'No local playlists found.',
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
@@ -2607,27 +2614,95 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
+                                  trailing: busyIds
+                                          .contains('local_${playlist.id}')
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : (localMemberIds.contains(playlist.id)
+                                          ? Icon(
+                                              Icons.check_circle_rounded,
+                                              key: ValueKey(
+                                                'playlist_checked_${playlist.id}',
+                                              ),
+                                              color: checkedColor,
+                                            )
+                                          : Icon(
+                                              Icons.add_circle_outline_rounded,
+                                              color: theme
+                                                  .colorScheme.onSurfaceVariant,
+                                            )),
                                   onTap: () async {
-                                    await ref
-                                        .read(playlistRepositoryProvider)
-                                        .addSongToPlaylist(
+                                    final busyKey = 'local_${playlist.id}';
+                                    if (busyIds.contains(busyKey)) return;
+                                    final isInPlaylist =
+                                        localMemberIds.contains(playlist.id);
+                                    setSheetState(() => busyIds.add(busyKey));
+                                    try {
+                                      final playlistRepo =
+                                          ref.read(playlistRepositoryProvider);
+                                      if (isInPlaylist) {
+                                        await playlistRepo
+                                            .removeSongFromPlaylistByIds(
+                                          playlist.id,
+                                          [
+                                            song.id,
+                                            ...alternateSongIdsFor(song.id),
+                                          ],
+                                        );
+                                      } else {
+                                        await _ensureSongPersisted(ref, song);
+                                        await playlistRepo.addSongToPlaylist(
                                           playlist.id,
                                           song.id,
                                         );
-                                    ref.invalidate(
-                                      playlistWithSongsProvider(playlist.id),
-                                    );
-                                    if (sheetContext.mounted) {
-                                      Navigator.of(sheetContext).pop();
-                                    }
-                                    if (rootContext.mounted) {
-                                      ScaffoldMessenger.of(rootContext)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content:
-                                              Text('Added to ${playlist.name}'),
-                                        ),
+                                      }
+                                      ref.invalidate(
+                                        songPlaylistIdsProvider(song.id),
                                       );
+                                      ref.invalidate(
+                                        playlistWithSongsProvider(playlist.id),
+                                      );
+                                      ref.invalidate(
+                                        playlistSongCountProvider(playlist.id),
+                                      );
+                                      if (rootContext.mounted) {
+                                        ScaffoldMessenger.of(rootContext)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              isInPlaylist
+                                                  ? (isVi
+                                                      ? 'Đã xóa khỏi "${playlist.name}"'
+                                                      : 'Removed from "${playlist.name}"')
+                                                  : (isVi
+                                                      ? 'Đã thêm vào "${playlist.name}"'
+                                                      : 'Added to "${playlist.name}"'),
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (rootContext.mounted) {
+                                        ScaffoldMessenger.of(rootContext)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              _friendlyError(e, isVi),
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } finally {
+                                      if (sheetContext.mounted) {
+                                        setSheetState(
+                                          () => busyIds.remove(busyKey),
+                                        );
+                                      }
                                     }
                                   },
                                 ),
@@ -2636,14 +2711,410 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         },
                       ),
                     ],
-                  ),
-                ),
-              ),
+                  );
+                }
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                isVi ? 'Thêm vào playlist' : 'Add to Playlist',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.of(sheetContext).pop(),
+                              child: Text(isVi ? 'Xong' : 'Done'),
+                            ),
+                          ],
+                        ),
+                      ),
+                          if (showYtmSection) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                              child: Text(
+                                isVi
+                                    ? 'Playlist YouTube Music'
+                                    : 'YouTube Music Playlists',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                            ),
+                            ListTile(
+                              leading: Icon(
+                                Icons.add_circle_outline_rounded,
+                                color: theme.colorScheme.primary,
+                              ),
+                              title: Text(
+                                isVi
+                                    ? 'Tạo playlist YTM'
+                                    : 'Create YTM Playlist',
+                              ),
+                              subtitle: Text(
+                                isVi
+                                    ? 'Tạo playlist mới và thêm bài này'
+                                    : 'Create a new playlist and add this track',
+                              ),
+                              onTap: () {
+                                Navigator.of(sheetContext).pop();
+                                _showCreateYtmPlaylistAndAddDialog(
+                                  rootContext,
+                                  ref,
+                                  song,
+                                  videoId,
+                                );
+                              },
+                            ),
+                            ref.watch(ytmUserPlaylistsProvider).when(
+                                  loading: () => const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 16),
+                                    child: Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                  ),
+                                  error: (e, _) => Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 8,
+                                    ),
+                                    child: Text(
+                                      _friendlyError(e, isVi),
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: theme.colorScheme.error,
+                                      ),
+                                    ),
+                                  ),
+                                  data: (ytmPlaylists) {
+                                    final editable = ytmPlaylists
+                                        .where((p) => p.isEditable)
+                                        .toList(growable: false);
+                                    if (editable.isEmpty) {
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 16,
+                                          vertical: 8,
+                                        ),
+                                        child: Text(
+                                          isVi
+                                              ? 'Không có playlist YouTube Music nào có thể chỉnh sửa.'
+                                              : 'No editable YouTube Music playlists found.',
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                            color: theme
+                                                .colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        for (final ytmPlaylist in editable)
+                                          Consumer(
+                                            builder: (rowCtx, rowRef, _) {
+                                              final tracksAsync = rowRef.watch(
+                                                ytmPlaylistTracksProvider(
+                                                  ytmPlaylist.browseId,
+                                                ),
+                                              );
+                                              final tracks =
+                                                  tracksAsync.asData?.value;
+                                              final isInYtmPlaylist = tracks !=
+                                                      null &&
+                                                  tracks.any(
+                                                    (t) =>
+                                                        YtmLikedStateNotifier
+                                                            .videoIdForSong(
+                                                          t,
+                                                        ) ==
+                                                        videoId,
+                                                  );
+                                              final busyKey =
+                                                  'ytm_${ytmPlaylist.id}';
+                                              final isBusy =
+                                                  busyIds.contains(busyKey);
+                                              Widget trailing;
+                                              if (isBusy) {
+                                                trailing = const SizedBox(
+                                                  width: 18,
+                                                  height: 18,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                  ),
+                                                );
+                                              } else if (isInYtmPlaylist) {
+                                                trailing = Icon(
+                                                  Icons.check_circle_rounded,
+                                                  key: ValueKey(
+                                                    'ytm_playlist_checked_${ytmPlaylist.id}',
+                                                  ),
+                                                  color: checkedColor,
+                                                );
+                                              } else if (tracksAsync
+                                                      .isLoading &&
+                                                  tracks == null) {
+                                                trailing = const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 1.5,
+                                                  ),
+                                                );
+                                              } else {
+                                                trailing = Icon(
+                                                  Icons
+                                                      .add_circle_outline_rounded,
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                );
+                                              }
+                                              return ListTile(
+                                                leading: ArtworkImage(
+                                                  artworkPath:
+                                                      ytmPlaylist.thumbnailUrl,
+                                                  size: 40,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                title: Text(
+                                                  ytmPlaylist.title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                                subtitle: (ytmPlaylist
+                                                                .songCountText ??
+                                                            ytmPlaylist
+                                                                .subtitle)
+                                                        .isNotEmpty
+                                                    ? Text(
+                                                        ytmPlaylist
+                                                                .songCountText ??
+                                                            ytmPlaylist
+                                                                .subtitle,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                      )
+                                                    : null,
+                                                trailing: trailing,
+                                                onTap: () async {
+                                                  if (isBusy) return;
+                                                  setSheetState(
+                                                    () => busyIds.add(busyKey),
+                                                  );
+                                                  try {
+                                                    final actions = rowRef.read(
+                                                      ytmLibraryActionsProvider,
+                                                    );
+                                                    if (isInYtmPlaylist) {
+                                                      await actions
+                                                          .removeTrackFromYtmPlaylist(
+                                                        playlistId:
+                                                            ytmPlaylist.id,
+                                                        videoId: videoId,
+                                                      );
+                                                    } else {
+                                                      await actions
+                                                          .addTracksToYtmPlaylist(
+                                                        playlistId:
+                                                            ytmPlaylist.id,
+                                                        videoIds: [videoId],
+                                                      );
+                                                    }
+                                                    rowRef.invalidate(
+                                                      ytmPlaylistTracksProvider(
+                                                        ytmPlaylist.browseId,
+                                                      ),
+                                                    );
+                                                    if (rootContext.mounted) {
+                                                      ScaffoldMessenger.of(
+                                                        rootContext,
+                                                      ).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            isInYtmPlaylist
+                                                                ? (isVi
+                                                                    ? 'Đã xóa khỏi "${ytmPlaylist.title}"'
+                                                                    : 'Removed from "${ytmPlaylist.title}"')
+                                                                : (isVi
+                                                                    ? 'Đã thêm vào "${ytmPlaylist.title}"'
+                                                                    : 'Added to "${ytmPlaylist.title}"'),
+                                                          ),
+                                                        ),
+                                                      );
+                                                    }
+                                                  } catch (e) {
+                                                    if (rootContext.mounted) {
+                                                      ScaffoldMessenger.of(
+                                                        rootContext,
+                                                      ).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            isInYtmPlaylist
+                                                                ? (isVi
+                                                                    ? 'Không thể xóa khỏi "${ytmPlaylist.title}". ${_friendlyError(e, true)}'
+                                                                    : 'Could not remove from "${ytmPlaylist.title}". ${_friendlyError(e, false)}')
+                                                                : (isVi
+                                                                    ? 'Không thể thêm vào "${ytmPlaylist.title}". ${_friendlyError(e, true)}'
+                                                                    : 'Could not add to "${ytmPlaylist.title}". ${_friendlyError(e, false)}'),
+                                                          ),
+                                                        ),
+                                                      );
+                                                    }
+                                                  } finally {
+                                                    if (sheetContext.mounted) {
+                                                      setSheetState(
+                                                        () => busyIds
+                                                            .remove(busyKey),
+                                                      );
+                                                    }
+                                                  }
+                                                },
+                                              );
+                                            },
+                                          ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                          ],
+                          buildLocalSection(),
+                        ],
+                      ),
+                    );
+              },
             );
           },
         );
       },
     );
+  }
+
+  Future<void> _showCreateLocalPlaylistAndAddDialog(
+    BuildContext sheetContext,
+    BuildContext rootContext,
+    WidgetRef ref,
+    Song song,
+  ) async {
+    final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
+    final nameController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    var isSubmitting = false;
+
+    try {
+      await showDialog<void>(
+        context: sheetContext,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            return AlertDialog(
+              title: Text(
+                isVi ? 'Tạo playlist trên máy' : 'Create Local Playlist',
+              ),
+              content: Form(
+                key: formKey,
+                child: TextFormField(
+                  controller: nameController,
+                  autofocus: true,
+                  enabled: !isSubmitting,
+                  decoration: InputDecoration(
+                    labelText: isVi ? 'Tên playlist' : 'Playlist Name',
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return isVi
+                          ? 'Vui lòng nhập tên playlist'
+                          : 'Please enter a playlist name';
+                    }
+                    return null;
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(),
+                  child: Text(isVi ? 'Hủy' : 'Cancel'),
+                ),
+                FilledButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setDialogState(() => isSubmitting = true);
+                          final name = nameController.text.trim();
+                          try {
+                            await _ensureSongPersisted(ref, song);
+                            final playlistRepo =
+                                ref.read(playlistRepositoryProvider);
+                            final id =
+                                await playlistRepo.createPlaylist(name: name);
+                            await playlistRepo.addSongToPlaylist(id, song.id);
+                            ref.invalidate(playlistsProvider);
+                            ref.invalidate(songPlaylistIdsProvider(song.id));
+                            ref.invalidate(playlistWithSongsProvider(id));
+                            ref.invalidate(playlistSongCountProvider(id));
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                            if (rootContext.mounted) {
+                              ScaffoldMessenger.of(rootContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    isVi
+                                        ? 'Đã tạo "$name" và thêm "${song.title}"'
+                                        : 'Created "$name" and added "${song.title}"',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (dialogContext.mounted) {
+                              setDialogState(() => isSubmitting = false);
+                            }
+                            if (rootContext.mounted) {
+                              ScaffoldMessenger.of(rootContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(_friendlyError(e, isVi)),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  child: isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(isVi ? 'Tạo' : 'Create'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      nameController.dispose();
+    }
   }
 
   Future<void> _showCreateYtmPlaylistAndAddDialog(

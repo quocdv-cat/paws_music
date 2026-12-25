@@ -10,6 +10,25 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.1+22] — 2026-12-25
+
+### Fixed & Improved
+- **PlayerScreen Centered Liquid Glass Dialogs & Controls:**
+  - Replaced `Icons.smart_display_outlined` with `Icons.more_horiz_rounded` for the Player `More` button.
+  - Converted the Track Info `+` button into **Add to Playlist** (shows green `#1DB954` checkmarks for playlists containing the song across both **YouTube Music Playlists** and **Local Playlists**, with live add/remove toggling and `Done` button; supports `ytm_` and `local_ytm_` IDs seamlessly).
+  - Moved **Favorites / Liked Music** and added **Download to Library / Downloaded** status inside the **More** menu.
+  - Converted both **More** and **Add to Playlist** popups into centered **Liquid Glass** dialogs (`GlassContainer`, `blurOverride: 24`, rounded `28dp`, soft ambient shadow, fade/scale animation with Reduce Motion support).
+- **App-Level Fast Chunked Downloads:**
+  - Moved single-track and playlist download execution to `DownloadProgressNotifier` (`enqueueTrackDownload` / `enqueuePlaylistDownload` on app-scoped `Ref`) so downloads survive leaving `PlayerScreen`, `YtmPlaylistDetailScreen`, or `ExploreScreen` and always persist to SQLite.
+  - Added `1 MB` bounded `Range: bytes=start-end` chunked downloading for `googlevideo.com` streams `> 1 MB` (eliminating YouTube CDN single-GET throttling, speeding downloads from ~90s/track to ~1–1.5s/track).
+  - Added `DownloadProgressPill` inside `PlayerScreen` and `YtmPlaylistDetailScreen`, removed redundant `"Downloading..."` SnackBar overlap on `PlayerScreen`, matched `local_ytm_<videoId>` to skip already-downloaded songs, and enabled tapping the spinning Download All button (with stop icon) to cancel an active playlist batch.
+  - Fixed offline track duration (`0:00` → `approxDurationMs` / `lengthSeconds`) and upgraded `lh3.googleusercontent.com` / `yt3.ggpht.com` offline artwork downloads to `544×544` with fallback.
+- **Offline YTM Parity & Polish:**
+  - Extended `YtmLikedStateNotifier.videoIdForSong` to recognize `local_ytm_<videoId>` so downloaded tracks retain **YouTube Music Playlists**, **Start Radio**, **Related**, and **Downloaded** status in Player dialogs.
+  - Fixed `"1 songs"` → `"1 song"` / `"1 bài hát"` pluralization on the Library `Downloaded songs` card.
+
+---
+
 ## [2.0.0+21] — 2026-12-25
 
 ### Added

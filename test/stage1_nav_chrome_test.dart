@@ -87,7 +87,7 @@ void main() {
 
     test('AppRoutes defines ytmPlaylist and AppConstants defines appVersion', () {
       expect(AppRoutes.ytmPlaylist, '/ytm-playlist');
-      expect(AppConstants.appVersion, '2.0.0');
+      expect(AppConstants.appVersion, '2.0.1');
     });
 
     testWidgets('AppRouter ytmPlaylist route handles null extra safely',
@@ -434,7 +434,9 @@ void main() {
       );
 
       // Verify header & pill action circle buttons have >= 48x48 hit target.
-      for (final tooltip in ['Close', 'Jam', 'More options', 'Start Radio', 'Favorites']) {
+      expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.smart_display_outlined), findsNothing);
+      for (final tooltip in ['Close', 'Jam', 'More options', 'Start Radio', 'Add to Playlist']) {
         final btn = find.byTooltip(tooltip);
         expect(btn, findsOneWidget, reason: 'missing button "$tooltip"');
         final size = tester.getSize(btn);

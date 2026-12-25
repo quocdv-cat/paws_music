@@ -65,6 +65,27 @@ final playlistSongCountProvider = FutureProvider.family<int, String>((ref, playl
   return repository.getPlaylistSongCount(playlistId);
 });
 
+/// Returns alternate IDs representing the same YouTube track across online
+/// (`ytm_<videoId>`) and offline downloaded (`local_ytm_<videoId>`) records.
+List<String> alternateSongIdsFor(String songId) {
+  if (songId.startsWith('ytm_') && songId.length > 4) {
+    return ['local_ytm_${songId.substring(4)}'];
+  }
+  if (songId.startsWith('local_ytm_') && songId.length > 10) {
+    return ['ytm_${songId.substring(10)}'];
+  }
+  return const <String>[];
+}
+
+final songPlaylistIdsProvider =
+    FutureProvider.family<Set<String>, String>((ref, songId) async {
+  final repository = ref.watch(playlistRepositoryProvider);
+  return repository.getPlaylistIdsContainingSong(
+    songId,
+    alternateSongIds: alternateSongIdsFor(songId),
+  );
+});
+
 // ==================== Recently Played Providers ====================
 
 final historyRepositoryProvider = Provider<HistoryRepository>((ref) {

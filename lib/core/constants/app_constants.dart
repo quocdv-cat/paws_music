@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 abstract final class AppConstants {
-  static const String appVersion = '2.0.0';
+  static const String appVersion = '2.0.1';
 }
 
 abstract final class AppRoutes {

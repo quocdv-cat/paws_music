@@ -13,8 +13,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
 import '../../core/utils/user_friendly_error.dart';
 import '../../models/song.dart';
-import '../../providers/database_provider.dart';
-import '../../providers/discovery_provider.dart';
+import '../../providers/download_progress_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
@@ -22,6 +21,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../repositories/playlist_repository.dart';
 import '../../widgets/artwork_image.dart';
+import '../../widgets/download_progress_pill.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/mini_player.dart';
@@ -353,7 +353,6 @@ class _YtmPlaylistDetailScreenState
   List<Song>? _optimisticOrder;
   bool _isReordering = false;
   bool _isDownloadingAll = false;
-  YouTubeCancelToken? _batchDownloadCancelToken;
 
   bool get _isLikedMusicPlaylist {
     final id = widget.playlist.id.trim().toUpperCase();
@@ -533,126 +532,68 @@ class _YtmPlaylistDetailScreenState
 
   @override
   void dispose() {
-    _batchDownloadCancelToken?.cancel();
-    _batchDownloadCancelToken = null;
     super.dispose();
   }
 
   Future<void> _downloadTrack(Song song) async {
     if (!YouTubeMusicService.isYouTubeSong(song)) return;
     final strings = ref.read(appStringsProvider);
-    try {
-      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
-      final localSong = await ref
-          .read(youtubeBackendProvider)
-          .downloadToLocal(song, quality: quality);
-      await ref.read(songRepositoryProvider).upsertSongs([localSong]);
-      _invalidateLibraryAfterDownload();
-      if (mounted) {
-        setState(() {
-          _sessionDownloadedIds.add(song.id);
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              strings.downloadedToLibrary.replaceFirst('{title}', song.title),
-            ),
+    final localSong = await ref
+        .read(downloadProgressProvider.notifier)
+        .enqueueTrackDownload(song);
+    if (!mounted) return;
+    if (localSong != null) {
+      setState(() {
+        _sessionDownloadedIds.add(song.id);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            strings.downloadedToLibrary.replaceFirst('{title}', song.title),
           ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        final friendly = UserFriendlyError.format(e, language: strings.language);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              strings.downloadFailed.replaceFirst('{error}', friendly),
-            ),
-          ),
-        );
-      }
+        ),
+      );
     }
   }
 
   Future<void> _downloadAllTracks(List<Song> songs) async {
-    if (_isDownloadingAll) return;
+    final notifier = ref.read(downloadProgressProvider.notifier);
+    final playlistKey = widget.playlist.browseId;
+    if (_isDownloadingAll || notifier.isPlaylistDownloading(playlistKey)) {
+      notifier.cancelPlaylistDownload(playlistKey);
+      return;
+    }
     final strings = ref.read(appStringsProvider);
-    final ytmTracks = songs
-        .where(
-          (s) =>
-              YouTubeMusicService.isYouTubeSong(s) &&
-              !_sessionDownloadedIds.contains(s.id),
-        )
-        .toList();
-
-    if (ytmTracks.isEmpty) {
-      if (mounted) {
+    setState(() => _isDownloadingAll = true);
+    try {
+      final result = await notifier.enqueuePlaylistDownload(
+        songs,
+        playlistKey: playlistKey,
+      );
+      if (!mounted) return;
+      if (result.total == 0 && !result.cancelled) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(strings.playlistAllDownloaded)),
         );
+        return;
       }
-      return;
-    }
-
-    final cancelToken = YouTubeCancelToken();
-    _batchDownloadCancelToken?.cancel();
-    _batchDownloadCancelToken = cancelToken;
-    setState(() => _isDownloadingAll = true);
-    var successCount = 0;
-    try {
-      final backend = ref.read(youtubeBackendProvider);
-      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
-      final songRepo = ref.read(songRepositoryProvider);
-      for (final track in ytmTracks) {
-        if (cancelToken.isCancelled || !mounted) break;
-        try {
-          final localSong = await backend.downloadToLocal(
-            track,
-            quality: quality,
-            cancelToken: cancelToken,
-          );
-          await songRepo.upsertSongs([localSong]);
-          successCount++;
-          if (mounted) {
-            setState(() {
-              _sessionDownloadedIds.add(track.id);
-            });
-          }
-        } on YouTubeCancelledException {
-          break;
-        } catch (_) {
-          // Continue downloading remaining tracks even if one fails.
-        }
-      }
-      if (successCount > 0) {
-        _invalidateLibraryAfterDownload();
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              successCount > 0
-                  ? strings.playlistDownloadedProgress
-                      .replaceFirst('{done}', '$successCount')
-                      .replaceFirst('{total}', '${ytmTracks.length}')
-                  : strings.playlistDownloadAllFailed,
-            ),
+      if (result.cancelled) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.done > 0
+                ? strings.playlistDownloadedProgress
+                    .replaceFirst('{done}', '${result.done}')
+                    .replaceFirst('{total}', '${result.total}')
+                : strings.playlistDownloadAllFailed,
           ),
-        );
-      }
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _isDownloadingAll = false);
       }
     }
-  }
-
-  void _invalidateLibraryAfterDownload() {
-    invalidateLibrarySongLists(ref);
-    ref.invalidate(albumsListProvider);
-    ref.invalidate(artistsListProvider);
-    ref.invalidate(homeScreenDataProvider);
-    ref.invalidate(storageStatsProvider);
   }
 
   Future<void> _playNextAll(List<Song> songs) async {
@@ -1161,7 +1102,14 @@ class _HeroPlaylistDetailViewState
 
   bool _isSongDownloaded(Song song) {
     if (!YouTubeMusicService.isYouTubeSong(song)) return true;
-    return widget.downloadedSongIds.contains(song.id);
+    if (widget.downloadedSongIds.contains(song.id)) return true;
+    final vid = YouTubeMusicService.extractVideoId(song.filePath) ??
+        (song.id.startsWith('ytm_') && song.id.length > 4
+            ? song.id.substring(4)
+            : null);
+    return vid != null &&
+        vid.isNotEmpty &&
+        widget.downloadedSongIds.contains('local_ytm_$vid');
   }
 
   @override
@@ -1248,7 +1196,13 @@ class _HeroPlaylistDetailViewState
               left: 0,
               right: 0,
               bottom: bottomPadding + 6,
-              child: const MiniPlayer(),
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DownloadProgressPill(),
+                  MiniPlayer(),
+                ],
+              ),
             ),
           ],
         ),
@@ -1429,7 +1383,11 @@ class _HeroPlaylistDetailViewState
                 icon: Icons.arrow_circle_down_outlined,
                 size: 48,
                 iconSize: 23,
-                tooltip: strings.playlistDownload,
+                tooltip: widget.isDownloadingAll
+                    ? (strings.language == AppLanguage.vi
+                        ? 'Hủy tải xuống'
+                        : 'Cancel download')
+                    : strings.playlistDownload,
                 fillColor: isDark
                     ? Colors.white.withValues(alpha: 0.12)
                     : Colors.black.withValues(alpha: 0.08),
@@ -1437,17 +1395,25 @@ class _HeroPlaylistDetailViewState
                     ? Colors.white.withValues(alpha: 0.14)
                     : Colors.black.withValues(alpha: 0.08),
                 iconColor: onBgColor,
-                onTap: widget.isDownloadingAll
-                    ? null
-                    : () => widget.onDownloadAll(songs),
+                onTap: () => widget.onDownloadAll(songs),
                 child: widget.isDownloadingAll
-                    ? SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: onBgColor,
-                        ),
+                    ? Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: onBgColor,
+                            ),
+                          ),
+                          Icon(
+                            Icons.stop_rounded,
+                            size: 12,
+                            color: onBgColor,
+                          ),
+                        ],
                       )
                     : null,
               ),

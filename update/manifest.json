@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "versionCode": 21,
-  "versionName": "2.0.0",
+  "versionCode": 22,
+  "versionName": "2.0.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.0/app-release.apk",
-  "sha256": "F447466DC1AA8B0D453B54C0CFF0838016DFFF831BA4A5797CB49E4781188095",
-  "fileSize": 83749751,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.1/app-release.apk",
+  "sha256": "B7CDF3FD6761642E7DC01DB3827C2091E5487CC4A9028DA372F086ACEAB935BC",
+  "fileSize": 83864427,
   "releaseDate": "2026-12-25",
   "expiresAt": "2027-03-25T00:00:00Z",
   "changelog": [
-    "Đồng bộ tab Mới & Radio với YouTube Music, bố cục responsive 2 cột cho màn hình ngang & NavigationRail",
-    "Liquid Glass thích ứng theo cấu hình máy (nhận diện chính xác flagship Tensor 6GB+), Material You Dynamic Color & Baseline Profiles",
-    "Listening Recap Stories 5 thẻ ngoại tuyến, YouTube Music Video kèm Android PiP và dọn gọn sqlite3_flutter_libs / on_audio_query_pluse",
-    "Việt hóa 100% Thống kê nghe nhạc & biểu đồ, tăng tương phản thanh trên màn hình Phát nhạc và hỗ trợ bộ cài split-ABI gọn nhẹ (~30MB)"
+    "Chuyển hộp thoại More (icon •••) và Add to Playlist sang hiệu ứng Liquid Glass nổi giữa màn hình",
+    "Nút + thêm vào playlist hiện tích xanh #1DB954 cho cả YouTube Music Playlists và Local Playlists, hỗ trợ đầy đủ bài đã tải offline",
+    "Tối ưu tải nhạc cực nhanh (chunk 1 MB cho googlevideo.com) và chạy cấp ứng dụng để rời màn hình không mất file tải về",
+    "Sửa thời lượng 0:00, nâng cấp ảnh bìa tải offline lên 544×544, cho phép bấm lại nút Download All để hủy và sửa '1 song'"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "FAH09vs6XwwvLxf4SF2+IHEI8SdqB7D+Q6veQRVRcjJmrliNStVtrINHelCxdlPWFYyL/CknycfvbD2BXZGTCA=="
+  "manifestSignature": "ibpvlDxUCG4EVj55dBCqiDGDqCAMSWbKJUCDzA+GYyilCHhUqUqZ5kehng6POYu+uwLUoGJ92+PU4msRUlhdAg=="
 }

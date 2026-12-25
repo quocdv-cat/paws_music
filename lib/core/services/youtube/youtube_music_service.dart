@@ -125,6 +125,7 @@ class ResolvedAudioStream {
     this.mimeType = 'audio/mp4',
     this.requiresProxy = false,
     this.loudnessDb,
+    this.durationMs = 0,
     this.expiresAt,
   });
 
@@ -136,6 +137,7 @@ class ResolvedAudioStream {
   final String mimeType;
   final bool requiresProxy;
   final double? loudnessDb;
+  final int durationMs;
   final DateTime? expiresAt;
 }
 
@@ -2155,6 +2157,7 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           requiresProxy: true,
           loudnessDb: loudnessDb,
+          durationMs: int.tryParse('${f['approxDurationMs'] ?? ''}') ?? 0,
           expiresAt: computeEffectiveStreamExpiry(
             resolvedUrl,
             expiresInSeconds: expiresInSeconds,
@@ -2329,6 +2332,7 @@ class YouTubeMusicService {
           mimeType: mimeBase,
           requiresProxy: true,
           loudnessDb: loudnessDb,
+          durationMs: int.tryParse('${f['approxDurationMs'] ?? ''}') ?? 0,
           expiresAt: computeEffectiveStreamExpiry(
             resolvedUrl,
             expiresInSeconds: expiresInSeconds,
@@ -2669,6 +2673,10 @@ class YouTubeMusicService {
         }
       }
 
+      final fallbackDurationMs =
+          (int.tryParse('${json['videoDetails']?['lengthSeconds'] ?? ''}') ??
+                  0) *
+              1000;
       return ResolvedAudioStream(
         url: rawUrl,
         format: format,
@@ -2678,6 +2686,8 @@ class YouTubeMusicService {
         mimeType: mimeBase,
         requiresProxy: true,
         loudnessDb: loudnessDb,
+        durationMs:
+            int.tryParse('${f['approxDurationMs'] ?? ''}') ?? fallbackDurationMs,
         expiresAt: computeEffectiveStreamExpiry(
           rawUrl,
           expiresInSeconds: expiresInSeconds,
@@ -2949,6 +2959,28 @@ class YouTubeMusicService {
     return deleted;
   }
 
+  @visibleForTesting
+  static String upgradeArtworkUrlForOffline(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority) return trimmed;
+    final host = uri.host.toLowerCase();
+    if (host != 'lh3.googleusercontent.com' && host != 'yt3.ggpht.com') {
+      return trimmed;
+    }
+    return trimmed.replaceFirstMapped(
+      RegExp(r'=w(\d+)-h(\d+)([^&\s]*)'),
+      (match) {
+        final w = int.tryParse(match.group(1) ?? '') ?? 0;
+        final suffix = match.group(3) ?? '';
+        if (w > 0 && w < 544) {
+          return '=w544-h544$suffix';
+        }
+        return match.group(0) ?? trimmed;
+      },
+    );
+  }
+
   Future<String?> _saveOfflineArtwork(
     String? rawUrl,
     String videoId,
@@ -2961,6 +2993,8 @@ class YouTubeMusicService {
     }
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
+    final upgradedUrl = upgradeArtworkUrlForOffline(url);
+    final upgradedUri = Uri.tryParse(upgradedUrl);
 
     final artDir = Directory(p.join(downloadsDir.path, 'art'));
     if (!await artDir.exists()) {
@@ -2973,22 +3007,29 @@ class YouTubeMusicService {
 
     final partFile = File('${targetFile.path}.part');
     await _safeDeleteFile(partFile);
-    try {
-      final resp = await _probeClient.get(uri).timeout(const Duration(seconds: 10));
-      if (resp.statusCode == 200 &&
-          resp.bodyBytes.isNotEmpty &&
-          resp.bodyBytes.length <= 5 * 1024 * 1024) {
-        await partFile.writeAsBytes(resp.bodyBytes, flush: true);
-        if (Platform.isWindows && await targetFile.exists()) {
-          await targetFile.delete();
+    final candidates = <Uri>[
+      if (upgradedUri != null && upgradedUrl != url) upgradedUri,
+      uri,
+    ];
+    for (final candidate in candidates) {
+      try {
+        final resp =
+            await _probeClient.get(candidate).timeout(const Duration(seconds: 10));
+        if (resp.statusCode == 200 &&
+            resp.bodyBytes.isNotEmpty &&
+            resp.bodyBytes.length <= 5 * 1024 * 1024) {
+          await partFile.writeAsBytes(resp.bodyBytes, flush: true);
+          if (Platform.isWindows && await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          await partFile.rename(targetFile.path);
+          return targetFile.path;
         }
-        await partFile.rename(targetFile.path);
-        return targetFile.path;
+      } catch (_) {
+        await _safeDeleteFile(partFile);
       }
-    } catch (_) {
-      await _safeDeleteFile(partFile);
     }
-    return url;
+    return upgradedUrl != url ? upgradedUrl : url;
   }
 
   Future<Song> downloadTrackToLocal(
@@ -3069,71 +3110,99 @@ class YouTubeMusicService {
               : 0,
         );
 
-        final req = http.Request('GET', Uri.parse(resolved.url));
-        req.headers.addAll(resolved.headers);
-        if (existingLen > 0) {
-          req.headers['Range'] = 'bytes=$existingLen-';
-        }
-        final resp = await _probeClient
-            .send(req)
-            .timeout(const Duration(seconds: 20));
-        cancelToken?.throwIfCancelled();
+        final resolvedUri = Uri.parse(resolved.url);
+        final isGoogleVideo =
+            resolvedUri.host.toLowerCase().endsWith('googlevideo.com');
+        const ytChunkSizeBytes = 1024 * 1024; // 1 MB bounded ranges beat CDN throttling
 
-        if (resp.statusCode == 200 || resp.statusCode == 206) {
-          final isResume = resp.statusCode == 206 && existingLen > 0;
-          final remainingLen =
-              (resp.contentLength != null && resp.contentLength! > 0)
-                  ? resp.contentLength!
-                  : 0;
-          final expectedTotal = isResume
-              ? (remainingLen > 0
-                  ? existingLen + remainingLen
-                  : resolved.contentLength)
-              : (remainingLen > 0 ? remainingLen : resolved.contentLength);
-
-          await _ensureDownloadStorageCapacity(
-            downloadsDir,
-            additionalBytesNeeded:
-                expectedTotal > existingLen ? expectedTotal - existingLen : 0,
-          );
+        // For googlevideo.com streams > 1 MB, fetch bounded Range chunks sequentially.
+        if (isGoogleVideo && resolved.contentLength > ytChunkSizeBytes) {
+          final totalBytes = resolved.contentLength;
+          var offset = (existingLen > 0 && existingLen < totalBytes)
+              ? existingLen
+              : 0;
+          if (offset == 0 && existingLen > 0) {
+            await _safeDeleteFile(partFile);
+          }
 
           IOSink? sink = partFile.openWrite(
-            mode: isResume ? FileMode.append : FileMode.write,
+            mode: offset > 0 ? FileMode.append : FileMode.write,
           );
-          var downloadedBytes = isResume ? existingLen : 0;
           try {
-            await for (final chunk
-                in resp.stream.timeout(const Duration(seconds: 30))) {
+            var activeSink = sink;
+            var fellBackToFallback = false;
+            while (offset < totalBytes) {
               cancelToken?.throwIfCancelled();
-              sink.add(chunk);
-              downloadedBytes += chunk.length;
-              if (onProgress != null && expectedTotal > 0) {
-                onProgress((downloadedBytes / expectedTotal).clamp(0.0, 1.0));
+              final chunkEnd = min(offset + ytChunkSizeBytes - 1, totalBytes - 1);
+              final req = http.Request('GET', resolvedUri);
+              req.headers.addAll(resolved.headers);
+              req.headers['Range'] = 'bytes=$offset-$chunkEnd';
+              final resp = await _probeClient
+                  .send(req)
+                  .timeout(const Duration(seconds: 20));
+              cancelToken?.throwIfCancelled();
+
+              if (resp.statusCode != 206 && resp.statusCode != 200) {
+                await resp.stream.drain<void>().catchError((_) {});
+                fellBackToFallback = true;
+                break;
+              }
+              final isFullBody = resp.statusCode == 200;
+              if (isFullBody && offset > 0) {
+                await activeSink.flush();
+                await activeSink.close();
+                activeSink = partFile.openWrite(mode: FileMode.write);
+                sink = activeSink;
+                offset = 0;
+              }
+              var chunkBytesRead = 0;
+              await for (final chunk
+                  in resp.stream.timeout(const Duration(seconds: 30))) {
+                cancelToken?.throwIfCancelled();
+                activeSink.add(chunk);
+                offset += chunk.length;
+                chunkBytesRead += chunk.length;
+                if (onProgress != null && totalBytes > 0) {
+                  onProgress((offset / totalBytes).clamp(0.0, 1.0));
+                }
+              }
+              if (chunkBytesRead == 0) {
+                throw const HttpException('Stalled download chunk');
+              }
+              if (isFullBody) {
+                break;
               }
             }
-            await sink.flush();
-            await sink.close();
+            if (!fellBackToFallback) {
+              await activeSink.flush();
+              await activeSink.close();
+              sink = null;
+              final actualSize = await _finalizePartFile(
+                partFile,
+                file,
+                expectedBytes: totalBytes,
+              );
+              final localArtPath = await _saveOfflineArtwork(
+                ytmSong.artworkPath,
+                videoId,
+                downloadsDir,
+              );
+              return ytmSong.copyWith(
+                id: 'local_ytm_$videoId',
+                duration: ytmSong.duration > 0
+                    ? ytmSong.duration
+                    : resolved.durationMs,
+                filePath: filePath,
+                fileName: '$videoId.$ext',
+                format: ext.toUpperCase(),
+                bitrate: resolved.bitrateKbps,
+                fileSize: actualSize,
+                artworkPath: localArtPath,
+                dateAdded: DateTime.now(),
+              );
+            }
+            await _safeCloseSink(sink);
             sink = null;
-            final actualSize = await _finalizePartFile(
-              partFile,
-              file,
-              expectedBytes: expectedTotal,
-            );
-            final localArtPath = await _saveOfflineArtwork(
-              ytmSong.artworkPath,
-              videoId,
-              downloadsDir,
-            );
-            return ytmSong.copyWith(
-              id: 'local_ytm_$videoId',
-              filePath: filePath,
-              fileName: '$videoId.$ext',
-              format: ext.toUpperCase(),
-              bitrate: resolved.bitrateKbps,
-              fileSize: actualSize,
-              artworkPath: localArtPath,
-              dateAdded: DateTime.now(),
-            );
           } on YouTubeCancelledException {
             await _safeCloseSink(sink);
             rethrow;
@@ -3142,8 +3211,86 @@ class YouTubeMusicService {
             await _safeDeleteFile(partFile);
             rethrow;
           }
+        } else {
+          final req = http.Request('GET', resolvedUri);
+          req.headers.addAll(resolved.headers);
+          if (existingLen > 0) {
+            req.headers['Range'] = 'bytes=$existingLen-';
+          }
+          final resp = await _probeClient
+              .send(req)
+              .timeout(const Duration(seconds: 20));
+          cancelToken?.throwIfCancelled();
+
+          if (resp.statusCode == 200 || resp.statusCode == 206) {
+            final isResume = resp.statusCode == 206 && existingLen > 0;
+            final remainingLen =
+                (resp.contentLength != null && resp.contentLength! > 0)
+                    ? resp.contentLength!
+                    : 0;
+            final expectedTotal = isResume
+                ? (remainingLen > 0
+                    ? existingLen + remainingLen
+                    : resolved.contentLength)
+                : (remainingLen > 0 ? remainingLen : resolved.contentLength);
+
+            await _ensureDownloadStorageCapacity(
+              downloadsDir,
+              additionalBytesNeeded:
+                  expectedTotal > existingLen ? expectedTotal - existingLen : 0,
+            );
+
+            IOSink? sink = partFile.openWrite(
+              mode: isResume ? FileMode.append : FileMode.write,
+            );
+            var downloadedBytes = isResume ? existingLen : 0;
+            try {
+              await for (final chunk
+                  in resp.stream.timeout(const Duration(seconds: 30))) {
+                cancelToken?.throwIfCancelled();
+                sink.add(chunk);
+                downloadedBytes += chunk.length;
+                if (onProgress != null && expectedTotal > 0) {
+                  onProgress((downloadedBytes / expectedTotal).clamp(0.0, 1.0));
+                }
+              }
+              await sink.flush();
+              await sink.close();
+              sink = null;
+              final actualSize = await _finalizePartFile(
+                partFile,
+                file,
+                expectedBytes: expectedTotal,
+              );
+              final localArtPath = await _saveOfflineArtwork(
+                ytmSong.artworkPath,
+                videoId,
+                downloadsDir,
+              );
+              return ytmSong.copyWith(
+                id: 'local_ytm_$videoId',
+                duration: ytmSong.duration > 0
+                    ? ytmSong.duration
+                    : resolved.durationMs,
+                filePath: filePath,
+                fileName: '$videoId.$ext',
+                format: ext.toUpperCase(),
+                bitrate: resolved.bitrateKbps,
+                fileSize: actualSize,
+                artworkPath: localArtPath,
+                dateAdded: DateTime.now(),
+              );
+            } on YouTubeCancelledException {
+              await _safeCloseSink(sink);
+              rethrow;
+            } catch (_) {
+              await _safeCloseSink(sink);
+              await _safeDeleteFile(partFile);
+              rethrow;
+            }
+          }
+          await resp.stream.drain<void>().catchError((_) {});
         }
-        await resp.stream.drain<void>().catchError((_) {});
       }
     } on YouTubeCancelledException {
       rethrow;

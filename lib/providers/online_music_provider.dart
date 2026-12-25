@@ -380,6 +380,9 @@ class YtmLikedStateNotifier extends Notifier<Set<String>> {
     if (song.id.startsWith('ytm_') && song.id.length > 4) {
       return song.id.substring(4);
     }
+    if (song.id.startsWith('local_ytm_') && song.id.length > 10) {
+      return song.id.substring(10);
+    }
     return null;
   }
 

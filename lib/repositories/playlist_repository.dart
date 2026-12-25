@@ -112,6 +112,40 @@ class PlaylistRepository {
         .go();
   }
 
+  /// Remove any matching song IDs (e.g. `ytm_<id>` / `local_ytm_<id>`) from playlist
+  Future<void> removeSongFromPlaylistByIds(
+    String playlistId,
+    Iterable<String> songIds,
+  ) async {
+    final ids = songIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return;
+    await (database.delete(database.playlistEntries)
+          ..where((e) =>
+              e.playlistId.equals(playlistId) &
+              e.songId.isIn(ids)))
+        .go();
+  }
+
+  /// Returns the set of local playlist IDs that contain [songId] or any [alternateSongIds].
+  Future<Set<String>> getPlaylistIdsContainingSong(
+    String songId, {
+    Iterable<String> alternateSongIds = const [],
+  }) async {
+    final ids = <String>{
+      if (songId.isNotEmpty) songId,
+      for (final alt in alternateSongIds)
+        if (alt.isNotEmpty) alt,
+    }.toList();
+    if (ids.isEmpty) return const <String>{};
+    final query = database.selectOnly(database.playlistEntries)
+      ..where(database.playlistEntries.songId.isIn(ids))
+      ..addColumns([database.playlistEntries.playlistId]);
+    final rows = await query.get();
+    return {
+      for (final row in rows) ?row.read(database.playlistEntries.playlistId),
+    };
+  }
+
   /// Reorder songs in playlist transactionally and normalize contiguous `0..N-1` positions.
   Future<void> reorderPlaylistSong(
     String playlistId,

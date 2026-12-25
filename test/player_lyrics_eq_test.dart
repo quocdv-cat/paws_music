@@ -380,13 +380,16 @@ void main() {
         expect(isTabPillActive('Now Playing'), isTrue);
         expect(find.text('OLED Sessions'), findsOneWidget);
 
-        // Toggle Favorite via Track Info pill (+) -> (check)
+        // Toggle Favorite via More options sheet
+        expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.smart_display_outlined), findsNothing);
         expect(find.byIcon(Icons.add_rounded), findsOneWidget);
-        await tester.tap(find.byTooltip('Favorites'));
+        await tester.tap(find.byTooltip('More options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Favorites'));
         await tester.pumpAndSettle();
         final updatedSong = await songRepo.getSongById('p2');
         expect(updatedSong?.isFavorite, isTrue);
-        expect(find.byIcon(Icons.check_rounded), findsOneWidget);
 
         // Tab 1: Lyrics Aa
         await tester.tap(find.byTooltip('Lyrics'));

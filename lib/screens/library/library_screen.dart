@@ -1411,7 +1411,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         deviceCards.add(
           _LibrarySquareCardData(
             title: strings.downloadedSongs,
-            subtitle: '$downloadedCount ${strings.songsLowerWord}',
+            subtitle: downloadedCount == 1
+                ? (strings.language == AppLanguage.vi ? '1 bài hát' : '1 song')
+                : '$downloadedCount ${strings.songsLowerWord}',
             cardColor: theme.colorScheme.secondaryContainer,
             icon: Icons.arrow_circle_down_outlined,
             iconColor: theme.colorScheme.onSecondaryContainer,

@@ -13,10 +13,8 @@ import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/song.dart';
 import '../../providers/database_provider.dart';
-import '../../providers/discovery_provider.dart';
 import '../../providers/download_progress_provider.dart';
 import '../../providers/library_provider.dart';
-import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
@@ -116,28 +114,13 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   Future<void> _downloadSong(Song song) async {
     if (_downloadingIds.contains(song.id)) return;
     final isVi = ref.read(appStringsProvider).language == AppLanguage.vi;
-    final progressNotifier = ref.read(downloadProgressProvider.notifier);
     setState(() => _downloadingIds.add(song.id));
-    progressNotifier.startDownload(song.id, song.title);
 
     try {
-      final quality = ref.read(audioPlayerServiceProvider).streamQuality;
-      final localSong = await ref.read(youtubeBackendProvider).downloadToLocal(
-            song,
-            quality: quality,
-            onProgress: (progress) {
-              progressNotifier.updateProgress(song.id, progress);
-            },
-          );
-      await ref.read(songRepositoryProvider).upsertSongs([localSong]);
-      invalidateLibrarySongLists(ref);
-      ref.invalidate(albumsListProvider);
-      ref.invalidate(artistsListProvider);
-      ref.invalidate(homeScreenDataProvider);
-      ref.invalidate(storageStatsProvider);
-      progressNotifier.completeDownload(song.id);
-
-      if (mounted) {
+      final localSong = await ref
+          .read(downloadProgressProvider.notifier)
+          .enqueueTrackDownload(song);
+      if (mounted && localSong != null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -146,14 +129,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                   : 'Downloaded "${song.title}" to Library',
             ),
           ),
-        );
-      }
-    } catch (e) {
-      final errMsg = formatYtmFeedError(e, isVi: isVi);
-      progressNotifier.failDownload(song.id, errMsg);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(errMsg)),
         );
       }
     } finally {
