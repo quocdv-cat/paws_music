@@ -10,6 +10,19 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.6+4027] — 2026-12-30
+
+**Verified CI Baseline (`1ce7c82`, [PR #24](https://github.com/quocdv-cat/paws_music/pull/24)):** `Android CI` [`#52749102706`](https://github.com/quocdv-cat/paws_music/actions/runs/52749102706) (`808` Flutter tests, `71.24%` coverage, `104` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52749102685`](https://github.com/quocdv-cat/paws_music/actions/runs/52749102685) (`9/9`), `Production Docs Policy` [`#52749102705`](https://github.com/quocdv-cat/paws_music/actions/runs/52749102705) | **CI Release APK & Ed25519 OTA Manifest:** Metadata (`app-release.apk` bytes/SHA-256 and signed `update/manifest.json`) will be synchronized in Phase B after `Android Release` publishes signed `v2.0.6` assets.
+
+### Fixed & Hardened
+- **Android 14 MediaSession Gate 2 Hotfixes ([PR #24](https://github.com/quocdv-cat/paws_music/pull/24)):**
+  - **Idempotent Native `KEYCODE_MEDIA_PLAY` & `KEYCODE_MEDIA_PAUSE` (`#1`):** Added `PawsMediaSessionBridge.kt` (registered via `PawsEngineServicesPlugin` with explicit `androidx.media:media:1.7.0` dependency and R8 keep rules in `proguard-rules.pro`) to intercept Android media-button dispatch before `audio_service 0.18.19` collapses `KEYCODE_MEDIA_PLAY` (`126`) and `KEYCODE_MEDIA_PAUSE` (`127`) into `onClick()`, keeping `KEYCODE_MEDIA_PLAY` strictly idempotent on `PLAYING` and `KEYCODE_MEDIA_PAUSE` strictly idempotent on `PAUSED` while preserving toggle semantics for `KEYCODE_MEDIA_PLAY_PAUSE` (`85`) and `KEYCODE_HEADSETHOOK` (`79`).
+  - **Bounded Local Missing-File Auto-Skip & Anti-Double-Skip Race Guard (`#6`/`#7`):** Subscribed `AudioPlayerService` to `_player.errorStream` alongside `_loadIndex` pre-flight missing-file checks so deleted local files (`ENOENT` / `FileNotFoundException` / ExoPlayer source errors) automatically advance to the next playable queue track instead of stranding playback in `ProcessingState.idle` (`state=NONE(0)`), bounded by `maxConsecutiveLocalLoadErrors = 5` (reset on successful load) and protected by `_loadGeneration` + `_autoSkipInFlight` + `_activeLoadInFlight` guards against concurrent/stale double-skips while preserving YTM expired-stream recovery (`B3`) and Android 14 `content://` URIs.
+  - **Clear Stale Android `MediaMetadata` on Sign-Out & Empty Queue (`#11`):** Added native `clearMediaMetadata()` in `PawsMediaSessionBridge.kt` (invoked from `PawsAudioHandler` when `mediaItem` clears to `null` on YTM sign-out or `clearQueue()`), ensuring `MediaSessionCompat.setMetadata(null)` clears residual track metadata without canceling unrelated `AudioService` handler messages.
+  - **Version Metadata Alignment:** Updated `SettingsScreen` fallback version display to read `AppConstants.appVersion` (`2.0.6`) and `AppConstants.appBuildNumber` (`4027`) in lockstep with `pubspec.yaml` while preferring native `PackageInfo` at runtime.
+
+---
+
 ## [2.0.5+4026] — 2026-12-30
 
 **Git Tag:** [`v2.0.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.5) (`784ff27`, `Android Release` [`#52710607096`](https://github.com/quocdv-cat/paws_music/actions/runs/52710607096)) | **Verified CI Baseline (`b8b0fd4`):** `Android CI` [`#52701132737`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132737) (`795` Flutter tests, `71.02%` coverage, `98` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52701132754`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132754) (`9/9`), `Production Docs Policy` [`#52701132876`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132876) | **CI Release APK (`app-release.apk`):** `84,388,803` bytes (`versionCode=4026`, `sha256: 4f8d11e9b7e7dd8ab5f02df5fd712ddf17abc960509325261b5ba6c805817683`, OTA `paws-ota-2026-01`, `expiresAt: 2027-03-30T00:00:00Z`)
