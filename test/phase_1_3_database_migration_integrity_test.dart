@@ -294,7 +294,7 @@ void _expectSongFieldsEqual(Song actual, Song expected, {String? reason}) {
 Future<void> _assertV3SchemaAndPragmas(AppDatabase db) async {
   final versionRow =
       await db.customSelect('PRAGMA user_version;').getSingle();
-  expect(versionRow.read<int>('user_version'), 3);
+  expect(versionRow.read<int>('user_version'), 4);
 
   final fkRow = await db.customSelect('PRAGMA foreign_keys;').getSingle();
   expect(fkRow.read<int>('foreign_keys'), 1);

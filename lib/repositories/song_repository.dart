@@ -93,6 +93,26 @@ class SongRepository {
     return '%$escaped%';
   }
 
+  static String _normalizeTag(String value, String defaultValue) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? defaultValue : trimmed;
+  }
+
+  static String normalizeTitle(String value) =>
+      _normalizeTag(value, 'Unknown Title');
+
+  static String normalizeArtist(String value) =>
+      _normalizeTag(value, 'Unknown Artist');
+
+  static String normalizeAlbum(String value) =>
+      _normalizeTag(value, 'Unknown Album');
+
+  static String normalizeAlbumArtist(String value) =>
+      _normalizeTag(value, 'Unknown Artist');
+
+  static String normalizeGenre(String value) =>
+      _normalizeTag(value, 'Unknown Genre');
+
   static bool _isDefaultTag(String value, String defaultValue) {
     final trimmed = value.trim();
     return trimmed.isEmpty ||
@@ -102,12 +122,12 @@ class SongRepository {
 
   static String _pickTag(String existing, String incoming, String defaultValue) {
     if (!_isDefaultTag(existing, defaultValue)) {
-      return existing;
+      return _normalizeTag(existing, defaultValue);
     }
     if (!_isDefaultTag(incoming, defaultValue)) {
-      return incoming;
+      return _normalizeTag(incoming, defaultValue);
     }
-    return existing.trim().isEmpty ? defaultValue : existing;
+    return _normalizeTag(existing, defaultValue);
   }
 
   Future<void> _deleteLyricsBestEffort(Iterable<String> songIds) async {
@@ -412,7 +432,17 @@ class SongRepository {
       for (final song in uniqueSongs) {
         final existing = existingById[song.id];
         if (existing == null) {
-          toInsert.add(song.toCompanion());
+          toInsert.add(
+            song
+                .copyWith(
+                  title: normalizeTitle(song.title),
+                  artist: normalizeArtist(song.artist),
+                  album: normalizeAlbum(song.album),
+                  albumArtist: normalizeAlbumArtist(song.albumArtist),
+                  genre: normalizeGenre(song.genre),
+                )
+                .toCompanion(),
+          );
           continue;
         }
 
@@ -502,13 +532,9 @@ class SongRepository {
   }
 
   Future<List<Song>> getSongsByAlbum(String albumName) async {
-    final trimmed = albumName.trim();
-    final key = trimmed.isEmpty ? 'Unknown Album' : trimmed;
+    final key = normalizeAlbum(albumName);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => key == 'Unknown Album'
-              ? (tbl.album.trim().equals('') |
-                  tbl.album.trim().equals('Unknown Album'))
-              : tbl.album.trim().equals(key))
+          ..where((tbl) => tbl.album.equals(key))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))
@@ -518,13 +544,9 @@ class SongRepository {
   }
 
   Future<List<Song>> getSongsByArtist(String artistName) async {
-    final trimmed = artistName.trim();
-    final key = trimmed.isEmpty ? 'Unknown Artist' : trimmed;
+    final key = normalizeArtist(artistName);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => key == 'Unknown Artist'
-              ? (tbl.artist.trim().equals('') |
-                  tbl.artist.trim().equals('Unknown Artist'))
-              : tbl.artist.trim().equals(key))
+          ..where((tbl) => tbl.artist.equals(key))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))
@@ -534,13 +556,9 @@ class SongRepository {
   }
 
   Future<List<Song>> getSongsByGenre(String genreName) async {
-    final trimmed = genreName.trim();
-    final key = trimmed.isEmpty ? 'Unknown Genre' : trimmed;
+    final key = normalizeGenre(genreName);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => key == 'Unknown Genre'
-              ? (tbl.genre.trim().equals('') |
-                  tbl.genre.trim().equals('Unknown Genre'))
-              : tbl.genre.trim().equals(key))
+          ..where((tbl) => tbl.genre.equals(key))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))
@@ -569,13 +587,9 @@ class SongRepository {
   }
 
   Future<List<Song>> getMostPlayedSongsByArtist(String artistName, {int limit = 5}) async {
-    final trimmed = artistName.trim();
-    final key = trimmed.isEmpty ? 'Unknown Artist' : trimmed;
+    final key = normalizeArtist(artistName);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => key == 'Unknown Artist'
-              ? (tbl.artist.trim().equals('') |
-                  tbl.artist.trim().equals('Unknown Artist'))
-              : tbl.artist.trim().equals(key))
+          ..where((tbl) => tbl.artist.equals(key))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.playCount, mode: OrderingMode.desc),
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
@@ -1386,11 +1400,15 @@ class SongRepository {
     await (database.update(database.musicSongs)..where((tbl) => tbl.id.equals(id)))
         .write(
       MusicSongsCompanion(
-        title: Value(title),
-        artist: Value(artist),
-        album: Value(album),
-        albumArtist: albumArtist != null ? Value(albumArtist) : const Value.absent(),
-        genre: genre != null ? Value(genre) : const Value.absent(),
+        title: Value(normalizeTitle(title)),
+        artist: Value(normalizeArtist(artist)),
+        album: Value(normalizeAlbum(album)),
+        albumArtist: albumArtist != null
+            ? Value(normalizeAlbumArtist(albumArtist))
+            : const Value.absent(),
+        genre: genre != null
+            ? Value(normalizeGenre(genre))
+            : const Value.absent(),
         year: year != null ? Value(year) : const Value.absent(),
         trackNumber: trackNumber != null ? Value(trackNumber) : const Value.absent(),
         discNumber: discNumber != null ? Value(discNumber) : const Value.absent(),

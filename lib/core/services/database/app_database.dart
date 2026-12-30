@@ -115,7 +115,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -125,9 +125,13 @@ class AppDatabase extends _$AppDatabase {
         },
         onUpgrade: (Migrator m, int from, int to) async {
           if (from < 3) {
-            await _migrateToV3WithCascadeForeignKeys();
+            await _migrateFromPreV3ToV4();
+          } else if (from < 4) {
+            await transaction(() async {
+              await _normalizeMetadataTagsV4();
+              await _createIndexes();
+            });
           }
-          await _createIndexes();
         },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON;');
@@ -137,7 +141,7 @@ class AppDatabase extends _$AppDatabase {
         },
       );
 
-  Future<void> _migrateToV3WithCascadeForeignKeys() async {
+  Future<void> _migrateFromPreV3ToV4() async {
     // SQLite ignores PRAGMA foreign_keys inside an active transaction, so
     // toggle it strictly outside the atomic migration transaction.
     await customStatement('PRAGMA foreign_keys = OFF;');
@@ -212,10 +216,32 @@ class AppDatabase extends _$AppDatabase {
         await customStatement(
           'ALTER TABLE playback_positions_new RENAME TO playback_positions;',
         );
+
+        await _normalizeMetadataTagsV4();
+        await _createIndexes();
       });
     } finally {
       await customStatement('PRAGMA foreign_keys = ON;');
     }
+  }
+
+  Future<void> _normalizeMetadataTagsV4() async {
+    const ws = 'char(32, 9, 10, 13)';
+    await customStatement('''
+      UPDATE music_songs
+      SET
+        title = CASE WHEN TRIM(title, $ws) = '' THEN 'Unknown Title' ELSE TRIM(title, $ws) END,
+        artist = CASE WHEN TRIM(artist, $ws) = '' THEN 'Unknown Artist' ELSE TRIM(artist, $ws) END,
+        album = CASE WHEN TRIM(album, $ws) = '' THEN 'Unknown Album' ELSE TRIM(album, $ws) END,
+        album_artist = CASE WHEN TRIM(album_artist, $ws) = '' THEN 'Unknown Artist' ELSE TRIM(album_artist, $ws) END,
+        genre = CASE WHEN TRIM(genre, $ws) = '' THEN 'Unknown Genre' ELSE TRIM(genre, $ws) END
+      WHERE
+        title <> CASE WHEN TRIM(title, $ws) = '' THEN 'Unknown Title' ELSE TRIM(title, $ws) END
+        OR artist <> CASE WHEN TRIM(artist, $ws) = '' THEN 'Unknown Artist' ELSE TRIM(artist, $ws) END
+        OR album <> CASE WHEN TRIM(album, $ws) = '' THEN 'Unknown Album' ELSE TRIM(album, $ws) END
+        OR album_artist <> CASE WHEN TRIM(album_artist, $ws) = '' THEN 'Unknown Artist' ELSE TRIM(album_artist, $ws) END
+        OR genre <> CASE WHEN TRIM(genre, $ws) = '' THEN 'Unknown Genre' ELSE TRIM(genre, $ws) END;
+    ''');
   }
 
   Future<void> _createIndexes() async {

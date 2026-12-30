@@ -513,11 +513,13 @@ class SettingsRepository {
 
     final albumCountQuery = await database.customSelect(
       'SELECT COUNT(DISTINCT album) as c FROM music_songs;',
+      readsFrom: {database.musicSongs},
     ).getSingle();
     final albumCount = albumCountQuery.read<int>('c');
 
     final artistCountQuery = await database.customSelect(
       'SELECT COUNT(DISTINCT artist) as c FROM music_songs;',
+      readsFrom: {database.musicSongs},
     ).getSingle();
     final artistCount = artistCountQuery.read<int>('c');
 

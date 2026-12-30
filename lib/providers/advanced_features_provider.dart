@@ -371,12 +371,12 @@ final detailedStatisticsProvider =
 
   final artistPlayRows = await db.customSelect(
     '''
-    SELECT TRIM(artist) AS k, SUM(play_count) AS plays
+    SELECT artist AS k, SUM(play_count) AS plays
     FROM music_songs
     WHERE play_count > 0
-      AND TRIM(artist) <> ''
-      AND TRIM(artist) <> 'Unknown Artist'
-    GROUP BY k
+      AND artist <> ''
+      AND artist <> 'Unknown Artist'
+    GROUP BY artist
     ORDER BY plays DESC
     ''',
     readsFrom: {db.musicSongs},
@@ -388,12 +388,12 @@ final detailedStatisticsProvider =
 
   final albumPlayRows = await db.customSelect(
     '''
-    SELECT TRIM(album) AS k, SUM(play_count) AS plays
+    SELECT album AS k, SUM(play_count) AS plays
     FROM music_songs
     WHERE play_count > 0
-      AND TRIM(album) <> ''
-      AND TRIM(album) <> 'Unknown Album'
-    GROUP BY k
+      AND album <> ''
+      AND album <> 'Unknown Album'
+    GROUP BY album
     ORDER BY plays DESC
     ''',
     readsFrom: {db.musicSongs},
