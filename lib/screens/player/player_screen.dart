@@ -51,6 +51,21 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.pipSupportedOverride,
   });
 
+  @visibleForTesting
+  static bool forceRenderBackdropInTest = false;
+
+  @visibleForTesting
+  static double resolveBackdropBlurSigma(
+    double backgroundBlurIntensity, {
+    required bool reduceMotion,
+  }) {
+    return AppMotion.resolveBackgroundBlur(
+      backgroundBlurIntensity,
+      baseBlur: 18.0,
+      reduceMotion: reduceMotion,
+    ).clamp(0.0, 27.0);
+  }
+
   final VideoStreamResolver? videoStreamResolver;
   final VideoControllerFactory? videoControllerFactory;
   final VideoSurfaceBuilder? videoSurfaceBuilder;
@@ -634,11 +649,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               });
             }
             final hasArtwork = heroArtworkPath != null;
-            final bgBlurSigma = AppMotion.resolveBackgroundBlur(
+            final bgBlurSigma = PlayerScreen.resolveBackdropBlurSigma(
               appearance.backgroundBlurIntensity,
-              baseBlur: 18.0,
               reduceMotion: reduceMotion,
-            ).clamp(0.0, 18.0);
+            );
             final showVideoMode =
                 _isVideoMode && YouTubeMusicService.isYouTubeSong(song);
             final showHeroArtwork = _activeTabIndex == 0 && !showVideoMode;
@@ -707,30 +721,49 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 ),
                               ),
                               if (hasArtwork &&
-                                  !_isTestEnv &&
-                                  bgBlurSigma > 0.0)
+                                  (!_isTestEnv ||
+                                      PlayerScreen.forceRenderBackdropInTest))
                                 Positioned.fill(
-                                  child: ImageFiltered(
-                                    imageFilter: ImageFilter.blur(
-                                      sigmaX: bgBlurSigma,
-                                      sigmaY: bgBlurSigma,
-                                      tileMode: TileMode.clamp,
-                                    ),
-                                    child: AnimatedArtworkSwitcher(
-                                      artworkKey: ValueKey(
-                                        'backdrop_art_${song.id}_${heroArtworkPath}_$_artworkRefreshVersion',
-                                      ),
-                                      artworkPath: heroArtworkPath,
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      fit: BoxFit.cover,
-                                      maxCacheDimension: 192,
-                                      duration: AppMotion.resolveDuration(
-                                        AppMotion.slow,
-                                        reduceMotion: reduceMotion,
-                                      ),
-                                    ),
-                                  ),
+                                  child: bgBlurSigma >
+                                          GlassContainer.minActiveBlurSigma
+                                      ? ImageFiltered(
+                                          key: const ValueKey(
+                                            'player_backdrop_blur_filter',
+                                          ),
+                                          imageFilter: ImageFilter.blur(
+                                            sigmaX: bgBlurSigma,
+                                            sigmaY: bgBlurSigma,
+                                            tileMode: TileMode.clamp,
+                                          ),
+                                          child: AnimatedArtworkSwitcher(
+                                            artworkKey: ValueKey(
+                                              'backdrop_art_${song.id}_${heroArtworkPath}_$_artworkRefreshVersion',
+                                            ),
+                                            artworkPath: heroArtworkPath,
+                                            width: double.infinity,
+                                            height: double.infinity,
+                                            fit: BoxFit.cover,
+                                            maxCacheDimension: 192,
+                                            duration: AppMotion.resolveDuration(
+                                              AppMotion.slow,
+                                              reduceMotion: reduceMotion,
+                                            ),
+                                          ),
+                                        )
+                                      : AnimatedArtworkSwitcher(
+                                          artworkKey: ValueKey(
+                                            'backdrop_art_${song.id}_${heroArtworkPath}_$_artworkRefreshVersion',
+                                          ),
+                                          artworkPath: heroArtworkPath,
+                                          width: double.infinity,
+                                          height: double.infinity,
+                                          fit: BoxFit.cover,
+                                          maxCacheDimension: 192,
+                                          duration: AppMotion.resolveDuration(
+                                            AppMotion.slow,
+                                            reduceMotion: reduceMotion,
+                                          ),
+                                        ),
                                 ),
                               if (appearance.animatedArtwork && !reduceMotion)
                                 Positioned.fill(
@@ -1933,7 +1966,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     child: GlassContainer(
                       key: glassKey,
                       borderRadius: BorderRadius.circular(28),
-                      blurOverride: 24.0,
                       tintColor: glassTint,
                       child: Material(
                         type: MaterialType.transparency,

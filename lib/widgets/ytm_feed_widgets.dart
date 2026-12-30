@@ -129,7 +129,6 @@ Future<void> showYtmAccountQuickSheet(
                 child: GlassContainer(
                   key: const ValueKey('ytm_account_liquid_glass_dialog'),
                   borderRadius: BorderRadius.circular(28),
-                  blurOverride: 24.0,
                   tintColor: glassTint,
                   child: Material(
                     type: MaterialType.transparency,

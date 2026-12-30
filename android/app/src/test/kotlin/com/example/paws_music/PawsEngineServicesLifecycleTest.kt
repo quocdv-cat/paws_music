@@ -118,6 +118,7 @@ class PawsEngineServicesLifecycleTest {
         val challengeSolver = CountingReleaser()
         val secureSession = CountingReleaser()
         val channels = CountingReleaser()
+        val networkHandoff = CountingReleaser()
         var createCount = 0
 
         val lifecycle = PawsEngineServicesLifecycle<String, String> {
@@ -128,7 +129,8 @@ class PawsEngineServicesLifecycleTest {
                 challengeSolverReleaser = challengeSolver,
                 secureSessionUnregister = secureSession,
                 channelsUnregister = channels,
-                mediaScanExecutor = Executors.newSingleThreadExecutor()
+                mediaScanExecutor = Executors.newSingleThreadExecutor(),
+                networkHandoffReleaser = networkHandoff
             )
         }
 
@@ -162,6 +164,7 @@ class PawsEngineServicesLifecycleTest {
             assertEquals(0, challengeSolver.releaseCount)
             assertEquals(0, secureSession.releaseCount)
             assertEquals(0, channels.releaseCount)
+            assertEquals(0, networkHandoff.releaseCount)
 
             // Background mediaScanExecutor (e.g. ReplayGainParser readContentHeader) MUST still accept tasks!
             assertFalse(bundle.mediaScanExecutor.isShutdown)
@@ -253,6 +256,7 @@ class PawsEngineServicesLifecycleTest {
         val challengeSolver = CountingReleaser()
         val secureSession = CountingReleaser()
         val channels = CountingReleaser()
+        val networkHandoff = CountingReleaser()
 
         val lifecycle = PawsEngineServicesLifecycle<String, String> {
             EngineServicesBundle(
@@ -261,7 +265,8 @@ class PawsEngineServicesLifecycleTest {
                 challengeSolverReleaser = challengeSolver,
                 secureSessionUnregister = secureSession,
                 channelsUnregister = channels,
-                mediaScanExecutor = Executors.newSingleThreadExecutor()
+                mediaScanExecutor = Executors.newSingleThreadExecutor(),
+                networkHandoffReleaser = networkHandoff
             )
         }
 
@@ -289,6 +294,7 @@ class PawsEngineServicesLifecycleTest {
         assertEquals(1, challengeSolver.releaseCount)
         assertEquals(1, secureSession.releaseCount)
         assertEquals(1, channels.releaseCount)
+        assertEquals(1, networkHandoff.releaseCount)
 
         // Repeated detach calls must be safe no-ops with zero double-release.
         lifecycle.onDetachedFromEngine()
@@ -303,6 +309,7 @@ class PawsEngineServicesLifecycleTest {
         assertEquals(1, challengeSolver.releaseCount)
         assertEquals(1, secureSession.releaseCount)
         assertEquals(1, channels.releaseCount)
+        assertEquals(1, networkHandoff.releaseCount)
     }
 
     @Test
@@ -312,6 +319,7 @@ class PawsEngineServicesLifecycleTest {
         val challengeSolver = CountingReleaser(RuntimeException("solver teardown boom"))
         val secureSession = CountingReleaser(RuntimeException("secure storage boom"))
         val channels = CountingReleaser(RuntimeException("channels boom"))
+        val networkHandoff = CountingReleaser(RuntimeException("network handoff boom"))
 
         val lifecycle = PawsEngineServicesLifecycle<String, String> {
             EngineServicesBundle(
@@ -320,7 +328,8 @@ class PawsEngineServicesLifecycleTest {
                 challengeSolverReleaser = challengeSolver,
                 secureSessionUnregister = secureSession,
                 channelsUnregister = channels,
-                mediaScanExecutor = Executors.newSingleThreadExecutor()
+                mediaScanExecutor = Executors.newSingleThreadExecutor(),
+                networkHandoffReleaser = networkHandoff
             )
         }
 
@@ -335,6 +344,7 @@ class PawsEngineServicesLifecycleTest {
         assertEquals(-1, bundle.audioEffectsManager.activeSessionId)
         assertTrue(bundle.mediaScanExecutor.isShutdown)
         assertEquals(1, channels.releaseCount)
+        assertEquals(1, networkHandoff.releaseCount)
         assertEquals(1, secureSession.releaseCount)
         assertEquals(1, effectsSuite.eq.releaseCount)
         assertEquals(1, mediaArtwork.releaseCount)

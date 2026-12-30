@@ -6,13 +6,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/animation/app_motion.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/services/device/device_tier_service.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
 import '../../core/utils/user_friendly_error.dart';
 import '../../models/song.dart';
+import '../../providers/device_tier_provider.dart';
 import '../../providers/download_progress_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
@@ -20,9 +23,11 @@ import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../repositories/playlist_repository.dart';
+import '../../repositories/settings_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/download_progress_pill.dart';
 import '../../widgets/error_state_view.dart';
+import '../../widgets/glass_container.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/mini_player.dart';
 import 'add_song_to_playlist_sheet.dart';
@@ -2075,7 +2080,7 @@ class _HeroCoverCollage extends StatelessWidget {
   }
 }
 
-class _FrostedPillContainer extends StatelessWidget {
+class _FrostedPillContainer extends ConsumerWidget {
   const _FrostedPillContainer({
     required this.child,
     this.height,
@@ -2089,31 +2094,65 @@ class _FrostedPillContainer extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final radius = borderRadius ?? BorderRadius.circular(21);
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          height: height,
-          padding: padding,
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.36),
-            borderRadius: radius,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-              width: 0.9,
-            ),
+    final appearance =
+        ref.watch(appearanceSettingsProvider.select((s) => s.value)) ??
+            const AppearanceSettings();
+    final deviceTier =
+        ref.watch(deviceTierProvider).value ?? DeviceTier.midRange;
+    final fasterGlass = ref.watch(shouldUseFasterGlassProvider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final spec = GlassContainer.resolveSpec(
+      appearance: appearance,
+      deviceTier: deviceTier,
+      fasterGlass: fasterGlass,
+      reduceMotion: reduceMotion,
+      isDark: isDark,
+    );
+
+    final fillAlpha = spec.useBackdropFilter
+        ? (appearance.glassOpacity * 0.9 + 0.12).clamp(0.16, 0.58)
+        : (spec.useTonalGlassFallback ? 0.68 : 0.88);
+
+    final container = Container(
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: fillAlpha),
+        borderRadius: radius,
+        border: Border.all(
+          color: Colors.white.withValues(
+            alpha: spec.useBackdropFilter ? 0.18 : 0.12,
           ),
-          child: child,
+          width: 0.9,
+        ),
+      ),
+      child: child,
+    );
+
+    if (!spec.useBackdropFilter) {
+      return ClipRRect(borderRadius: radius, child: container);
+    }
+
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(
+            sigmaX: spec.effectiveBlur,
+            sigmaY: spec.effectiveBlur,
+            tileMode: TileMode.clamp,
+          ),
+          child: container,
         ),
       ),
     );
   }
 }
 
-class _FrostedCircleButton extends StatelessWidget {
+class _FrostedCircleButton extends ConsumerWidget {
   const _FrostedCircleButton({
     required this.icon,
     required this.onTap,
@@ -2137,37 +2176,70 @@ class _FrostedCircleButton extends StatelessWidget {
   final Widget? child;
 
   @override
-  Widget build(BuildContext context) {
-    final button = ClipOval(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Material(
-          color: fillColor ?? Colors.black.withValues(alpha: 0.36),
-          shape: CircleBorder(
-            side: BorderSide(
-              color: borderColor ?? Colors.white.withValues(alpha: 0.16),
-              width: 0.9,
-            ),
-          ),
-          child: InkWell(
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: SizedBox(
-              width: size,
-              height: size,
-              child: Center(
-                child: child ??
-                    Icon(
-                      icon,
-                      size: iconSize,
-                      color: iconColor,
-                    ),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final appearance =
+        ref.watch(appearanceSettingsProvider.select((s) => s.value)) ??
+            const AppearanceSettings();
+    final deviceTier =
+        ref.watch(deviceTierProvider).value ?? DeviceTier.midRange;
+    final fasterGlass = ref.watch(shouldUseFasterGlassProvider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final spec = GlassContainer.resolveSpec(
+      appearance: appearance,
+      deviceTier: deviceTier,
+      fasterGlass: fasterGlass,
+      reduceMotion: reduceMotion,
+      isDark: isDark,
+    );
+
+    final fillAlpha = spec.useBackdropFilter
+        ? (appearance.glassOpacity * 0.9 + 0.12).clamp(0.16, 0.58)
+        : (spec.useTonalGlassFallback ? 0.68 : 0.88);
+
+    final materialChild = Material(
+      color: fillColor ?? Colors.black.withValues(alpha: fillAlpha),
+      shape: CircleBorder(
+        side: BorderSide(
+          color: borderColor ??
+              Colors.white.withValues(
+                alpha: spec.useBackdropFilter ? 0.18 : 0.12,
               ),
-            ),
+          width: 0.9,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(
+            child: child ??
+                Icon(
+                  icon,
+                  size: iconSize,
+                  color: iconColor,
+                ),
           ),
         ),
       ),
     );
+
+    final Widget button = spec.useBackdropFilter
+        ? RepaintBoundary(
+            child: ClipOval(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: spec.effectiveBlur,
+                  sigmaY: spec.effectiveBlur,
+                  tileMode: TileMode.clamp,
+                ),
+                child: materialChild,
+              ),
+            ),
+          )
+        : ClipOval(child: materialChild);
 
     if (tooltip != null && tooltip!.isNotEmpty) {
       return Tooltip(message: tooltip!, child: button);

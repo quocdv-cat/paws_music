@@ -74,16 +74,20 @@ final appStringsProvider = Provider<AppStrings>((ref) {
 });
 
 class AppearanceSettingsNotifier extends AsyncNotifier<AppearanceSettings> {
+  Future<void> _persistQueue = Future<void>.value();
+
   @override
   Future<AppearanceSettings> build() async {
     final repo = ref.watch(settingsRepositoryProvider);
     return repo.getAppearanceSettings();
   }
 
-  Future<void> updateSettings(AppearanceSettings settings) async {
+  Future<void> updateSettings(AppearanceSettings settings) {
     state = AsyncValue.data(settings);
     final repo = ref.read(settingsRepositoryProvider);
-    await repo.saveAppearanceSettings(settings);
+    final next = _persistQueue.then((_) => repo.saveAppearanceSettings(settings));
+    _persistQueue = next.catchError((_) {});
+    return next;
   }
 
   Future<void> togglePureBlack() async {
@@ -361,7 +365,9 @@ final jamRelayUrlProvider =
 // ==================== Sleep Timer Providers ====================
 
 final sleepTimerServiceProvider = Provider<SleepTimerService>((ref) {
-  return SleepTimerService.instance;
+  final service = SleepTimerService.instance;
+  ref.onDispose(service.cancel);
+  return service;
 });
 
 final sleepTimerRemainingProvider = StreamProvider<Duration?>((ref) {

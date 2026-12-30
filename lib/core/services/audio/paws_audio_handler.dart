@@ -142,6 +142,10 @@ class PawsMediaSessionService {
   static Future<void> init({
     AudioPlayerService? playerService,
     NotificationArtworkResolver? artworkResolver,
+    Duration fastForwardInterval =
+        const Duration(seconds: PawsAudioHandler.defaultSkipIntervalSeconds),
+    Duration rewindInterval =
+        const Duration(seconds: PawsAudioHandler.defaultSkipIntervalSeconds),
   }) async {
     if (_handler != null) return;
     final inflight = _initFuture;
@@ -153,6 +157,8 @@ class PawsMediaSessionService {
     final future = _initInternal(
       playerService: playerService,
       artworkResolver: artworkResolver,
+      fastForwardInterval: PawsAudioHandler.clampSkipInterval(fastForwardInterval),
+      rewindInterval: PawsAudioHandler.clampSkipInterval(rewindInterval),
     );
     _initFuture = future;
     try {
@@ -167,6 +173,10 @@ class PawsMediaSessionService {
   static Future<void> _initInternal({
     AudioPlayerService? playerService,
     NotificationArtworkResolver? artworkResolver,
+    Duration fastForwardInterval =
+        const Duration(seconds: PawsAudioHandler.defaultSkipIntervalSeconds),
+    Duration rewindInterval =
+        const Duration(seconds: PawsAudioHandler.defaultSkipIntervalSeconds),
   }) async {
     final testInitializer = initForTesting;
     if (testInitializer != null) {
@@ -186,14 +196,18 @@ class PawsMediaSessionService {
       final service = playerService ?? AudioPlayerService.instance;
       final resolver = artworkResolver ?? NotificationArtworkResolver.instance;
       final bridge = nativeBridge;
+      final clampedFf = PawsAudioHandler.clampSkipInterval(fastForwardInterval);
+      final clampedRw = PawsAudioHandler.clampSkipInterval(rewindInterval);
       final handler = await AudioService.init(
         builder: () => PawsAudioHandler(
           playerService: service,
           artworkResolver: resolver,
           browseDelegate: _pendingBrowseDelegate,
           nativeBridge: bridge,
+          fastForwardInterval: clampedFf,
+          rewindInterval: clampedRw,
         ),
-        config: const AudioServiceConfig(
+        config: AudioServiceConfig(
           androidNotificationChannelId: notificationChannelId,
           androidNotificationChannelName: notificationChannelName,
           androidNotificationChannelDescription: notificationChannelDescription,
@@ -205,8 +219,8 @@ class PawsMediaSessionService {
           androidResumeOnClick: true,
           artDownscaleWidth: 512,
           artDownscaleHeight: 512,
-          fastForwardInterval: Duration(seconds: 10),
-          rewindInterval: Duration(seconds: 10),
+          fastForwardInterval: clampedFf,
+          rewindInterval: clampedRw,
         ),
       );
       _handler = handler;
@@ -244,19 +258,35 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   static const String browsePlaylistPrefix = 'paws_playlist:';
   static const String browseTrackPrefix = 'paws_track:';
 
+  static const int defaultSkipIntervalSeconds = 10;
+  static const int minSkipIntervalSeconds = 5;
+  static const int maxSkipIntervalSeconds = 60;
+
+  static Duration clampSkipInterval(Duration value) {
+    final seconds = value.inSeconds.clamp(
+      minSkipIntervalSeconds,
+      maxSkipIntervalSeconds,
+    );
+    return Duration(seconds: seconds);
+  }
+
   PawsAudioHandler({
     AudioPlayerService? playerService,
     NotificationArtworkResolver? artworkResolver,
     PawsMediaBrowseDelegate? browseDelegate,
     PawsNativeMediaSessionBridge? nativeBridge,
-    this.fastForwardInterval = const Duration(seconds: 10),
-    this.rewindInterval = const Duration(seconds: 10),
+    Duration fastForwardInterval =
+        const Duration(seconds: defaultSkipIntervalSeconds),
+    Duration rewindInterval =
+        const Duration(seconds: defaultSkipIntervalSeconds),
     this.maxQueueWindow = 50,
     DateTime Function()? clock,
   }) : _playerService = playerService ?? AudioPlayerService.instance,
        _artworkResolver =
            artworkResolver ?? NotificationArtworkResolver.instance,
        _nativeBridge = nativeBridge ?? PawsMediaSessionService.nativeBridge,
+       _fastForwardInterval = clampSkipInterval(fastForwardInterval),
+       _rewindInterval = clampSkipInterval(rewindInterval),
        _clock = clock ?? DateTime.now {
     _browseDelegate = browseDelegate;
     _bindStreams();
@@ -266,13 +296,25 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final NotificationArtworkResolver _artworkResolver;
   final PawsNativeMediaSessionBridge _nativeBridge;
   PawsMediaBrowseDelegate? _browseDelegate;
-  final Duration fastForwardInterval;
+  Duration _fastForwardInterval;
+  Duration _rewindInterval;
+
+  Duration get fastForwardInterval => _fastForwardInterval;
+  Duration get rewindInterval => _rewindInterval;
+
+  void setSkipIntervals({Duration? fastForward, Duration? rewind}) {
+    if (fastForward != null) {
+      _fastForwardInterval = clampSkipInterval(fastForward);
+    }
+    if (rewind != null) {
+      _rewindInterval = clampSkipInterval(rewind);
+    }
+  }
 
   void setBrowseDelegate(PawsMediaBrowseDelegate? delegate) {
     _browseDelegate = delegate;
   }
 
-  final Duration rewindInterval;
   final int maxQueueWindow;
   final DateTime Function() _clock;
 

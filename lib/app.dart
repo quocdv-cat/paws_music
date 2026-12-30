@@ -12,6 +12,7 @@ import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
 import 'core/services/audio/audio_player_service.dart';
 import 'core/services/audio/paws_audio_handler.dart';
+import 'core/services/youtube/network_handoff_bridge.dart';
 import 'core/services/youtube/youtube_auth_service.dart';
 import 'core/services/youtube/youtube_backend.dart';
 import 'core/services/youtube/youtube_innertube_service.dart';
@@ -224,6 +225,7 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
       );
       ref.read(playbackTrackerProvider);
       ref.read(discordRpcServiceProvider);
+      NetworkHandoffBridge.instance.install();
       unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
 
       final settings = await ref

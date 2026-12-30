@@ -1,26 +1,36 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:rxdart/rxdart.dart';
 
 import 'audio_player_service.dart';
 
 class SleepTimerService {
-  SleepTimerService._internal();
+  SleepTimerService._internal([this._playerService]);
+
+  @visibleForTesting
+  factory SleepTimerService.forTesting({AudioPlayerService? playerService}) =>
+      SleepTimerService._internal(playerService);
 
   static final SleepTimerService instance = SleepTimerService._internal();
+
+  final AudioPlayerService? _playerService;
+  AudioPlayerService get _player => _playerService ?? AudioPlayerService.instance;
 
   Timer? _countdownTimer;
   StreamSubscription<PlayerStateModel>? _songChangeSubscription;
   String? _targetSongId;
   bool _isFadingOut = false;
+  bool _disposed = false;
 
   final BehaviorSubject<Duration?> _remainingController =
       BehaviorSubject<Duration?>.seeded(null);
 
   Stream<Duration?> get remainingStream => _remainingController.stream;
-  Duration? get remaining => _remainingController.value;
+  Duration? get remaining => _disposed ? null : _remainingController.value;
+  bool get isDisposed => _disposed;
   bool get isActive =>
-      _remainingController.value != null || _isStopAfterCurrentSong;
+      !_disposed && (_remainingController.value != null || _isStopAfterCurrentSong);
 
   bool _isStopAfterCurrentSong = false;
   bool get isStopAfterCurrentSong => _isStopAfterCurrentSong;
@@ -32,6 +42,7 @@ class SleepTimerService {
   }
 
   void setTimer(Duration duration) {
+    if (_disposed) return;
     cancel();
     if (duration <= Duration.zero) {
       _executeStop();
@@ -44,13 +55,17 @@ class SleepTimerService {
     _emitRemaining(Duration(seconds: secondsLeft));
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
       secondsLeft--;
       if (secondsLeft <= 10 &&
           secondsLeft > 0 &&
           !_isFadingOut &&
-          AudioPlayerService.instance.currentState.isPlaying) {
+          _player.currentState.isPlaying) {
         _isFadingOut = true;
-        AudioPlayerService.instance.fadeOutAndPause(
+        _player.fadeOutAndPause(
           duration: Duration(seconds: secondsLeft),
         );
       }
@@ -59,8 +74,7 @@ class SleepTimerService {
         _countdownTimer?.cancel();
         _countdownTimer = null;
         _emitRemaining(null);
-        if (!_isFadingOut ||
-            AudioPlayerService.instance.currentState.isPlaying) {
+        if (!_isFadingOut || _player.currentState.isPlaying) {
           _executeStop();
         }
         _isFadingOut = false;
@@ -71,13 +85,15 @@ class SleepTimerService {
   }
 
   void setStopAfterCurrentSong() {
+    if (_disposed) return;
     cancel();
     _isStopAfterCurrentSong = true;
     _emitRemaining(null);
 
-    final currentSong = AudioPlayerService.instance;
+    final currentSong = _player;
     // Track current playing song ID
     _songChangeSubscription = currentSong.stateStream.listen((state) {
+      if (_disposed) return;
       if (_targetSongId == null && state.currentSong != null) {
         _targetSongId = state.currentSong!.id;
       } else if (_targetSongId != null &&
@@ -108,17 +124,21 @@ class SleepTimerService {
     _isStopAfterCurrentSong = false;
     if (_isFadingOut) {
       _isFadingOut = false;
-      AudioPlayerService.instance.cancelSleepFade();
+      _player.cancelSleepFade();
     }
     _emitRemaining(null);
   }
 
   void _executeStop() {
-    AudioPlayerService.instance.pause();
+    _player.pause();
   }
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     cancel();
-    _remainingController.close();
+    if (!_remainingController.isClosed) {
+      _remainingController.close();
+    }
   }
 }

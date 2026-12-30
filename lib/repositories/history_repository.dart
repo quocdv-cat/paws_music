@@ -68,12 +68,18 @@ class ListeningInsights {
 
 class HistoryRepository {
   static const int defaultHistoryPageLimit = 500;
+  static const int defaultMaxHistoryEntries = 5000;
 
   final AppDatabase _db;
+  final int maxHistoryEntries;
 
-  HistoryRepository(this._db);
+  HistoryRepository(
+    this._db, {
+    this.maxHistoryEntries = defaultMaxHistoryEntries,
+  });
 
   /// Record a song as recently played (no-op if song is not in music_songs, e.g., unpersisted ytm:// stream)
+  /// and atomically prune oldest rows beyond [maxHistoryEntries] (P3-4).
   Future<void> recordPlayedSong(String songId, {DateTime? playedAt}) async {
     await _db.transaction(() async {
       final existingSong = await (_db.select(_db.musicSongs)
@@ -94,7 +100,42 @@ class HistoryRepository {
       // Update lastPlayed in MusicSongs
       await (_db.update(_db.musicSongs)..where((s) => s.id.equals(songId)))
           .write(MusicSongsCompanion(lastPlayed: Value(timestamp)));
+
+      if (maxHistoryEntries > 0) {
+        await _pruneExcessHistoryInTx(maxHistoryEntries);
+      }
     });
+  }
+
+  /// Explicitly prunes oldest rows in `recently_played_history` exceeding
+  /// [maxEntries] (defaults to [maxHistoryEntries]) inside a transaction.
+  /// Returns the number of deleted rows.
+  Future<int> pruneExcessHistory({int? maxEntries}) async {
+    final cap = maxEntries ?? maxHistoryEntries;
+    if (cap <= 0) return 0;
+    return _db.transaction(() => _pruneExcessHistoryInTx(cap));
+  }
+
+  Future<int> _pruneExcessHistoryInTx(int cap) async {
+    final countRow = await _db
+        .customSelect(
+          'SELECT COUNT(*) AS c FROM recently_played_history',
+          readsFrom: {_db.recentlyPlayedHistory},
+        )
+        .getSingle();
+    final total = countRow.read<int>('c');
+    if (total <= cap) return 0;
+
+    await _db.customStatement(
+      'DELETE FROM recently_played_history '
+      'WHERE id NOT IN ('
+      '  SELECT id FROM recently_played_history '
+      '  ORDER BY played_at DESC, id DESC '
+      '  LIMIT ?'
+      ')',
+      [cap],
+    );
+    return total - cap;
   }
 
   /// Get recently played songs, deduplicated by song_id before applying LIMIT
