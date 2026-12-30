@@ -277,6 +277,7 @@ class PawsEngineServicesPlugin : FlutterPlugin, ActivityAware {
         val youTubeChallengeSolver = YouTubeChallengeSolver(appContext).also {
             it.register(messenger)
         }
+        val mediaSessionBridge = PawsMediaSessionBridge(mainHandler).also { it.register(messenger) }
 
         val deviceInfoChannel = MethodChannel(messenger, DEVICE_INFO_CHANNEL).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -335,6 +336,7 @@ class PawsEngineServicesPlugin : FlutterPlugin, ActivityAware {
             challengeSolverReleaser = EngineServiceReleaser { youTubeChallengeSolver.dispose() },
             secureSessionUnregister = EngineServiceReleaser { secureSessionStore.unregister() },
             channelsUnregister = EngineServiceReleaser {
+                mediaSessionBridge.unregister()
                 deviceInfoChannel.setMethodCallHandler(null)
                 mediaScannerChannel.setMethodCallHandler(null)
             },

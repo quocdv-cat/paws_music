@@ -1538,7 +1538,7 @@ class SettingsScreen extends ConsumerWidget {
                         const SizedBox(height: 4),
                         Text(
                           updateState.currentVersion?.displayVersion ??
-                              '${AppConstants.appVersion} (Build 22)',
+                              '${AppConstants.appVersion} (Build ${AppConstants.appBuildNumber})',
                           style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
                                 color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                               ),
@@ -1564,7 +1564,7 @@ class SettingsScreen extends ConsumerWidget {
               applicationName: strings.appTitle,
               applicationVersion:
                   updateState.currentVersion?.displayVersion ??
-                      '${AppConstants.appVersion}+22',
+                      '${AppConstants.appVersion}+${AppConstants.appBuildNumber}',
               applicationIcon: Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: ClipRRect(
@@ -2255,7 +2255,7 @@ class SettingsScreen extends ConsumerWidget {
 
   String _formatUpdateStatusSubtitle(UpdateState state, AppStrings strings) {
     final current = state.currentVersion?.displayVersion ??
-        '${AppConstants.appVersion} (Build 22)';
+        '${AppConstants.appVersion} (Build ${AppConstants.appBuildNumber})';
     final lastChecked = state.lastCheckedAt;
     final checkedSuffix = lastChecked == null
         ? ''

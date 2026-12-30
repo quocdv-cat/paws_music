@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 
 import '../../../models/song.dart';
@@ -39,6 +40,55 @@ abstract class PawsMediaBrowseDelegate {
   Future<Song?> getSongById(String songId);
 }
 
+/// Native Android MediaSession bridge backing two `audio_service 0.18.19`
+/// runtime fixes:
+/// 1. Wraps `AudioService.mediaSession` callback so explicit `KEYCODE_MEDIA_PLAY`
+///    and `KEYCODE_MEDIA_PAUSE` are strictly idempotent on Android 14.
+/// 2. Explicitly clears `AudioService.mediaMetadata` / `mediaSession.setMetadata(null)`
+///    when the queue is cleared or after YouTube Music sign-out (`audio_service`
+///    drops `mediaItem.add(null)` on Dart without notifying Android).
+abstract class PawsNativeMediaSessionBridge {
+  Future<bool> installIdempotentMediaKeyCallback();
+  Future<bool> clearMediaMetadata();
+}
+
+class MethodChannelPawsNativeMediaSessionBridge
+    implements PawsNativeMediaSessionBridge {
+  const MethodChannelPawsNativeMediaSessionBridge();
+
+  static const MethodChannel _channel = MethodChannel(
+    'com.example.paws_music/media_session_bridge',
+  );
+
+  @override
+  Future<bool> installIdempotentMediaKeyCallback() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !Platform.isAndroid) {
+      return false;
+    }
+    try {
+      final installed = await _channel.invokeMethod<bool>(
+        'installIdempotentMediaKeyCallback',
+      );
+      return installed ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> clearMediaMetadata() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !Platform.isAndroid) {
+      return false;
+    }
+    try {
+      final cleared = await _channel.invokeMethod<bool>('clearMediaMetadata');
+      return cleared ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
 /// Singleton lifecycle wrapper that initializes Android [AudioService] /
 /// `MediaSessionCompat` once and binds it to [PawsAudioHandler].
 class PawsMediaSessionService {
@@ -53,9 +103,17 @@ class PawsMediaSessionService {
   static PawsAudioHandler? _handler;
   static PawsMediaBrowseDelegate? _pendingBrowseDelegate;
   static Future<void>? _initFuture;
+  static PawsNativeMediaSessionBridge _nativeBridge =
+      const MethodChannelPawsNativeMediaSessionBridge();
 
   @visibleForTesting
   static Future<PawsAudioHandler> Function()? initForTesting;
+
+  @visibleForTesting
+  static PawsNativeMediaSessionBridge? nativeBridgeForTesting;
+
+  static PawsNativeMediaSessionBridge get nativeBridge =>
+      nativeBridgeForTesting ?? _nativeBridge;
 
   @visibleForTesting
   static Future<void> resetForTesting() async {
@@ -64,6 +122,8 @@ class PawsMediaSessionService {
     _pendingBrowseDelegate = null;
     _initFuture = null;
     initForTesting = null;
+    nativeBridgeForTesting = null;
+    _nativeBridge = const MethodChannelPawsNativeMediaSessionBridge();
     await existing?.dispose();
   }
 
@@ -116,6 +176,7 @@ class PawsMediaSessionService {
       if (pendingDelegate != null) {
         handler.setBrowseDelegate(pendingDelegate);
       }
+      await nativeBridge.installIdempotentMediaKeyCallback();
       return;
     }
     if (Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -124,11 +185,13 @@ class PawsMediaSessionService {
     try {
       final service = playerService ?? AudioPlayerService.instance;
       final resolver = artworkResolver ?? NotificationArtworkResolver.instance;
+      final bridge = nativeBridge;
       final handler = await AudioService.init(
         builder: () => PawsAudioHandler(
           playerService: service,
           artworkResolver: resolver,
           browseDelegate: _pendingBrowseDelegate,
+          nativeBridge: bridge,
         ),
         config: const AudioServiceConfig(
           androidNotificationChannelId: notificationChannelId,
@@ -151,6 +214,7 @@ class PawsMediaSessionService {
       if (pendingDelegate != null) {
         handler.setBrowseDelegate(pendingDelegate);
       }
+      await bridge.installIdempotentMediaKeyCallback();
     } catch (e, st) {
       unawaited(
         AppLogger.e(
@@ -184,6 +248,7 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     AudioPlayerService? playerService,
     NotificationArtworkResolver? artworkResolver,
     PawsMediaBrowseDelegate? browseDelegate,
+    PawsNativeMediaSessionBridge? nativeBridge,
     this.fastForwardInterval = const Duration(seconds: 10),
     this.rewindInterval = const Duration(seconds: 10),
     this.maxQueueWindow = 50,
@@ -191,6 +256,7 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }) : _playerService = playerService ?? AudioPlayerService.instance,
        _artworkResolver =
            artworkResolver ?? NotificationArtworkResolver.instance,
+       _nativeBridge = nativeBridge ?? PawsMediaSessionService.nativeBridge,
        _clock = clock ?? DateTime.now {
     _browseDelegate = browseDelegate;
     _bindStreams();
@@ -198,6 +264,7 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   final AudioPlayerService _playerService;
   final NotificationArtworkResolver _artworkResolver;
+  final PawsNativeMediaSessionBridge _nativeBridge;
   PawsMediaBrowseDelegate? _browseDelegate;
   final Duration fastForwardInterval;
 
@@ -228,6 +295,8 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   PlaybackState? _lastBroadcastPlaybackState;
   DateTime? _lastPlaybackBroadcastAt;
   bool _lastNotificationVisible = false;
+  bool _hasNativeMetadata = false;
+  bool _nativeCallbackEnsuredOnPlay = false;
 
   void _bindStreams() {
     _enableNotification = _playerService.enableNotification;
@@ -278,11 +347,27 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       return;
     }
 
+    if (state.isPlaying && !_nativeCallbackEnsuredOnPlay) {
+      _nativeCallbackEnsuredOnPlay = true;
+      unawaited(
+        _nativeBridge.installIdempotentMediaKeyCallback().then((installed) {
+          if (!installed && !_disposed) {
+            _nativeCallbackEnsuredOnPlay = false;
+          }
+        }),
+      );
+    }
+
     _syncPlaybackState(state, force: forcePlaybackSync);
   }
 
   void _emitClearedState() {
     ++_artworkRequestGen;
+    final hadMetadata = _hasNativeMetadata ||
+        _lastMediaIdentity != null ||
+        mediaItem.valueOrNull != null;
+    _hasNativeMetadata = false;
+    _nativeCallbackEnsuredOnPlay = false;
     _lastMediaIdentity = null;
     _liveLyricLine = null;
     _originalArtistForLiveLyric = null;
@@ -296,6 +381,9 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       mediaItem.add(null);
     }
     _emitHiddenIdleState();
+    if (hadMetadata) {
+      unawaited(_nativeBridge.clearMediaMetadata());
+    }
   }
 
   void _emitHiddenIdleState() {
@@ -390,6 +478,7 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _originalArtistForLiveLyric = null;
       _liveLyricSongId = null;
       ++_artworkRequestGen;
+      _hasNativeMetadata = true;
       mediaItem.add(_toMediaItem(song, durationOverride: playerDuration));
       return;
     }
@@ -402,6 +491,7 @@ class PawsAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     );
     // Publish metadata synchronously first so old track metadata/art never
     // lingers in the notification while async disk/network art resolves.
+    _hasNativeMetadata = true;
     mediaItem.add(immediateItem);
 
     final reqGen = ++_artworkRequestGen;
