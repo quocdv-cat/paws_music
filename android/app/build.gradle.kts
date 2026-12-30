@@ -194,5 +194,6 @@ flutter {
 
 dependencies {
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
+    implementation("androidx.media:media:1.7.0")
     testImplementation("junit:junit:4.13.2")
 }

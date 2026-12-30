@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 abstract final class AppConstants {
-  static const String appVersion = '2.0.4';
+  /// Fallback version metadata displayed only while native PackageInfo
+  /// (`getAppInfo`) is resolving or on non-Android hosts; kept aligned with
+  /// `pubspec.yaml` (`2.0.5+4026`).
+  static const String appVersion = '2.0.5';
+  static const int appBuildNumber = 4026;
 }
 
 abstract final class AppRoutes {

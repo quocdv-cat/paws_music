@@ -26,6 +26,15 @@ enum RepeatMode { off, all, one }
 
 enum ShuffleMode { off, on }
 
+class _MissingLocalAudioFileException implements Exception {
+  const _MissingLocalAudioFileException(this.filePath);
+
+  final String filePath;
+
+  @override
+  String toString() => 'FileNotFoundException: Audio file not found ($filePath)';
+}
+
 /// Immutable state for A-B section looping on the current track.
 @immutable
 class ABLoopState {
@@ -361,6 +370,31 @@ class AudioPlayerService {
   bool _didStartupResume = false;
   bool _restoredWasPlaying = false;
   int? _pendingRestorePositionMs;
+
+  // Missing local file bounded auto-skip state
+  static const int maxConsecutiveMissingSkips = 5;
+  int _consecutiveLocalLoadErrors = 0;
+  bool _autoSkipInFlight = false;
+  bool _playbackIntentActive = false;
+  final Set<String> _recentlyAutoSkippedSongIds = <String>{};
+
+  /// Optional test hook overriding filesystem existence checks for local
+  /// tracks. Under `FLUTTER_TEST`, defaults to `true` unless overridden so
+  /// existing unit tests using synthetic paths keep working deterministically.
+  @visibleForTesting
+  bool Function(String filePath)? localFileExistsOverride;
+
+  @visibleForTesting
+  int get consecutiveLocalLoadErrorsForTest => _consecutiveLocalLoadErrors;
+
+  @visibleForTesting
+  bool get autoSkipInFlightForTest => _autoSkipInFlight;
+
+  @visibleForTesting
+  void handlePlaybackStreamErrorForTest(
+    String rawError, {
+    Object? originalError,
+  }) => _handlePlaybackStreamError(rawError, originalError: originalError);
 
   // Audio session interruption / ducking state
   static const double duckedEnvelopeTarget = 0.25;
@@ -895,6 +929,8 @@ class AudioPlayerService {
                 ps.processingState == ProcessingState.ready &&
                 !_isLoadingSource &&
                 !_isUpdatingSource) {
+              _consecutiveLocalLoadErrors = 0;
+              _playbackIntentActive = true;
               _maybeStartPendingFadeIn();
             }
 
@@ -917,6 +953,9 @@ class AudioPlayerService {
                 tag: 'AudioPlayerService',
               ),
             );
+            if (_tryHandleLocalStreamError(error, sanitized)) {
+              return;
+            }
             _clearTrackTransition();
             _cancelCrossfade(resetEnvelope: true);
             unawaited(_persistSavedWasPlaying(false));
@@ -943,15 +982,48 @@ class AudioPlayerService {
                 tag: 'AudioPlayerService',
               ),
             );
-            _handlePlaybackStreamError(sanitized);
+            _handlePlaybackStreamError(sanitized, originalError: error);
           },
         ),
+      );
+
+      // just_audio 0.10.x delivers Android ExoPlayer runtime errors via
+      // PlaybackEvent(errorCode, errorMessage) -> errorStream rather than
+      // playbackEventStream.onError. Subscribe directly so mid-playback
+      // missing/corrupted local files trigger bounded auto-skip instead of
+      // stranding MediaSession permanently in ProcessingState.idle / NONE(0).
+      _subscriptions.add(
+        _player.errorStream.listen((PlayerException error) {
+          final sanitized = _sanitizeError(error);
+          unawaited(
+            AppLogger.w(
+              'errorStream PlayerException (code=${error.code}, index=${error.index}): $sanitized',
+              tag: 'AudioPlayerService',
+            ),
+          );
+          // While _loadIndex / _setPlayerSourcesForWindow is actively loading,
+          // the load Future owns error handling & bounded auto-skip; ignore
+          // concurrent event-channel errors to prevent double-skip or premature
+          // state clobbering.
+          if (_isLoadingSource || _isUpdatingSource) {
+            return;
+          }
+          _handlePlaybackStreamError(
+            sanitized,
+            originalError: error,
+            failedWindowSlot: error.index,
+          );
+        }),
       );
 
       _subscriptions.add(
         _player.currentIndexStream.listen(
           (newIdx) {
             if (_isUpdatingSource || _isLoadingSource || _isDisposed) return;
+            if (_player.processingState == ProcessingState.idle ||
+                _player.playbackEvent.errorCode != null) {
+              return;
+            }
             if (newIdx == null ||
                 _activeWindowLength <= 1 ||
                 newIdx == _activeWindowSlot) {
@@ -962,8 +1034,12 @@ class AudioPlayerService {
                 newIdx < _windowQueueIndices.length) {
               final targetQueueIdx = _windowQueueIndices[newIdx];
               if (targetQueueIdx >= 0 && targetQueueIdx < _queue.length) {
-                _activeWindowSlot = newIdx;
                 final nextSong = _queue[targetQueueIdx];
+                if (_recentlyAutoSkippedSongIds.contains(nextSong.id)) {
+                  return;
+                }
+                _activeWindowSlot = newIdx;
+                _consecutiveLocalLoadErrors = 0;
                 _lastPositionPersistMs = -1;
                 _hasCrossfadeTriggeredForCurrentLoad = false;
                 _proactiveSmartQueueAttemptedForLoad = false;
@@ -1393,7 +1469,222 @@ class AudioPlayerService {
     unawaited(_persistSavedWasPlaying(false));
   }
 
-  void _handlePlaybackStreamError(String rawError) {
+  bool _isLocalFilesystemPath(String filePath) {
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    return !lower.startsWith('ytm://') &&
+        !lower.startsWith('content://') &&
+        !lower.startsWith('http://') &&
+        !lower.startsWith('https://') &&
+        !lower.startsWith('asset://');
+  }
+
+  bool _localFilesystemFileExists(String filePath) {
+    final override = localFileExistsOverride;
+    if (override != null) {
+      return override(filePath);
+    }
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return true;
+    }
+    try {
+      return File(filePath).existsSync();
+    } catch (_) {
+      return true;
+    }
+  }
+
+  bool _isMissingLocalFilesystemTrack(Song song) {
+    return _isLocalFilesystemPath(song.filePath) &&
+        !_localFilesystemFileExists(song.filePath);
+  }
+
+  bool _isAutoSkippableLocalSourceError(Object error) {
+    if (error is _MissingLocalAudioFileException) return true;
+    if (error is PlayerInterruptedException ||
+        error is YouTubeCancelledException) {
+      return false;
+    }
+    if (error is FileSystemException || error is PlayerException) {
+      return true;
+    }
+    final lower = error.toString().toLowerCase();
+    if (lower.contains('loading interrupted') ||
+        lower.contains('connection aborted')) {
+      return false;
+    }
+    return lower.contains('filenotfound') ||
+        lower.contains('enoent') ||
+        lower.contains('source error') ||
+        lower.contains('no such file') ||
+        lower.contains('does not exist') ||
+        lower.contains('unable to open') ||
+        lower.contains('error_code_io') ||
+        lower.contains('unrecognizedinputformat');
+  }
+
+  int? _resolveNextAutoSkipIndex(int failedIndex, Set<int> visited) {
+    if (_queue.length <= 1) return null;
+    final s = _stateController.value;
+    final useShuffleOrder =
+        s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty;
+    final order = useShuffleOrder
+        ? _shuffledIndices
+        : List<int>.generate(_queue.length, (i) => i);
+    final pos = useShuffleOrder
+        ? _shuffledIndices.indexOf(failedIndex)
+        : failedIndex;
+    if (pos < 0 || pos >= order.length) return null;
+
+    var nextPos = pos + 1;
+    if (nextPos >= order.length) {
+      if (s.repeatMode == RepeatMode.all) {
+        nextPos = 0;
+      } else {
+        return null;
+      }
+    }
+    final candidate = order[nextPos];
+    if (candidate < 0 ||
+        candidate >= _queue.length ||
+        visited.contains(candidate)) {
+      return null;
+    }
+    return candidate;
+  }
+
+  bool _tryHandleLocalStreamError(
+    Object error,
+    String sanitizedError, {
+    int? failedWindowSlot,
+  }) {
+    if (_autoSkipInFlight) {
+      return true;
+    }
+    if (_isDisposed || _queue.isEmpty) {
+      return false;
+    }
+    // Defer to _loadIndex's own catch/auto-skip loop while a source load is in
+    // flight so concurrent stream errors never double-increment or clobber state.
+    if (_isLoadingSource || _isUpdatingSource) {
+      return true;
+    }
+    final s = _stateController.value;
+    var fromIndex = s.currentIndex.clamp(0, _queue.length - 1);
+    if (failedWindowSlot != null &&
+        _windowQueueIndices.isNotEmpty &&
+        failedWindowSlot >= 0 &&
+        failedWindowSlot < _windowQueueIndices.length) {
+      final mapped = _windowQueueIndices[failedWindowSlot];
+      if (mapped >= 0 && mapped < _queue.length) {
+        fromIndex = mapped;
+      }
+    }
+    final failingSong = _queue[fromIndex];
+    if (failingSong.filePath.startsWith('ytm://')) {
+      return false;
+    }
+    // Guard against stale delayed errorStream events from a track already
+    // skipped by _loadIndex (or a non-active slot while the active track is
+    // already healthy/ready and playing), preventing double-skip past the next
+    // valid track.
+    if (_recentlyAutoSkippedSongIds.contains(failingSong.id) &&
+        fromIndex != s.currentIndex) {
+      return true;
+    }
+    if (failedWindowSlot != null &&
+        failedWindowSlot != _activeWindowSlot &&
+        _player.processingState == ProcessingState.ready &&
+        _player.playing) {
+      return true;
+    }
+    final wasActivePlayback =
+        _playbackIntentActive ||
+        s.isPlaying ||
+        s.isTransitioningTrack ||
+        _isTransitioningTrack ||
+        _player.playing;
+    if (!wasActivePlayback || !_isAutoSkippableLocalSourceError(error)) {
+      return false;
+    }
+    if (_consecutiveLocalLoadErrors >= maxConsecutiveMissingSkips) {
+      return false;
+    }
+    final nextCandidate = _resolveNextAutoSkipIndex(
+      fromIndex,
+      <int>{fromIndex},
+    );
+    if (nextCandidate == null) {
+      return false;
+    }
+
+    _autoSkipInFlight = true;
+    _consecutiveLocalLoadErrors++;
+    _recentlyAutoSkippedSongIds.add(failingSong.id);
+    final interruptGen = _playbackInterruptGeneration;
+    final queueSeq = _queueCallSeq;
+    unawaited(
+      AppLogger.w(
+        'Auto-skipping missing/unplayable local track "${failingSong.title}" '
+        'after stream error (skip $_consecutiveLocalLoadErrors/$maxConsecutiveMissingSkips): '
+        '$sanitizedError',
+        tag: 'AudioPlayerService',
+      ),
+    );
+    unawaited(
+      _autoSkipAfterStreamError(
+        fromIndex: fromIndex,
+        targetIndex: nextCandidate,
+        interruptGen: interruptGen,
+        queueSeq: queueSeq,
+      ),
+    );
+    return true;
+  }
+
+  Future<void> _autoSkipAfterStreamError({
+    required int fromIndex,
+    required int targetIndex,
+    required int interruptGen,
+    required int queueSeq,
+  }) async {
+    final transitionToken = _beginTrackTransition();
+    try {
+      if (_isDisposed ||
+          interruptGen != _playbackInterruptGeneration ||
+          queueSeq != _queueCallSeq ||
+          _queue.isEmpty) {
+        return;
+      }
+      await _loadIndex(
+        targetIndex,
+        autoSkipOnMissing: true,
+        initialVisited: <int>{fromIndex},
+      );
+      if (_isDisposed ||
+          interruptGen != _playbackInterruptGeneration ||
+          queueSeq != _queueCallSeq ||
+          _queue.isEmpty ||
+          _stateController.value.lastError != null) {
+        return;
+      }
+      // Clear BEFORE play(): on Android, just_audio keeps play()'s Future
+      // pending until pause()/stop()/completion, so leaving _autoSkipInFlight
+      // true until finally would block auto-skip on a subsequent missing track.
+      _autoSkipInFlight = false;
+      await play();
+    } finally {
+      _autoSkipInFlight = false;
+      _endTrackTransition(transitionToken);
+    }
+  }
+
+  void _handlePlaybackStreamError(
+    String rawError, {
+    Object? originalError,
+    int? failedWindowSlot,
+  }) {
     final sanitizedError = _sanitizeError(rawError);
     final s = _stateController.value;
     final currentSong = s.currentSong;
@@ -1425,12 +1716,22 @@ class AudioPlayerService {
       return;
     }
 
+    if (_tryHandleLocalStreamError(
+      originalError ?? rawError,
+      sanitizedError,
+      failedWindowSlot: failedWindowSlot,
+    )) {
+      return;
+    }
+
+    _playbackIntentActive = false;
     _clearTrackTransition();
     _cancelCrossfade(resetEnvelope: true);
     unawaited(_persistSavedWasPlaying(false));
     _emitState(
       s.copyWith(
         isPlaying: false,
+        processingState: ProcessingState.idle,
         isTransitioningTrack: false,
         lastError: sanitizedError,
       ),
@@ -1622,18 +1923,29 @@ class AudioPlayerService {
   }) async {
     _hasUserInteraction = true;
     final callToken = ++_queueCallSeq;
-    await setQueue(songs, startIndex: startIndex);
+    final shouldPlay = forcePlay ?? _autoPlay;
+    await setQueue(
+      songs,
+      startIndex: startIndex,
+      autoSkipOnMissing: shouldPlay,
+    );
     if (callToken != _queueCallSeq || _queue.isEmpty || _isDisposed) return;
 
-    final shouldPlay = forcePlay ?? _autoPlay;
-    if (shouldPlay) {
+    if (shouldPlay && _stateController.value.lastError == null) {
       await play();
     }
   }
 
-  Future<void> setQueue(List<Song> songs, {int startIndex = 0}) async {
+  Future<void> setQueue(
+    List<Song> songs, {
+    int startIndex = 0,
+    bool autoSkipOnMissing = false,
+  }) async {
     _hasUserInteraction = true;
     _pendingRestorePositionMs = null;
+    _consecutiveLocalLoadErrors = 0;
+    _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_smartQueueGeneration;
     _recentSmartQueueKeys.clear();
     _proactiveSmartQueueAttemptedForLoad = false;
@@ -1651,7 +1963,7 @@ class AudioPlayerService {
     _rebuildShuffledOrder(anchorIndex: clampedStart);
 
     _updateState();
-    await _loadIndex(clampedStart);
+    await _loadIndex(clampedStart, autoSkipOnMissing: autoSkipOnMissing);
     await _saveQueueState(immediate: true);
     await _persistSavedWasPlaying(_stateController.value.isPlaying);
   }
@@ -1683,13 +1995,16 @@ class AudioPlayerService {
   Future<void> playIndex(int index) async {
     _hasUserInteraction = true;
     if (index < 0 || index >= _queue.length) return;
+    _consecutiveLocalLoadErrors = 0;
+    _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     final callToken = ++_queueCallSeq;
     final interruptGen = _playbackInterruptGeneration;
     final keepForeground =
         _isTransitioningTrack || _stateController.value.isPlaying;
     final transitionToken = keepForeground ? _beginTrackTransition() : null;
     try {
-      await _loadIndex(index);
+      await _loadIndex(index, autoSkipOnMissing: true);
       if (callToken != _queueCallSeq ||
           interruptGen != _playbackInterruptGeneration ||
           _queue.isEmpty ||
@@ -1707,6 +2022,7 @@ class AudioPlayerService {
 
   Future<void> play() async {
     _hasUserInteraction = true;
+    _playbackIntentActive = true;
     _wasPlayingBeforeInterruption = false;
     final interruptGen = _playbackInterruptGeneration;
     if (_isLoadingSource) {
@@ -1804,6 +2120,7 @@ class AudioPlayerService {
 
   Future<void> pause() async {
     _hasUserInteraction = true;
+    _playbackIntentActive = false;
     ++_playbackInterruptGeneration;
     _playRequestedWhileLoading = false;
     _wasPlayingBeforeInterruption = false;
@@ -1835,6 +2152,10 @@ class AudioPlayerService {
 
   Future<void> stop() async {
     _hasUserInteraction = true;
+    _playbackIntentActive = false;
+    _consecutiveLocalLoadErrors = 0;
+    _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_playbackInterruptGeneration;
     ++_loadGeneration;
     _activeYtmResolveToken?.cancel();
@@ -2738,6 +3059,10 @@ class AudioPlayerService {
 
   Future<void> clearQueue() async {
     _hasUserInteraction = true;
+    _playbackIntentActive = false;
+    _consecutiveLocalLoadErrors = 0;
+    _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_playbackInterruptGeneration;
     ++_queueCallSeq;
     ++_loadGeneration;
@@ -2891,6 +3216,9 @@ class AudioPlayerService {
 
   bool _isLocalOrDirectSong(Song song) => !song.filePath.startsWith('ytm://');
 
+  bool _isGaplessEligibleLocalSong(Song song) =>
+      _isLocalOrDirectSong(song) && !_isMissingLocalFilesystemTrack(song);
+
   ({List<int> windowQueueIndices, int activeSlot, bool isContiguousLocal})
   _computeGaplessWindowPlan(int index) {
     final s = _stateController.value;
@@ -2907,29 +3235,30 @@ class AudioPlayerService {
         _queue.length > 1 &&
         index >= 0 &&
         index < _queue.length &&
-        _isLocalOrDirectSong(_queue[index]) &&
+        _isGaplessEligibleLocalSong(_queue[index]) &&
         orderPos >= 0 &&
         orderPos < order.length;
 
-    var hasAdjacentYtm = false;
+    var hasAdjacentIneligible = false;
     if (canCheckContiguous) {
-      final hasPrevYtm =
-          orderPos > 0 && !_isLocalOrDirectSong(_queue[order[orderPos - 1]]);
-      final hasNextYtm =
+      final hasPrevIneligible =
+          orderPos > 0 &&
+          !_isGaplessEligibleLocalSong(_queue[order[orderPos - 1]]);
+      final hasNextIneligible =
           orderPos + 1 < order.length &&
-          !_isLocalOrDirectSong(_queue[order[orderPos + 1]]);
-      hasAdjacentYtm = hasPrevYtm || hasNextYtm;
+          !_isGaplessEligibleLocalSong(_queue[order[orderPos + 1]]);
+      hasAdjacentIneligible = hasPrevIneligible || hasNextIneligible;
     }
 
-    if (canCheckContiguous && !hasAdjacentYtm) {
+    if (canCheckContiguous && !hasAdjacentIneligible) {
       var runStart = orderPos;
       while (runStart > 0 &&
-          _isLocalOrDirectSong(_queue[order[runStart - 1]])) {
+          _isGaplessEligibleLocalSong(_queue[order[runStart - 1]])) {
         runStart--;
       }
       var runEnd = orderPos;
       while (runEnd + 1 < order.length &&
-          _isLocalOrDirectSong(_queue[order[runEnd + 1]])) {
+          _isGaplessEligibleLocalSong(_queue[order[runEnd + 1]])) {
         runEnd++;
       }
 
@@ -3160,315 +3489,371 @@ class AudioPlayerService {
     int index, {
     bool silentError = false,
     bool skipFadeOut = false,
+    bool autoSkipOnMissing = false,
+    Set<int>? initialVisited,
   }) async {
     if (index < 0 || index >= _queue.length) return;
-    var song = _queue[index];
     final gen = ++_loadGeneration;
-    _activeYtmResolveToken?.cancel();
-    final incomingVideoId = song.filePath.startsWith('ytm://')
-        ? YouTubeMusicService.extractVideoId(song.filePath)
-        : null;
-    final prevProxyKey = _activeProxyStreamKey;
-    if (prevProxyKey != null && prevProxyKey != incomingVideoId) {
-      _activeProxyStreamKey = null;
-      YouTubeStreamProxy.instance.unregisterStream(prevProxyKey);
-    }
-    final resolveToken = song.filePath.startsWith('ytm://')
-        ? (_activeYtmResolveToken = YouTubeCancelToken())
-        : null;
-    if (resolveToken == null) {
-      _activeYtmResolveToken = null;
-    }
+    final visited = <int>{...?initialVisited};
+    var targetIndex = index;
+    var effectiveSkipFadeOut = skipFadeOut;
+
     _isLoadingSource = true;
     _pendingFadeInGeneration = null;
     _playRequestedWhileLoading = false;
-    _lastPositionPersistMs = -1;
-    _hasCrossfadeTriggeredForCurrentLoad = false;
-    _proactiveSmartQueueAttemptedForLoad = false;
-    if (_ytmRecoverySongId != song.id) {
-      _ytmRecoverySongId = song.id;
-      _ytmRecoveryCount = 0;
-      _lastYtmRecoveryAt = null;
-    }
-
-    if (!skipFadeOut) {
-      _cancelCrossfade(resetEnvelope: true);
-    } else {
-      // End-of-track crossfade already ramped envelope down; cancel any lingering
-      // timer while preserving the 0.0 envelope until fade-in begins.
-      ++_crossfadeGeneration;
-      _endOfTrackCrossfadeActive = false;
-      _crossfadeTimer?.cancel();
-      _crossfadeTimer = null;
-      final completer = _crossfadeTimerCompleter;
-      _crossfadeTimerCompleter = null;
-      if (completer != null && !completer.isCompleted) {
-        completer.complete();
-      }
-    }
-
-    // Reset ReplayGain state for incoming track until resolved asynchronously.
-    _currentReplayGainDb = 0.0;
-    _currentReplayGainMultiplier = 1.0;
-    clearABLoop();
-    unawaited(_loadSponsorSegmentsForSong(song));
-
-    // Reset position immediately on track switch (M-15)
-    _emitState(
-      _stateController.value.copyWith(
-        currentSong: song,
-        currentIndex: index,
-        position: Duration.zero,
-        duration: song.duration > 0
-            ? Duration(milliseconds: song.duration)
-            : Duration.zero,
-        clearError: true,
-      ),
-    );
-
-    // Opt-in gentle crossfade fade-out if enabled and currently playing
-    if (!skipFadeOut &&
-        _crossfadeConfig.enabled &&
-        _stateController.value.isPlaying) {
-      await fadeOutForTrackSwitch(generation: gen);
-      if (gen != _loadGeneration || _isDisposed) return;
-    }
 
     var startDeferredPlay = false;
     try {
-      Uri audioUri;
-      Map<String, String> streamHeaders = const {};
-      String? ytmVideoId;
-      if (song.filePath.startsWith('ytm://')) {
-        ytmVideoId = YouTubeMusicService.extractVideoId(song.filePath);
-        if (ytmVideoId == null) {
-          throw StateError('Invalid YouTube Music ID');
-        }
-        final resolved = await YouTubeBackend.instance.resolveStream(
-          ytmVideoId,
-          quality: _streamQuality,
-          cancelToken: resolveToken,
-        );
-        if (gen != _loadGeneration || _isDisposed) return;
-        if (resolved.loudnessDb != null) {
-          _cacheYtmLoudness(ytmVideoId, resolved.loudnessDb!);
-        }
-        if (!resolved.requiresProxy ||
-            (Platform.environment.containsKey('FLUTTER_TEST') &&
-                !allowProxyInTest)) {
-          audioUri = Uri.parse(resolved.url);
-          streamHeaders = resolved.headers;
-        } else {
-          final targetVideoId = ytmVideoId;
-          audioUri = await YouTubeStreamProxy.instance.registerStream(
-            key: targetVideoId,
-            stream: resolved,
-            onRefreshStream: (key) async {
-              if (gen != _loadGeneration || _isDisposed) return null;
-              final refreshed = await YouTubeBackend.instance.resolveStream(
-                key,
-                quality: _streamQuality,
-                forceRefresh: true,
-              );
-              if (gen != _loadGeneration || _isDisposed) return null;
-              return refreshed;
-            },
-          );
-          if (gen != _loadGeneration || _isDisposed) {
-            YouTubeStreamProxy.instance.unregisterStream(targetVideoId);
-            return;
-          }
-          _activeProxyStreamKey = targetVideoId;
-          streamHeaders = const {};
-        }
-        song = song.copyWith(
-          format: resolved.format,
-          bitrate: resolved.bitrateKbps,
-        );
-        if (index < _queue.length) {
-          _queue[index] = song;
-        }
-      } else {
-        audioUri = _resolveLocalOrDirectUri(song);
-      }
-
-      final activeSource = AudioSource.uri(
-        audioUri,
-        headers: streamHeaders.isNotEmpty ? streamHeaders : null,
-      );
-
-      try {
-        await _setPlayerSourcesForWindow(
-          index: index,
-          activeSource: activeSource,
-          generation: gen,
-        );
-      } catch (e) {
-        // Retry once with force-refreshed stream URL for expired YouTube streams
-        if (ytmVideoId != null && gen == _loadGeneration && !_isDisposed) {
-          final refreshed = await YouTubeBackend.instance.resolveStream(
-            ytmVideoId,
-            quality: _streamQuality,
-            forceRefresh: true,
-            cancelToken: resolveToken,
-          );
-          if (gen != _loadGeneration || _isDisposed) return;
-          if (refreshed.loudnessDb != null) {
-            _cacheYtmLoudness(ytmVideoId, refreshed.loudnessDb!);
-          }
-          final Uri retryUri;
-          final Map<String, String> retryHeaders;
-          if (!refreshed.requiresProxy ||
-              (Platform.environment.containsKey('FLUTTER_TEST') &&
-                  !allowProxyInTest)) {
-            retryUri = Uri.parse(refreshed.url);
-            retryHeaders = refreshed.headers;
-          } else {
-            final targetVideoId = ytmVideoId;
-            retryUri = await YouTubeStreamProxy.instance.registerStream(
-              key: targetVideoId,
-              stream: refreshed,
-              onRefreshStream: (key) async {
-                if (gen != _loadGeneration || _isDisposed) return null;
-                final next = await YouTubeBackend.instance.resolveStream(
-                  key,
-                  quality: _streamQuality,
-                  forceRefresh: true,
-                );
-                if (gen != _loadGeneration || _isDisposed) return null;
-                return next;
-              },
-            );
-            if (gen != _loadGeneration || _isDisposed) {
-              YouTubeStreamProxy.instance.unregisterStream(targetVideoId);
-              return;
-            }
-            _activeProxyStreamKey = targetVideoId;
-            retryHeaders = const {};
-          }
-          song = song.copyWith(
-            format: refreshed.format,
-            bitrate: refreshed.bitrateKbps,
-          );
-          if (index < _queue.length) {
-            _queue[index] = song;
-          }
-          final retrySource = AudioSource.uri(
-            retryUri,
-            headers: retryHeaders.isNotEmpty ? retryHeaders : null,
-          );
-          await _setPlayerSourcesForWindow(
-            index: index,
-            activeSource: retrySource,
-            generation: gen,
-          );
-        } else {
-          rethrow;
-        }
-      }
-
-      if (gen != _loadGeneration || _isDisposed) return;
-      if (_hasDeferredEqualizerApply && _isAndroidEqualizerReady) {
-        final pendingEq = _pendingEqualizerState;
-        if (pendingEq != null) {
-          unawaited(applyEqualizerState(pendingEq));
-        }
-      }
-      _emitState(
-        _stateController.value.copyWith(
-          currentSong: song,
-          currentIndex: index,
-          position: Duration.zero,
-          duration:
-              _player.duration ??
-              (song.duration > 0
-                  ? Duration(milliseconds: song.duration)
-                  : Duration.zero),
-          clearError: true,
-        ),
-      );
-
-      if (_applyCachedReplayGainSync(song)) {
-        await _applyEffectiveVolumeAndLoudness();
-      } else {
-        await _resolveAndApplyReplayGainForSong(song, songId: song.id);
-      }
-      if (gen != _loadGeneration || _isDisposed) return;
-
-      if (_crossfadeConfig.enabled) {
-        _pendingFadeInGeneration = gen;
-        _crossfadeEnvelope = 0.0;
-        await _applyEffectiveVolumeAndLoudness();
-      } else {
-        _pendingFadeInGeneration = null;
-      }
-
-      // Prefetch next track stream + local ReplayGain tags respecting queue/shuffle
-      final neighbors = _resolveNeighborIndices(index);
-      if (neighbors.nextIndex != null &&
-          neighbors.nextIndex! >= 0 &&
-          neighbors.nextIndex! < _queue.length) {
-        unawaited(
-          YouTubeBackend.instance.prefetchStream(
-            _queue[neighbors.nextIndex!],
-            quality: _streamQuality,
-          ),
-        );
-      }
-      unawaited(_prefetchReplayGainForNeighbors(index));
-
-      if (_playRequestedWhileLoading) {
-        _playRequestedWhileLoading = false;
-        final playInterruptGen = _playbackInterruptGeneration;
-        await _persistSavedWasPlaying(true);
-        if (gen != _loadGeneration ||
-            playInterruptGen != _playbackInterruptGeneration ||
-            _isDisposed ||
-            _queue.isEmpty) {
-          await _persistSavedWasPlaying(false);
+      while (true) {
+        if (targetIndex < 0 ||
+            targetIndex >= _queue.length ||
+            gen != _loadGeneration ||
+            _isDisposed) {
           return;
         }
-        _recordLocalPlaybackActivity(forcePersist: true);
-        startDeferredPlay = true;
-      }
-    } on YouTubeCancelledException {
-      if (gen == _loadGeneration && !_isDisposed) {
-        _playRequestedWhileLoading = false;
-        _clearTrackTransition();
-        _cancelCrossfade(resetEnvelope: true);
-      }
-      return;
-    } catch (e) {
-      final sanitized = _sanitizeError(e);
-      unawaited(_persistSavedWasPlaying(false));
-      unawaited(
-        AppLogger.e(
-          'Failed to load "${song.title}": $sanitized',
-          tag: 'AudioPlayerService',
-        ),
-      );
-      if (gen == _loadGeneration && !_isDisposed) {
-        _playRequestedWhileLoading = false;
+        visited.add(targetIndex);
+        var song = _queue[targetIndex];
+        _activeYtmResolveToken?.cancel();
+        final incomingVideoId = song.filePath.startsWith('ytm://')
+            ? YouTubeMusicService.extractVideoId(song.filePath)
+            : null;
+        final prevProxyKey = _activeProxyStreamKey;
+        if (prevProxyKey != null && prevProxyKey != incomingVideoId) {
+          _activeProxyStreamKey = null;
+          YouTubeStreamProxy.instance.unregisterStream(prevProxyKey);
+        }
+        final resolveToken = song.filePath.startsWith('ytm://')
+            ? (_activeYtmResolveToken = YouTubeCancelToken())
+            : null;
+        if (resolveToken == null) {
+          _activeYtmResolveToken = null;
+        }
         _pendingFadeInGeneration = null;
-        _clearTrackTransition();
-        try {
-          await _player.stop();
-        } catch (_) {}
+        _lastPositionPersistMs = -1;
+        _hasCrossfadeTriggeredForCurrentLoad = false;
+        _proactiveSmartQueueAttemptedForLoad = false;
+        if (_ytmRecoverySongId != song.id) {
+          _ytmRecoverySongId = song.id;
+          _ytmRecoveryCount = 0;
+          _lastYtmRecoveryAt = null;
+        }
+
+        if (!effectiveSkipFadeOut) {
+          _cancelCrossfade(resetEnvelope: true);
+        } else {
+          // End-of-track crossfade already ramped envelope down; cancel any lingering
+          // timer while preserving the 0.0 envelope until fade-in begins.
+          ++_crossfadeGeneration;
+          _endOfTrackCrossfadeActive = false;
+          _crossfadeTimer?.cancel();
+          _crossfadeTimer = null;
+          final completer = _crossfadeTimerCompleter;
+          _crossfadeTimerCompleter = null;
+          if (completer != null && !completer.isCompleted) {
+            completer.complete();
+          }
+        }
+
+        // Reset ReplayGain state for incoming track until resolved asynchronously.
+        _currentReplayGainDb = 0.0;
+        _currentReplayGainMultiplier = 1.0;
+        clearABLoop();
+        unawaited(_loadSponsorSegmentsForSong(song));
+
+        // Reset position immediately on track switch (M-15)
         _emitState(
           _stateController.value.copyWith(
             currentSong: song,
-            currentIndex: index,
+            currentIndex: targetIndex,
             position: Duration.zero,
-            isPlaying: false,
-            processingState: ProcessingState.idle,
-            isTransitioningTrack: false,
-            lastError: silentError ? null : sanitized,
-            clearError: silentError,
+            duration: song.duration > 0
+                ? Duration(milliseconds: song.duration)
+                : Duration.zero,
+            clearError: true,
           ),
         );
+
+        // Opt-in gentle crossfade fade-out if enabled and currently playing
+        if (!effectiveSkipFadeOut &&
+            _crossfadeConfig.enabled &&
+            _stateController.value.isPlaying) {
+          await fadeOutForTrackSwitch(generation: gen);
+          if (gen != _loadGeneration || _isDisposed) return;
+        }
+
+        try {
+          Uri audioUri;
+          Map<String, String> streamHeaders = const {};
+          String? ytmVideoId;
+          if (song.filePath.startsWith('ytm://')) {
+            ytmVideoId = YouTubeMusicService.extractVideoId(song.filePath);
+            if (ytmVideoId == null) {
+              throw StateError('Invalid YouTube Music ID');
+            }
+            final resolved = await YouTubeBackend.instance.resolveStream(
+              ytmVideoId,
+              quality: _streamQuality,
+              cancelToken: resolveToken,
+            );
+            if (gen != _loadGeneration || _isDisposed) return;
+            if (resolved.loudnessDb != null) {
+              _cacheYtmLoudness(ytmVideoId, resolved.loudnessDb!);
+            }
+            if (!resolved.requiresProxy ||
+                (Platform.environment.containsKey('FLUTTER_TEST') &&
+                    !allowProxyInTest)) {
+              audioUri = Uri.parse(resolved.url);
+              streamHeaders = resolved.headers;
+            } else {
+              final targetVideoId = ytmVideoId;
+              audioUri = await YouTubeStreamProxy.instance.registerStream(
+                key: targetVideoId,
+                stream: resolved,
+                onRefreshStream: (key) async {
+                  if (gen != _loadGeneration || _isDisposed) return null;
+                  final refreshed = await YouTubeBackend.instance.resolveStream(
+                    key,
+                    quality: _streamQuality,
+                    forceRefresh: true,
+                  );
+                  if (gen != _loadGeneration || _isDisposed) return null;
+                  return refreshed;
+                },
+              );
+              if (gen != _loadGeneration || _isDisposed) {
+                YouTubeStreamProxy.instance.unregisterStream(targetVideoId);
+                return;
+              }
+              _activeProxyStreamKey = targetVideoId;
+              streamHeaders = const {};
+            }
+            song = song.copyWith(
+              format: resolved.format,
+              bitrate: resolved.bitrateKbps,
+            );
+            if (targetIndex < _queue.length) {
+              _queue[targetIndex] = song;
+            }
+          } else {
+            if (_isMissingLocalFilesystemTrack(song)) {
+              throw _MissingLocalAudioFileException(song.filePath);
+            }
+            audioUri = _resolveLocalOrDirectUri(song);
+          }
+
+          final activeSource = AudioSource.uri(
+            audioUri,
+            headers: streamHeaders.isNotEmpty ? streamHeaders : null,
+          );
+
+          try {
+            await _setPlayerSourcesForWindow(
+              index: targetIndex,
+              activeSource: activeSource,
+              generation: gen,
+            );
+          } catch (e) {
+            // Retry once with force-refreshed stream URL for expired YouTube streams
+            if (ytmVideoId != null && gen == _loadGeneration && !_isDisposed) {
+              final refreshed = await YouTubeBackend.instance.resolveStream(
+                ytmVideoId,
+                quality: _streamQuality,
+                forceRefresh: true,
+                cancelToken: resolveToken,
+              );
+              if (gen != _loadGeneration || _isDisposed) return;
+              if (refreshed.loudnessDb != null) {
+                _cacheYtmLoudness(ytmVideoId, refreshed.loudnessDb!);
+              }
+              final Uri retryUri;
+              final Map<String, String> retryHeaders;
+              if (!refreshed.requiresProxy ||
+                  (Platform.environment.containsKey('FLUTTER_TEST') &&
+                      !allowProxyInTest)) {
+                retryUri = Uri.parse(refreshed.url);
+                retryHeaders = refreshed.headers;
+              } else {
+                final targetVideoId = ytmVideoId;
+                retryUri = await YouTubeStreamProxy.instance.registerStream(
+                  key: targetVideoId,
+                  stream: refreshed,
+                  onRefreshStream: (key) async {
+                    if (gen != _loadGeneration || _isDisposed) return null;
+                    final next = await YouTubeBackend.instance.resolveStream(
+                      key,
+                      quality: _streamQuality,
+                      forceRefresh: true,
+                    );
+                    if (gen != _loadGeneration || _isDisposed) return null;
+                    return next;
+                  },
+                );
+                if (gen != _loadGeneration || _isDisposed) {
+                  YouTubeStreamProxy.instance.unregisterStream(targetVideoId);
+                  return;
+                }
+                _activeProxyStreamKey = targetVideoId;
+                retryHeaders = const {};
+              }
+              song = song.copyWith(
+                format: refreshed.format,
+                bitrate: refreshed.bitrateKbps,
+              );
+              if (targetIndex < _queue.length) {
+                _queue[targetIndex] = song;
+              }
+              final retrySource = AudioSource.uri(
+                retryUri,
+                headers: retryHeaders.isNotEmpty ? retryHeaders : null,
+              );
+              await _setPlayerSourcesForWindow(
+                index: targetIndex,
+                activeSource: retrySource,
+                generation: gen,
+              );
+            } else {
+              rethrow;
+            }
+          }
+
+          if (gen != _loadGeneration || _isDisposed) return;
+          _consecutiveLocalLoadErrors = 0;
+          if (_hasDeferredEqualizerApply && _isAndroidEqualizerReady) {
+            final pendingEq = _pendingEqualizerState;
+            if (pendingEq != null) {
+              unawaited(applyEqualizerState(pendingEq));
+            }
+          }
+          _emitState(
+            _stateController.value.copyWith(
+              currentSong: song,
+              currentIndex: targetIndex,
+              position: Duration.zero,
+              duration:
+                  _player.duration ??
+                  (song.duration > 0
+                      ? Duration(milliseconds: song.duration)
+                      : Duration.zero),
+              clearError: true,
+            ),
+          );
+
+          if (_applyCachedReplayGainSync(song)) {
+            await _applyEffectiveVolumeAndLoudness();
+          } else {
+            await _resolveAndApplyReplayGainForSong(song, songId: song.id);
+          }
+          if (gen != _loadGeneration || _isDisposed) return;
+
+          if (_crossfadeConfig.enabled) {
+            _pendingFadeInGeneration = gen;
+            _crossfadeEnvelope = 0.0;
+            await _applyEffectiveVolumeAndLoudness();
+          } else {
+            _pendingFadeInGeneration = null;
+          }
+
+          // Prefetch next track stream + local ReplayGain tags respecting queue/shuffle
+          final neighbors = _resolveNeighborIndices(targetIndex);
+          if (neighbors.nextIndex != null &&
+              neighbors.nextIndex! >= 0 &&
+              neighbors.nextIndex! < _queue.length) {
+            unawaited(
+              YouTubeBackend.instance.prefetchStream(
+                _queue[neighbors.nextIndex!],
+                quality: _streamQuality,
+              ),
+            );
+          }
+          unawaited(_prefetchReplayGainForNeighbors(targetIndex));
+
+          if (_playRequestedWhileLoading) {
+            _playRequestedWhileLoading = false;
+            final playInterruptGen = _playbackInterruptGeneration;
+            await _persistSavedWasPlaying(true);
+            if (gen != _loadGeneration ||
+                playInterruptGen != _playbackInterruptGeneration ||
+                _isDisposed ||
+                _queue.isEmpty) {
+              await _persistSavedWasPlaying(false);
+              return;
+            }
+            _recordLocalPlaybackActivity(forcePersist: true);
+            startDeferredPlay = true;
+          }
+          break;
+        } on YouTubeCancelledException {
+          if (gen == _loadGeneration && !_isDisposed) {
+            _playbackIntentActive = false;
+            _playRequestedWhileLoading = false;
+            _clearTrackTransition();
+            _cancelCrossfade(resetEnvelope: true);
+          }
+          return;
+        } catch (e) {
+          final sanitized = _sanitizeError(e);
+          final canAutoSkip =
+              gen == _loadGeneration &&
+              !_isDisposed &&
+              autoSkipOnMissing &&
+              !silentError &&
+              !song.filePath.startsWith('ytm://') &&
+              _isAutoSkippableLocalSourceError(e);
+          if (canAutoSkip &&
+              _consecutiveLocalLoadErrors < maxConsecutiveMissingSkips) {
+            final nextCandidate = _resolveNextAutoSkipIndex(
+              targetIndex,
+              visited,
+            );
+            if (nextCandidate != null) {
+              _consecutiveLocalLoadErrors++;
+              _recentlyAutoSkippedSongIds.add(song.id);
+              unawaited(
+                AppLogger.w(
+                  'Auto-skipping missing/unplayable local track "${song.title}" '
+                  '(skip $_consecutiveLocalLoadErrors/$maxConsecutiveMissingSkips): $sanitized',
+                  tag: 'AudioPlayerService',
+                ),
+              );
+              targetIndex = nextCandidate;
+              effectiveSkipFadeOut = true;
+              continue;
+            }
+          }
+
+          unawaited(_persistSavedWasPlaying(false));
+          unawaited(
+            AppLogger.e(
+              'Failed to load "${song.title}": $sanitized',
+              tag: 'AudioPlayerService',
+            ),
+          );
+          if (gen == _loadGeneration && !_isDisposed) {
+            _playbackIntentActive = false;
+            _playRequestedWhileLoading = false;
+            _pendingFadeInGeneration = null;
+            _clearTrackTransition();
+            try {
+              await _player.stop();
+            } catch (_) {}
+            _emitState(
+              _stateController.value.copyWith(
+                currentSong: song,
+                currentIndex: targetIndex,
+                position: Duration.zero,
+                isPlaying: false,
+                processingState: ProcessingState.idle,
+                isTransitioningTrack: false,
+                lastError: silentError ? null : sanitized,
+                clearError: silentError,
+              ),
+            );
+          }
+          _crossfadeEnvelope = 1.0;
+          await _applyEffectiveVolumeAndLoudness();
+          break;
+        }
       }
-      _crossfadeEnvelope = 1.0;
-      await _applyEffectiveVolumeAndLoudness();
     } finally {
       if (gen == _loadGeneration) {
         _isUpdatingSource = false;
@@ -4550,6 +4935,7 @@ class AudioPlayerService {
   Future<void> _handlePlaybackComplete() async {
     final s = _stateController.value;
     if (!_willAutoAdvanceOnComplete(s)) {
+      _playbackIntentActive = false;
       SleepTimerService.instance.clearStopAfterCurrentSong();
       _clearTrackTransition();
       _cancelCrossfade(resetEnvelope: true);
