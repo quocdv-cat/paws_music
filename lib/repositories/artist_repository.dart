@@ -54,14 +54,13 @@ class ArtistRepository {
     final rows = await database.customSelect(
       '''
       SELECT
-        CASE WHEN TRIM(artist) = '' THEN 'Unknown Artist' ELSE TRIM(artist) END AS artist_key,
+        artist AS artist_key,
         COUNT(*) AS song_count,
-        COUNT(DISTINCT CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END)
-          AS album_count,
+        COUNT(DISTINCT album) AS album_count,
         MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
                  THEN artwork_path END) AS artwork
       FROM music_songs
-      GROUP BY artist_key
+      GROUP BY artist
       ''',
       readsFrom: {database.musicSongs},
     ).get();
@@ -88,16 +87,15 @@ class ArtistRepository {
     final rows = await database.customSelect(
       '''
       SELECT
-        CASE WHEN TRIM(artist) = '' THEN 'Unknown Artist' ELSE TRIM(artist) END AS artist_key,
+        artist AS artist_key,
         COUNT(*) AS song_count,
-        COUNT(DISTINCT CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END)
-          AS album_count,
+        COUNT(DISTINCT album) AS album_count,
         MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
                  THEN artwork_path END) AS artwork
       FROM music_songs
       WHERE artist LIKE ? ESCAPE '\\'
-      GROUP BY artist_key
-      ORDER BY LOWER(artist_key) ASC
+      GROUP BY artist
+      ORDER BY LOWER(artist) ASC
       LIMIT ?
       ''',
       variables: [
@@ -121,10 +119,7 @@ class ArtistRepository {
   Future<ArtistDetails?> getArtistDetails(String artistName) async {
     final normalizedName = _normalizeArtistKey(artistName);
     final allRows = await (database.select(database.musicSongs)
-          ..where((tbl) => normalizedName == 'Unknown Artist'
-              ? (tbl.artist.trim().equals('') |
-                  tbl.artist.trim().equals('Unknown Artist'))
-              : tbl.artist.trim().equals(normalizedName))
+          ..where((tbl) => tbl.artist.equals(normalizedName))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.title, mode: OrderingMode.asc),
           ]))

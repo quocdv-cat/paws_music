@@ -70,17 +70,17 @@ class AlbumRepository {
     final rows = await database.customSelect(
       '''
       SELECT
-        CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END AS album_key,
+        album AS album_key,
         COUNT(*) AS song_count,
         COALESCE(SUM(duration), 0) AS total_duration,
         COALESCE(MIN(CASE WHEN year > 0 THEN year END), 0) AS album_year,
-        MAX(CASE WHEN TRIM(album_artist) <> '' AND TRIM(album_artist) <> 'Unknown Artist'
-                 THEN TRIM(album_artist) END) AS album_artist_name,
-        MAX(CASE WHEN TRIM(artist) <> '' THEN TRIM(artist) END) AS artist_name,
+        MAX(CASE WHEN album_artist <> '' AND album_artist <> 'Unknown Artist'
+                 THEN album_artist END) AS album_artist_name,
+        MAX(CASE WHEN artist <> '' THEN artist END) AS artist_name,
         MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
                  THEN artwork_path END) AS artwork
       FROM music_songs
-      GROUP BY album_key
+      GROUP BY album
       ''',
       readsFrom: {database.musicSongs},
     ).get();
@@ -111,21 +111,21 @@ class AlbumRepository {
     final rows = await database.customSelect(
       '''
       SELECT
-        CASE WHEN TRIM(album) = '' THEN 'Unknown Album' ELSE TRIM(album) END AS album_key,
+        album AS album_key,
         COUNT(*) AS song_count,
         COALESCE(SUM(duration), 0) AS total_duration,
         COALESCE(MIN(CASE WHEN year > 0 THEN year END), 0) AS album_year,
-        MAX(CASE WHEN TRIM(album_artist) <> '' AND TRIM(album_artist) <> 'Unknown Artist'
-                 THEN TRIM(album_artist) END) AS album_artist_name,
-        MAX(CASE WHEN TRIM(artist) <> '' THEN TRIM(artist) END) AS artist_name,
+        MAX(CASE WHEN album_artist <> '' AND album_artist <> 'Unknown Artist'
+                 THEN album_artist END) AS album_artist_name,
+        MAX(CASE WHEN artist <> '' THEN artist END) AS artist_name,
         MAX(CASE WHEN artwork_path IS NOT NULL AND artwork_path <> ''
                  THEN artwork_path END) AS artwork
       FROM music_songs
       WHERE album LIKE ? ESCAPE '\\'
          OR artist LIKE ? ESCAPE '\\'
          OR album_artist LIKE ? ESCAPE '\\'
-      GROUP BY album_key
-      ORDER BY LOWER(album_key) ASC
+      GROUP BY album
+      ORDER BY LOWER(album) ASC
       LIMIT ?
       ''',
       variables: [
@@ -155,10 +155,7 @@ class AlbumRepository {
   Future<AlbumDetails?> getAlbumDetails(String albumName) async {
     final normalizedName = _normalizeAlbumKey(albumName);
     final rows = await (database.select(database.musicSongs)
-          ..where((tbl) => normalizedName == 'Unknown Album'
-              ? (tbl.album.trim().equals('') |
-                  tbl.album.trim().equals('Unknown Album'))
-              : tbl.album.trim().equals(normalizedName))
+          ..where((tbl) => tbl.album.equals(normalizedName))
           ..orderBy([
             (tbl) => OrderingTerm(expression: tbl.discNumber, mode: OrderingMode.asc),
             (tbl) => OrderingTerm(expression: tbl.trackNumber, mode: OrderingMode.asc),
