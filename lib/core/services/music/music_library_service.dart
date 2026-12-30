@@ -62,6 +62,11 @@ class MusicLibraryService {
   final bool? _isAndroidOverride;
   final Future<Map<String, dynamic>?> Function(String path)? _metadataExtractor;
 
+  Future<LibraryScanReport>? _inFlightScan;
+
+  /// Whether a device library scan is currently executing.
+  bool get isScanning => _inFlightScan != null;
+
   static int _normalizeBitrateKbps(int rawBitrate) {
     if (rawBitrate <= 0) return 0;
     // Android MediaStore / MediaMetadataRetriever report bps (e.g. 320000).
@@ -181,6 +186,36 @@ class MusicLibraryService {
         scanCompleted: false,
       );
     }
+
+    // Single-flight re-entrancy lock (P2-15): coalesce overlapping scans onto
+    // the active in-flight future and always release the lock in `finally`.
+    final existing = _inFlightScan;
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _scanDeviceWithReportInternal(
+      pruneMissing: pruneMissing,
+      isCancelled: isCancelled,
+      preserveReferencedSongs: preserveReferencedSongs,
+      fileStatusProber: fileStatusProber,
+    );
+    _inFlightScan = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightScan, future)) {
+        _inFlightScan = null;
+      }
+    }
+  }
+
+  Future<LibraryScanReport> _scanDeviceWithReportInternal({
+    bool pruneMissing = false,
+    bool Function()? isCancelled,
+    bool preserveReferencedSongs = true,
+    FileStatusProber? fileStatusProber,
+  }) async {
 
     final isAllowed = await requestMediaPermission();
     if (!isAllowed) {

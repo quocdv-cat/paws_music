@@ -361,7 +361,9 @@ final jamRelayUrlProvider =
 // ==================== Sleep Timer Providers ====================
 
 final sleepTimerServiceProvider = Provider<SleepTimerService>((ref) {
-  return SleepTimerService.instance;
+  final service = SleepTimerService.instance;
+  ref.onDispose(service.cancel);
+  return service;
 });
 
 final sleepTimerRemainingProvider = StreamProvider<Duration?>((ref) {

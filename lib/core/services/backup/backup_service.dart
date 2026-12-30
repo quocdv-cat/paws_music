@@ -593,23 +593,34 @@ class BackupService {
     final lyricsMap = <String, String>{};
     final lyricsDir = await _resolveLyricsDir();
     if (lyricsDir != null) {
-      for (final song in songs) {
-        if (lyricsMap.length >= maxBackupLyricsEntries) break;
-        if (song.filePath.isEmpty ||
-            lyricsMap.containsKey(song.filePath) ||
-            !_isSafeLyricsSongId(song.id)) {
-          continue;
+      final lrcFilesByName = <String, File>{};
+      try {
+        await for (final entity in lyricsDir.list(followLinks: false)) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.lrc')) {
+            lrcFilesByName[p.basename(entity.path)] = entity;
+          }
         }
-        final lrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
-        if (!await lrcFile.exists()) continue;
-        try {
-          final fileLength = await lrcFile.length();
-          if (fileLength <= 0 || fileLength > maxBackupLyricsBytes) continue;
-          final content = await _readLyricsContent(lrcFile);
-          if (content == null || content.trim().isEmpty) continue;
-          if (utf8.encode(content).length > maxBackupLyricsBytes) continue;
-          lyricsMap[song.filePath] = content;
-        } catch (_) {}
+      } catch (_) {}
+
+      if (lrcFilesByName.isNotEmpty) {
+        for (final song in songs) {
+          if (lyricsMap.length >= maxBackupLyricsEntries) break;
+          if (song.filePath.isEmpty ||
+              lyricsMap.containsKey(song.filePath) ||
+              !_isSafeLyricsSongId(song.id)) {
+            continue;
+          }
+          final lrcFile = lrcFilesByName['${song.id}.lrc'];
+          if (lrcFile == null) continue;
+          try {
+            final fileLength = await lrcFile.length();
+            if (fileLength <= 0 || fileLength > maxBackupLyricsBytes) continue;
+            final content = await _readLyricsContent(lrcFile);
+            if (content == null || content.trim().isEmpty) continue;
+            if (utf8.encode(content).length > maxBackupLyricsBytes) continue;
+            lyricsMap[song.filePath] = content;
+          } catch (_) {}
+        }
       }
     }
 
