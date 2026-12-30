@@ -376,6 +376,7 @@ class AudioPlayerService {
   int _consecutiveLocalLoadErrors = 0;
   bool _autoSkipInFlight = false;
   bool _playbackIntentActive = false;
+  final Set<String> _recentlyAutoSkippedSongIds = <String>{};
 
   /// Optional test hook overriding filesystem existence checks for local
   /// tracks. Under `FLUTTER_TEST`, defaults to `true` unless overridden so
@@ -1000,6 +1001,13 @@ class AudioPlayerService {
               tag: 'AudioPlayerService',
             ),
           );
+          // While _loadIndex / _setPlayerSourcesForWindow is actively loading,
+          // the load Future owns error handling & bounded auto-skip; ignore
+          // concurrent event-channel errors to prevent double-skip or premature
+          // state clobbering.
+          if (_isLoadingSource || _isUpdatingSource) {
+            return;
+          }
           _handlePlaybackStreamError(
             sanitized,
             originalError: error,
@@ -1012,6 +1020,10 @@ class AudioPlayerService {
         _player.currentIndexStream.listen(
           (newIdx) {
             if (_isUpdatingSource || _isLoadingSource || _isDisposed) return;
+            if (_player.processingState == ProcessingState.idle ||
+                _player.playbackEvent.errorCode != null) {
+              return;
+            }
             if (newIdx == null ||
                 _activeWindowLength <= 1 ||
                 newIdx == _activeWindowSlot) {
@@ -1022,9 +1034,12 @@ class AudioPlayerService {
                 newIdx < _windowQueueIndices.length) {
               final targetQueueIdx = _windowQueueIndices[newIdx];
               if (targetQueueIdx >= 0 && targetQueueIdx < _queue.length) {
+                final nextSong = _queue[targetQueueIdx];
+                if (_recentlyAutoSkippedSongIds.contains(nextSong.id)) {
+                  return;
+                }
                 _activeWindowSlot = newIdx;
                 _consecutiveLocalLoadErrors = 0;
-                final nextSong = _queue[targetQueueIdx];
                 _lastPositionPersistMs = -1;
                 _hasCrossfadeTriggeredForCurrentLoad = false;
                 _proactiveSmartQueueAttemptedForLoad = false;
@@ -1547,8 +1562,13 @@ class AudioPlayerService {
     if (_autoSkipInFlight) {
       return true;
     }
-    if (_isDisposed || _isLoadingSource || _queue.isEmpty) {
+    if (_isDisposed || _queue.isEmpty) {
       return false;
+    }
+    // Defer to _loadIndex's own catch/auto-skip loop while a source load is in
+    // flight so concurrent stream errors never double-increment or clobber state.
+    if (_isLoadingSource || _isUpdatingSource) {
+      return true;
     }
     final s = _stateController.value;
     var fromIndex = s.currentIndex.clamp(0, _queue.length - 1);
@@ -1564,6 +1584,20 @@ class AudioPlayerService {
     final failingSong = _queue[fromIndex];
     if (failingSong.filePath.startsWith('ytm://')) {
       return false;
+    }
+    // Guard against stale delayed errorStream events from a track already
+    // skipped by _loadIndex (or a non-active slot while the active track is
+    // already healthy/ready and playing), preventing double-skip past the next
+    // valid track.
+    if (_recentlyAutoSkippedSongIds.contains(failingSong.id) &&
+        fromIndex != s.currentIndex) {
+      return true;
+    }
+    if (failedWindowSlot != null &&
+        failedWindowSlot != _activeWindowSlot &&
+        _player.processingState == ProcessingState.ready &&
+        _player.playing) {
+      return true;
     }
     final wasActivePlayback =
         _playbackIntentActive ||
@@ -1587,6 +1621,7 @@ class AudioPlayerService {
 
     _autoSkipInFlight = true;
     _consecutiveLocalLoadErrors++;
+    _recentlyAutoSkippedSongIds.add(failingSong.id);
     final interruptGen = _playbackInterruptGeneration;
     final queueSeq = _queueCallSeq;
     unawaited(
@@ -1910,6 +1945,7 @@ class AudioPlayerService {
     _pendingRestorePositionMs = null;
     _consecutiveLocalLoadErrors = 0;
     _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_smartQueueGeneration;
     _recentSmartQueueKeys.clear();
     _proactiveSmartQueueAttemptedForLoad = false;
@@ -1961,6 +1997,7 @@ class AudioPlayerService {
     if (index < 0 || index >= _queue.length) return;
     _consecutiveLocalLoadErrors = 0;
     _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     final callToken = ++_queueCallSeq;
     final interruptGen = _playbackInterruptGeneration;
     final keepForeground =
@@ -2118,6 +2155,7 @@ class AudioPlayerService {
     _playbackIntentActive = false;
     _consecutiveLocalLoadErrors = 0;
     _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_playbackInterruptGeneration;
     ++_loadGeneration;
     _activeYtmResolveToken?.cancel();
@@ -3024,6 +3062,7 @@ class AudioPlayerService {
     _playbackIntentActive = false;
     _consecutiveLocalLoadErrors = 0;
     _autoSkipInFlight = false;
+    _recentlyAutoSkippedSongIds.clear();
     ++_playbackInterruptGeneration;
     ++_queueCallSeq;
     ++_loadGeneration;
@@ -3768,6 +3807,7 @@ class AudioPlayerService {
             );
             if (nextCandidate != null) {
               _consecutiveLocalLoadErrors++;
+              _recentlyAutoSkippedSongIds.add(song.id);
               unawaited(
                 AppLogger.w(
                   'Auto-skipping missing/unplayable local track "${song.title}" '

@@ -80,6 +80,7 @@ Song _ytmTrack(int idx, {String? videoId}) {
 class _Gate2JustAudioMock {
   Duration defaultLoadDuration = const Duration(minutes: 3);
   bool Function(String uri)? shouldFailLoadUri;
+  bool emitEventChannelErrorOnLoadFailure = false;
   final List<String> loadedUris = [];
   final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
   final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
@@ -88,6 +89,7 @@ class _Gate2JustAudioMock {
 
   void resetHooks() {
     shouldFailLoadUri = null;
+    emitEventChannelErrorOnLoadFailure = false;
     loadedUris.clear();
   }
 
@@ -153,6 +155,15 @@ class _Gate2JustAudioMock {
             final activeUri = _extractActiveUri(args);
             loadedUris.add(activeUri);
             if (shouldFailLoadUri?.call(activeUri) == true) {
+              if (emitEventChannelErrorOnLoadFailure) {
+                emitPlaybackError(
+                  playerId,
+                  errorCode: 2005,
+                  message:
+                      'Source error: FileNotFoundException ENOENT ($activeUri)',
+                  currentIndex: initialIdx,
+                );
+              }
               throw PlatformException(
                 code: '0',
                 message: 'Source error: FileNotFoundException ENOENT ($activeUri)',
@@ -598,6 +609,51 @@ void main() {
         expect(service.currentState.processingState, ProcessingState.ready);
         expect(service.currentState.lastError, isNull);
         expect(service.autoSkipInFlightForTest, isFalse);
+      },
+    );
+
+    test(
+      'prevents double-skip past valid next track when both _loadIndex AND errorStream report the same missing track',
+      () async {
+        final c0 = _contentUriTrack(0, id: 'nodup_ok_0');
+        final c1 = _contentUriTrack(1, id: 'nodup_missing_1');
+        final c2 = _contentUriTrack(2, id: 'nodup_ok_2');
+        final c3 = _contentUriTrack(3, id: 'nodup_ok_3');
+
+        // Order 1: Android emits PlaybackEvent(errorCode=2005) concurrently
+        // while load() is in flight and rejecting for c1.
+        audioMock.shouldFailLoadUri = (uri) => uri.contains('/1001');
+        audioMock.emitEventChannelErrorOnLoadFailure = true;
+
+        await service.playQueueForced([c0, c1, c2, c3], startIndex: 0);
+        await _pumpMicrotasks();
+        expect(service.currentState.currentSong?.id, 'nodup_ok_0');
+
+        await service.next();
+        await _pumpMicrotasks(20);
+
+        // Must land strictly on c2 (NEVER double-skip to c3)!
+        expect(service.currentState.currentSong?.id, 'nodup_ok_2');
+        expect(service.currentState.currentIndex, 2);
+        expect(service.currentState.isPlaying, isTrue);
+        expect(service.currentState.lastError, isNull);
+        expect(service.consecutiveLocalLoadErrorsForTest, 0);
+
+        // Order 2: Stale delayed errorStream event from already-skipped c1
+        // arrives AFTER c2 is loaded and actively playing!
+        final pid = audioMock.lastInitializedPlayerId!;
+        audioMock.emitPlaybackError(
+          pid,
+          errorCode: 2005,
+          message: 'Source error: FileNotFoundException ENOENT (/1001)',
+          currentIndex: 1, // slot of already-skipped c1
+        );
+        // Restore playing=true immediately if mock's emitPlaybackError sent data event,
+        // or verify c2 was NOT skipped to c3!
+        await _pumpMicrotasks(20);
+        expect(service.currentState.currentSong?.id, 'nodup_ok_2');
+        expect(service.currentState.currentIndex, 2);
+        expect(service.consecutiveLocalLoadErrorsForTest, 0);
       },
     );
 
