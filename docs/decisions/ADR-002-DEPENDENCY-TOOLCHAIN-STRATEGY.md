@@ -1,8 +1,8 @@
 # ADR-002: Dependency & Android Toolchain Strategy
 
-- **Date:** 2026-12-12 *(Reconciled 2026-12-30 for `v2.0.5+4026`)*
+- **Date:** 2026-12-12 *(Reconciled 2026-12-30 for `v2.0.6+4027`)*
 - **Status:** Accepted (Active Dependency & Toolchain Strategy)
-- **Current Release:** `2.0.5+4026` (`main` @ `784ff27`, tag `v2.0.5`)
+- **Current Release:** `2.0.6+4027` (`main` @ `16e290d`, tag `v2.0.6`)
 
 ---
 

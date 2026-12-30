@@ -1,20 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4026,
-  "versionName": "2.0.5",
+  "versionCode": 4027,
+  "versionName": "2.0.6",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.5/app-release.apk",
-  "sha256": "4F8D11E9B7E7DD8AB5F02DF5FD712DDF17ABC960509325261B5BA6C805817683",
-  "fileSize": 84388803,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.6/app-release.apk",
+  "sha256": "268583E2BCB1122EE34CD928F2F31C525E6C9B18A96D94C194E896E18292C581",
+  "fileSize": 84454339,
   "releaseDate": "2026-12-30",
   "expiresAt": "2027-03-30T00:00:00Z",
   "changelog": [
-    "Củng cố hệ thống MediaSession & phát nhạc nền Android: tách vòng đời dịch vụ âm thanh/EQ/artwork/YTM solver theo FlutterEngine (chống mất DSP/artwork khi hệ thống hủy Activity), khắc phục xung đột Audio Focus, sửa lỗi nút PLAY bật/tắt sai trạng thái, chuẩn hóa đồng bộ hàng đợi/gain/crossfade/seek và chia sẻ ảnh bìa thông báo qua FileProvider content:// trên Android 14",
-    "Tăng độ ổn định YouTube Music & bảo mật phiên đăng nhập: sửa lỗi Android Keystore xóa nhầm phiên khi gặp lỗi tạm thời, củng cố YouTubeStreamProxy (hủy luồng khi chuyển bài, timeout ghi chống treo, cô lập cache đăng nhập/ẩn danh YTM-07), lọc dữ liệu nhạy cảm trên log/lỗi và mở rộng kiểm thử xác thực chữ ký APK phía Kotlin",
-    "Tăng toàn vẹn cơ sở dữ liệu & sao lưu/khôi phục: migration v3 nguyên tử, giữ chỉ số playlist liên tục, khắc phục 4 lỗi BackupService, tối ưu PRAGMA busy_timeout và escape ký tự tìm kiếm SQLite",
-    "Cải thiện UX thiết bị thực & quy trình phát hành: hộp thoại Library dùng rootNavigator, tăng khoảng đệm dưới tránh mini-player, giới hạn retry Riverpod, và tích hợp kiểm thử tích hợp Android Emulator (API 34) cùng cổng xác minh AUD-02 cho bản phát hành ký số"
+    "Khắc phục dứt điểm nút phần cứng KEYCODE_MEDIA_PLAY & KEYCODE_MEDIA_PAUSE trên Android 14 qua cầu nối native PawsMediaSessionBridge: giữ tính bất biến (PLAY khi đang phát không đảo sang tạm dừng, PAUSE khi đã dừng không phát lại) và giữ nguyên toggle cho PLAY_PAUSE / nút tai nghe",
+    "Tự động bỏ qua tệp nhạc cục bộ bị xóa khỏi bộ nhớ thay vì đứng hàng đợi ở trạng thái dừng: lắng nghe errorStream của trình phát kèm giới hạn tối đa 5 lỗi liên tiếp và cơ chế chống bỏ qua kép",
+    "Xóa sạch siêu dữ liệu bài hát tồn dư trên Android MediaSession khi đăng xuất YouTube Music hoặc xóa hàng đợi, đồng thời đồng bộ phiên bản dự phòng trong Cài đặt"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "kQ6YRmaGDC8ncyMfi60RBrfvfdFmBWDwCPYHtc50Dr/Ncz4LuJLT72qTPByONPwXdB5/iE0E9beESQJSFoTYDg=="
+  "manifestSignature": "RgRFtVdgEpE2GBA7CGIP9D+z76wvfn4QZsQscL0SHsZlWx899y8hPyFcFV6/CjrBUUAdY/8DmoIq/E2y2Be7AQ=="
 }
