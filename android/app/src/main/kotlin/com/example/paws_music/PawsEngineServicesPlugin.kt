@@ -138,7 +138,8 @@ internal data class EngineServicesBundle(
     val challengeSolverReleaser: EngineServiceReleaser,
     val secureSessionUnregister: EngineServiceReleaser,
     val channelsUnregister: EngineServiceReleaser,
-    val mediaScanExecutor: ExecutorService
+    val mediaScanExecutor: ExecutorService,
+    val networkHandoffReleaser: EngineServiceReleaser = EngineServiceReleaser {}
 )
 
 internal class PawsEngineServicesLifecycle<E : Any, A : Any>(
@@ -182,6 +183,7 @@ internal class PawsEngineServicesLifecycle<E : Any, A : Any>(
         val bundle = services ?: return
         services = null
 
+        runSafely { bundle.networkHandoffReleaser.release() }
         runSafely { bundle.channelsUnregister.release() }
         runSafely { bundle.secureSessionUnregister.release() }
         runSafely { bundle.audioEffectsManager.unregister() }
@@ -278,6 +280,9 @@ class PawsEngineServicesPlugin : FlutterPlugin, ActivityAware {
             it.register(messenger)
         }
         val mediaSessionBridge = PawsMediaSessionBridge(mainHandler).also { it.register(messenger) }
+        val networkHandoffMonitor = NetworkHandoffMonitor(appContext, mainHandler).also {
+            it.register(messenger)
+        }
 
         val deviceInfoChannel = MethodChannel(messenger, DEVICE_INFO_CHANNEL).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -340,7 +345,8 @@ class PawsEngineServicesPlugin : FlutterPlugin, ActivityAware {
                 deviceInfoChannel.setMethodCallHandler(null)
                 mediaScannerChannel.setMethodCallHandler(null)
             },
-            mediaScanExecutor = mediaScanExecutor
+            mediaScanExecutor = mediaScanExecutor,
+            networkHandoffReleaser = EngineServiceReleaser { networkHandoffMonitor.unregister() }
         )
     }
 
