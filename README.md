@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-2.0.5%2B4026-1DB954?style=flat-square" alt="Version 2.0.5+4026" />
+    <img src="https://img.shields.io/badge/version-2.0.6%2B4027-1DB954?style=flat-square" alt="Version 2.0.6+4027" />
     <img src="https://img.shields.io/badge/Dart-%5E3.12.2-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart ^3.12.2" />
     <img src="https://img.shields.io/badge/Android-minSdk%2026%20%7C%20compileSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 26, compileSdk 37" />
     <img src="https://img.shields.io/badge/State-Riverpod%203%20%2B%20Drift%20v3-0A0A0D?style=flat-square" alt="Riverpod 3 and Drift v3" />
@@ -20,7 +20,7 @@
 
 **Paws Music** (Android launcher label: **Pawse**, `com.example.paws_music` per [`ADR-001`](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)) is a hybrid offline and YouTube Music player for Android built with **Flutter**, **Riverpod 3**, **Drift v3 (`sqlite3` Native Assets)**, **`just_audio`**, **`video_player`**, and **`audio_service`**. Designed around a dark-OLED **DeviceTier-aware Liquid Glass** aesthetic with opt-in **Material You Dynamic Color**, bundled **Google Sans** typography, and full **English / Tiếng Việt** localization, it unifies local audio playback, authenticated YouTube Music streaming, live hybrid Radio, word-synced multi-provider lyrics with shareable Lyric Cards, in-place Music Video + PiP, offline Listening Recap Stories, a 5-band hardware equalizer with auto-headroom protection, Android Auto, Discord RPC, and Ed25519-signed in-app OTA updates.
 
-> **Distribution Model (`v2.0.5+4026` Published Release):** Distributed via signed GitHub Releases (universal `app-release.apk`, split-ABI `arm64-v8a` / `armeabi-v7a` / `x86_64` APKs with unified `versionCode=4026`, and `app-release.aab`, tag [`v2.0.5`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.5)) using application ID `com.example.paws_music` with live Ed25519-signed in-app OTA updates ([`update/manifest.json`](update/manifest.json)). Release builds enforce **R8 code/resource shrinking**, **ART Startup Baseline Profiles**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
+> **Distribution Model (`v2.0.6+4027` Published Release):** Distributed via signed GitHub Releases (universal `app-release.apk`, split-ABI `arm64-v8a` / `armeabi-v7a` / `x86_64` APKs with unified `versionCode=4027`, and `app-release.aab`, tag [`v2.0.6`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.6)) using application ID `com.example.paws_music` with live Ed25519-signed in-app OTA updates ([`update/manifest.json`](update/manifest.json)). Release builds enforce **R8 code/resource shrinking**, **ART Startup Baseline Profiles**, pinned signing certificate parity in CI, and mandatory OTA manifest expiry (`expiresAt <= 90` days).
 
 ---
 
@@ -143,7 +143,7 @@ paws_music/
 │   ├── main.dart                             # CrashReporter, ImageCache bounds, PawsMediaSessionService.init
 │   ├── app.dart                              # Material You dynamic theming, handoff guard, MaterialApp.router
 │   ├── core/
-│   │   ├── constants/app_constants.dart      # AppConstants (2.0.4) & AppRoutes
+│   │   ├── constants/app_constants.dart      # AppConstants (2.0.6+4027) & AppRoutes
 │   │   ├── l10n/app_strings.dart             # Bilingual EN / VI strings
 │   │   ├── routes/app_router.dart            # GoRouter, adaptive AppShell (Pill / NavigationRail)
 │   │   ├── services/                         # audio, backup, database, device, diagnostics, discord, jam, lyrics, media, metadata, music, scrobble, update, youtube
@@ -158,17 +158,17 @@ paws_music/
 │   ├── check_coverage.py                     # LCOV line coverage threshold gate (>= 60%)
 │   ├── check_docs_policy.py                  # Strict Production Documentation allowlist & link checker
 │   └── install_git_hooks.py                  # Local pre-commit & pre-push hook installer
-├── test/                                     # 69 Dart test files (795 tests passing for v2.0.5+4026)
+├── test/                                     # 70 Dart test files (808 tests passing for v2.0.6+4027)
 ├── tool/sign_ota_manifest.dart               # Offline Ed25519 OTA manifest signing & verification CLI
 ├── update/manifest.json                      # Live Ed25519-signed OTA manifest (expiresAt <= 90d)
-└── pubspec.yaml                              # Dependencies, version (2.0.5+4026), assets & GoogleSans font config
+└── pubspec.yaml                              # Dependencies, version (2.0.6+4027), assets & GoogleSans font config
 ```
 
 ---
 
 ## 🛠️ Development & Verification
 
-Verified CI baseline for `v2.0.5+4026` (`Android CI` [`#52701132737`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132737), `Android Integration Tests (API 34)` [`#52701132754`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132754), `Production Docs Policy` [`#52701132876`](https://github.com/quocdv-cat/paws_music/actions/runs/52701132876), `Android Release` [`#52710607096`](https://github.com/quocdv-cat/paws_music/actions/runs/52710607096)): **0** analyzer issues, **795** Flutter tests passing across **69** `*_test.dart` files (**71.02%** line coverage vs `60%` gate), **98** native Kotlin JUnit tests across **9** suites (`:app:testDebugUnitTest` BUILD SUCCESSFUL), **22** Python CI script unit tests under `scripts/ci/`, and **9/9** Android Emulator (API 34) integration test flows.
+Verified CI baseline for `v2.0.6+4027` (`Android CI` [`#52753704258`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704258), `Android Integration Tests (API 34)` [`#52753704431`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704431), `Production Docs Policy` [`#52753704385`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704385), `Android Release` [`#52753718842`](https://github.com/quocdv-cat/paws_music/actions/runs/52753718842)): **0** analyzer issues, **808** Flutter tests passing across **70** `*_test.dart` files (**71.23%** line coverage vs `60%` gate), **104** native Kotlin JUnit tests across **10** suites (`:app:testDebugUnitTest` BUILD SUCCESSFUL), **22** Python CI script unit tests under `scripts/ci/`, and **9/9** Android Emulator (API 34) integration test flows.
 
 ```powershell
 # Static analysis
@@ -199,7 +199,7 @@ dart run tool/sign_ota_manifest.dart verify --manifest update/manifest.json --pu
 
 This repository enforces a strict **Production Documentation Allowlist** via CI and Git hooks (see [`CONTRIBUTING.md`](CONTRIBUTING.md#5-production-documentation-policy-strict-allowlist)). Only the following production documents are permitted:
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v2.0.5+4026`) and `[Unreleased]` tracking
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v2.0.6+4027`) and `[Unreleased]` tracking
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development setup, PR workflow, testing, security restrictions, and documentation policy
 - **[In-App Update & Key Governance Guide](docs/IN_APP_UPDATE_GUIDE.md)** — Ed25519 OTA architecture, signing CLI, key rotation/revocation, and rollback SOP
 - **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Package ID decision (`com.example.paws_music`) and GitHub APK vs Google Play Store policy boundaries
