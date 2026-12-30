@@ -22,6 +22,21 @@ import 'widgets/lyrics_motion_engine.dart';
 class LyricsScreen extends ConsumerStatefulWidget {
   const LyricsScreen({super.key});
 
+  @visibleForTesting
+  static bool forceRenderBackdropInTest = false;
+
+  @visibleForTesting
+  static double resolveBackdropBlurSigma(
+    double backgroundBlurIntensity, {
+    required bool reduceMotion,
+  }) {
+    return AppMotion.resolveBackgroundBlur(
+      backgroundBlurIntensity,
+      baseBlur: 24.0,
+      reduceMotion: reduceMotion,
+    ).clamp(0.0, 36.0);
+  }
+
   @override
   ConsumerState<LyricsScreen> createState() => _LyricsScreenState();
 }
@@ -54,11 +69,10 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
     final appearance = ref.watch(appearanceSettingsProvider).value;
     final usePureBlack = (appearance?.usePureBlack ?? false) && isDark;
     final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
-    final backgroundBlurSigma = AppMotion.resolveBackgroundBlur(
+    final backgroundBlurSigma = LyricsScreen.resolveBackdropBlurSigma(
       appearance?.backgroundBlurIntensity ?? 1.0,
-      baseBlur: 24.0,
       reduceMotion: reduceMotion,
-    ).clamp(0.0, 24.0);
+    );
     final isVi = strings.language == AppLanguage.vi;
     final secondaryMode = ref.watch(lyricsSecondaryModeProvider);
     final currentSong = currentSongAsync.asData?.value;
@@ -137,10 +151,16 @@ class _LyricsScreenState extends ConsumerState<LyricsScreen> {
                           ),
                         ),
                       ),
-                      if (hasArtwork && !usePureBlack && !_isTestEnv) ...[
+                      if (hasArtwork &&
+                          !usePureBlack &&
+                          (!_isTestEnv ||
+                              LyricsScreen.forceRenderBackdropInTest)) ...[
                         Positioned.fill(
-                          child: backgroundBlurSigma > 0.0
+                          child: backgroundBlurSigma > 0.01
                               ? ImageFiltered(
+                                  key: const ValueKey(
+                                    'lyrics_backdrop_blur_filter',
+                                  ),
                                   imageFilter: ImageFilter.blur(
                                     sigmaX: backgroundBlurSigma,
                                     sigmaY: backgroundBlurSigma,

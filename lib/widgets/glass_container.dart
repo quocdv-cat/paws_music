@@ -9,6 +9,33 @@ import '../providers/device_tier_provider.dart';
 import '../providers/settings_provider.dart';
 import '../repositories/settings_repository.dart';
 
+/// Resolved glass rendering parameters shared across [GlassContainer],
+/// frosted pills/buttons, and the Settings Live Glass Preview.
+@immutable
+class GlassRenderSpec {
+  const GlassRenderSpec({
+    required this.requestedBlur,
+    required this.effectiveBlur,
+    required this.useBackdropFilter,
+    required this.useTonalGlassFallback,
+    required this.isBlurCappedByFasterGlass,
+    required this.isPausedByReduceMotion,
+    required this.isSkippedForLowEndFasterGlass,
+    required this.tintOpacity,
+    required this.tonalFallbackOpacity,
+  });
+
+  final double requestedBlur;
+  final double effectiveBlur;
+  final bool useBackdropFilter;
+  final bool useTonalGlassFallback;
+  final bool isBlurCappedByFasterGlass;
+  final bool isPausedByReduceMotion;
+  final bool isSkippedForLowEndFasterGlass;
+  final double tintOpacity;
+  final double tonalFallbackOpacity;
+}
+
 class GlassContainer extends ConsumerWidget {
   const GlassContainer({
     super.key,
@@ -35,7 +62,67 @@ class GlassContainer extends ConsumerWidget {
   /// active transitions or scrolling.
   final bool freezeDuringMotion;
 
-  static const double _fasterGlassMaxSigma = 12.0;
+  static const double fasterGlassMaxSigma = 12.0;
+  static const double minActiveBlurSigma = 0.01;
+
+  /// Single source of truth for resolving effective glass blur, BackdropFilter
+  /// activation, and tint opacity from user appearance settings + device tier.
+  static GlassRenderSpec resolveSpec({
+    required AppearanceSettings appearance,
+    required DeviceTier deviceTier,
+    required bool fasterGlass,
+    required bool reduceMotion,
+    required bool isDark,
+    bool freezeDuringMotion = false,
+    double? blurOverride,
+  }) {
+    final requestedBlur = (blurOverride ?? appearance.glassBlur).clamp(0.0, 30.0);
+    final skippedForLowEndFasterGlass =
+        deviceTier == DeviceTier.lowEnd && fasterGlass;
+    final skipBlurForPerformance =
+        freezeDuringMotion || skippedForLowEndFasterGlass;
+    final isPausedByReduceMotion = appearance.useGlassEffect && reduceMotion;
+
+    final double effectiveBlur;
+    if (!appearance.useGlassEffect ||
+        reduceMotion ||
+        skipBlurForPerformance ||
+        requestedBlur <= minActiveBlurSigma) {
+      effectiveBlur = 0.0;
+    } else if (fasterGlass) {
+      effectiveBlur = requestedBlur.clamp(0.0, fasterGlassMaxSigma);
+    } else {
+      effectiveBlur = requestedBlur;
+    }
+
+    final useBackdropFilter = effectiveBlur > minActiveBlurSigma;
+    final useTonalGlassFallback = appearance.useGlassEffect &&
+        !useBackdropFilter &&
+        requestedBlur > minActiveBlurSigma &&
+        (skipBlurForPerformance || reduceMotion);
+    final isBlurCappedByFasterGlass = useBackdropFilter &&
+        fasterGlass &&
+        requestedBlur > fasterGlassMaxSigma + minActiveBlurSigma;
+
+    final tintOpacity = isDark
+        ? appearance.glassOpacity.clamp(0.05, 0.60)
+        : (appearance.glassOpacity * 1.15).clamp(0.08, 0.65);
+    final tonalFallbackOpacity =
+        (appearance.glassOpacity + (isDark ? 0.54 : 0.64)).clamp(0.68, 0.94);
+
+    return GlassRenderSpec(
+      requestedBlur: requestedBlur,
+      effectiveBlur: effectiveBlur,
+      useBackdropFilter: useBackdropFilter,
+      useTonalGlassFallback: useTonalGlassFallback,
+      isBlurCappedByFasterGlass: isBlurCappedByFasterGlass,
+      isPausedByReduceMotion: isPausedByReduceMotion,
+      isSkippedForLowEndFasterGlass:
+          appearance.useGlassEffect && !reduceMotion && skippedForLowEndFasterGlass,
+      tintOpacity: tintOpacity,
+      tonalFallbackOpacity: tonalFallbackOpacity,
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -55,24 +142,22 @@ class GlassContainer extends ConsumerWidget {
             ? theme.colorScheme.surfaceContainerHigh
             : theme.colorScheme.surface);
 
-    final baseBlur = (blurOverride ?? appearance.glassBlur).clamp(0.0, 30.0);
-    final rawBlur =
-        (baseBlur * appearance.backgroundBlurIntensity).clamp(0.0, 45.0);
-    final skipBlurForPerformance =
-        freezeDuringMotion || deviceTier == DeviceTier.lowEnd;
-    final effectiveBlur =
-        fasterGlass ? rawBlur.clamp(0.0, _fasterGlassMaxSigma) : rawBlur;
-    final useGlass = appearance.useGlassEffect &&
-        !skipBlurForPerformance &&
-        effectiveBlur > 0.0;
-    final useTonalGlassFallback = appearance.useGlassEffect &&
-        skipBlurForPerformance &&
-        rawBlur > 0.0;
+    final spec = resolveSpec(
+      appearance: appearance,
+      deviceTier: deviceTier,
+      fasterGlass: fasterGlass,
+      reduceMotion: reduceMotion,
+      isDark: isDark,
+      freezeDuringMotion: freezeDuringMotion,
+      blurOverride: blurOverride,
+    );
+    final useGlass = spec.useBackdropFilter;
+    final useTonalGlassFallback = spec.useTonalGlassFallback;
 
     final borderSide = showBorder
         ? Border.all(
             color: useGlass
-                ? Colors.white.withValues(alpha: isDark ? 0.16 : 0.48)
+                ? Colors.white.withValues(alpha: isDark ? 0.18 : 0.48)
                 : useTonalGlassFallback
                     ? Colors.white.withValues(alpha: isDark ? 0.14 : 0.44)
                     : (isDark
@@ -83,19 +168,15 @@ class GlassContainer extends ConsumerWidget {
           )
         : null;
 
-    final tintOpacity =
-        (appearance.glassOpacity + (isDark ? 0.25 : 0.45)).clamp(0.10, 0.88);
-    final tonalFallbackOpacity =
-        (appearance.glassOpacity + (isDark ? 0.54 : 0.64)).clamp(0.72, 0.94);
     final surfaceColor = useGlass
-        ? baseTint.withValues(alpha: tintOpacity)
+        ? baseTint.withValues(alpha: spec.tintOpacity)
         : useTonalGlassFallback
-            ? baseTint.withValues(alpha: tonalFallbackOpacity)
-            : baseTint.withValues(alpha: isDark ? 0.90 : 0.96);
+            ? baseTint.withValues(alpha: spec.tonalFallbackOpacity)
+            : baseTint.withValues(alpha: isDark ? 0.96 : 0.98);
 
     final topHighlight = useGlass
         ? Color.alphaBlend(
-            Colors.white.withValues(alpha: isDark ? 0.09 : 0.28),
+            Colors.white.withValues(alpha: isDark ? 0.06 : 0.18),
             surfaceColor,
           )
         : useTonalGlassFallback
@@ -110,7 +191,7 @@ class GlassContainer extends ConsumerWidget {
 
     final bottomShade = useGlass
         ? Color.alphaBlend(
-            Colors.black.withValues(alpha: isDark ? 0.08 : 0.02),
+            Colors.black.withValues(alpha: isDark ? 0.04 : 0.02),
             surfaceColor,
           )
         : useTonalGlassFallback
@@ -143,15 +224,17 @@ class GlassContainer extends ConsumerWidget {
     );
 
     if (useGlass) {
-      surface = ClipRRect(
-        borderRadius: effectiveRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: effectiveBlur,
-            sigmaY: effectiveBlur,
-            tileMode: TileMode.clamp,
+      surface = RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: effectiveRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: spec.effectiveBlur,
+              sigmaY: spec.effectiveBlur,
+              tileMode: TileMode.clamp,
+            ),
+            child: surface,
           ),
-          child: surface,
         ),
       );
     }

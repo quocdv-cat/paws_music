@@ -9,9 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/animation/app_motion.dart';
 import '../../../core/animation/smooth_playback_position.dart';
+import '../../../core/services/device/device_tier_service.dart';
 import '../../../core/services/lyrics/lrc_parser.dart';
+import '../../../providers/device_tier_provider.dart';
 import '../../../providers/settings_provider.dart';
 import '../../../repositories/settings_repository.dart';
+import '../../../widgets/glass_container.dart';
 
 /// Singing voice alignment parsed from duet markers such as `v2:`.
 enum LyricVoice { primary, secondary }
@@ -563,7 +566,7 @@ class _LyricsMotionEngineState extends State<LyricsMotionEngine> {
                           child: _FrostedSyncPill(
                             label: widget.syncPillLabel,
                             immersiveLightText: widget.immersiveLightText,
-                            enableBlur: animate,
+                            enableBlur: visible && animate,
                             onTap: _resyncToActiveLine,
                           ),
                         ),
@@ -1225,13 +1228,66 @@ class _FrostedSyncPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hasProviderScope =
+        context.findAncestorWidgetOfExactType<UncontrolledProviderScope>() !=
+            null;
+    if (!hasProviderScope) {
+      return _buildPill(
+        context,
+        appearance: const AppearanceSettings(),
+        deviceTier: DeviceTier.midRange,
+        fasterGlass: false,
+      );
+    }
+
+    return Consumer(
+      builder: (context, ref, _) {
+        final appearance =
+            ref.watch(appearanceSettingsProvider.select((s) => s.value)) ??
+                const AppearanceSettings();
+        final deviceTier =
+            ref.watch(deviceTierProvider).value ?? DeviceTier.midRange;
+        final fasterGlass = ref.watch(shouldUseFasterGlassProvider);
+        return _buildPill(
+          context,
+          appearance: appearance,
+          deviceTier: deviceTier,
+          fasterGlass: fasterGlass,
+        );
+      },
+    );
+  }
+
+  Widget _buildPill(
+    BuildContext context, {
+    required AppearanceSettings appearance,
+    required DeviceTier deviceTier,
+    required bool fasterGlass,
+  }) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final reduceMotion = AppMotion.shouldReduceMotion(context, appearance);
+    final spec = GlassContainer.resolveSpec(
+      appearance: appearance,
+      deviceTier: deviceTier,
+      fasterGlass: fasterGlass,
+      reduceMotion: reduceMotion || !enableBlur,
+      isDark: isDark,
+    );
+    final useBackdrop = enableBlur && spec.useBackdropFilter;
+
     final fgColor = immersiveLightText ? Colors.white : theme.colorScheme.onSurface;
     final bgColor = immersiveLightText
-        ? Colors.white.withValues(alpha: 0.16)
-        : theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.88);
+        ? Colors.white.withValues(
+            alpha: useBackdrop
+                ? (appearance.glassOpacity * 0.75 + 0.08).clamp(0.10, 0.45)
+                : 0.22,
+          )
+        : theme.colorScheme.surfaceContainerHigh.withValues(
+            alpha: useBackdrop ? spec.tintOpacity : 0.94,
+          );
     final borderColor = immersiveLightText
-        ? Colors.white.withValues(alpha: 0.24)
+        ? Colors.white.withValues(alpha: useBackdrop ? 0.26 : 0.18)
         : theme.colorScheme.outlineVariant.withValues(alpha: 0.5);
 
     Widget pill = Container(
@@ -1258,10 +1314,16 @@ class _FrostedSyncPill extends StatelessWidget {
       ),
     );
 
-    if (enableBlur) {
-      pill = BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: pill,
+    if (useBackdrop) {
+      pill = RepaintBoundary(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(
+            sigmaX: spec.effectiveBlur,
+            sigmaY: spec.effectiveBlur,
+            tileMode: TileMode.clamp,
+          ),
+          child: pill,
+        ),
       );
     }
 
