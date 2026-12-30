@@ -19,13 +19,15 @@ class FavoritesRepository {
 
   /// Toggle favorite status for a song
   Future<void> toggleFavorite(String songId) async {
-    final song = await (_db.select(_db.musicSongs)
-          ..where((s) => s.id.equals(songId)))
-        .getSingleOrNull();
-    if (song != null) {
-      await (_db.update(_db.musicSongs)..where((s) => s.id.equals(songId)))
-          .write(MusicSongsCompanion(isFavorite: Value(!song.isFavorite)));
-    }
+    await _db.transaction(() async {
+      final song = await (_db.select(_db.musicSongs)
+            ..where((s) => s.id.equals(songId)))
+          .getSingleOrNull();
+      if (song != null) {
+        await (_db.update(_db.musicSongs)..where((s) => s.id.equals(songId)))
+            .write(MusicSongsCompanion(isFavorite: Value(!song.isFavorite)));
+      }
+    });
   }
 
   /// Set favorite status explicitly

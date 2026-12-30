@@ -36,6 +36,32 @@ class LyricsRepository {
   final Set<String> _notFoundCache = {};
   static const int _maxNotFoundCacheEntries = 128;
   static const _keyLyricsDelayMs = 'lyrics_delay_ms';
+  static int _atomicWriteNonce = 0;
+
+  static bool isSafeLyricsSongId(String songId) {
+    return songId.isNotEmpty &&
+        !songId.contains('/') &&
+        !songId.contains(r'\') &&
+        !songId.contains('..') &&
+        !songId.contains('\u0000');
+  }
+
+  static Future<void> _writeFileAtomically(File target, String content) async {
+    final tempFile = File(
+      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}.${++_atomicWriteNonce}',
+    );
+    try {
+      await tempFile.writeAsString(content, encoding: utf8, flush: true);
+      await tempFile.rename(target.path);
+    } catch (_) {
+      try {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
 
   void close() {
     if (_ownsAggregator) {
@@ -112,15 +138,18 @@ class LyricsRepository {
     }
 
     // 2. Check internal app lyrics storage
-    final lyricsDir = await _getLyricsDir();
-    final appLrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
-    if (await appLrcFile.exists()) {
-      try {
-        final content = await appLrcFile.readAsString(encoding: utf8);
-        if (content.trim().isNotEmpty) {
-          return LrcParser.parse(content);
-        }
-      } catch (_) {}
+    if (isSafeLyricsSongId(song.id)) {
+      final lyricsDir = await _getLyricsDir();
+      final appLrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
+      if (p.isWithin(lyricsDir.path, appLrcFile.path) &&
+          await appLrcFile.exists()) {
+        try {
+          final content = await appLrcFile.readAsString(encoding: utf8);
+          if (content.trim().isNotEmpty) {
+            return LrcParser.parse(content);
+          }
+        } catch (_) {}
+      }
     }
 
     // 3. Auto-fetch from LrcLib and cache locally when enabled
@@ -197,16 +226,32 @@ class LyricsRepository {
 
   /// Save raw lyrics text/LRC for a specific song ID
   Future<void> saveLyricsForSong(String songId, String rawContent) async {
-    _notFoundCache.remove(songId);
+    if (!isSafeLyricsSongId(songId)) {
+      throw ArgumentError.value(
+        songId,
+        'songId',
+        'Invalid songId: path traversal is not allowed',
+      );
+    }
     final lyricsDir = await _getLyricsDir();
     final appLrcFile = File(p.join(lyricsDir.path, '$songId.lrc'));
-    await appLrcFile.writeAsString(rawContent, encoding: utf8, flush: true);
+    if (!p.isWithin(lyricsDir.path, appLrcFile.path)) {
+      throw ArgumentError.value(
+        songId,
+        'songId',
+        'Invalid songId: path traversal is not allowed',
+      );
+    }
+    _notFoundCache.remove(songId);
+    await _writeFileAtomically(appLrcFile, rawContent);
   }
 
   /// Delete saved lyrics for a specific song ID
   Future<void> deleteLyricsForSong(String songId) async {
+    if (!isSafeLyricsSongId(songId)) return;
     final lyricsDir = await _getLyricsDir();
     final appLrcFile = File(p.join(lyricsDir.path, '$songId.lrc'));
+    if (!p.isWithin(lyricsDir.path, appLrcFile.path)) return;
     if (await appLrcFile.exists()) {
       await appLrcFile.delete();
     }
