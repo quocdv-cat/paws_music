@@ -200,7 +200,7 @@ void main() {
   group('1. Backup Schema Version & Compatibility', () {
     test('exposes exact schema version and lyrics cap constants', () {
       expect(BackupService.minSupportedBackupVersion, 1);
-      expect(BackupService.currentBackupVersion, 2);
+      expect(BackupService.currentBackupVersion, 3);
       expect(BackupService.maxBackupLyricsBytes, 100 * 1024);
       expect(BackupService.maxBackupLyricsEntries, 500);
     });
@@ -345,7 +345,7 @@ void main() {
       );
       final payload = await service.buildBackupPayload();
 
-      expect(payload['version'], 2);
+      expect(payload['version'], 3);
       expect(DateTime.tryParse(payload['exportedAt'] as String), isNotNull);
       expect(
         payload.keys.toSet(),
@@ -417,7 +417,7 @@ void main() {
     });
 
     test(
-        'rejects unsupported versions (0, -1, 3, 99, "2", null, missing, 1.5) with ZERO mutation of DB, prefs, and lyrics',
+        'rejects unsupported versions (0, -1, 4, 99, "2", null, missing, 1.5) with ZERO mutation of DB, prefs, and lyrics',
         () async {
       final db = await createTempDb('bad_versions.sqlite');
       final songRepo = SongRepository(db);
@@ -457,7 +457,7 @@ void main() {
       final badVersions = <Map<String, dynamic>>[
         {'version': 0},
         {'version': -1},
-        {'version': 3},
+        {'version': 4},
         {'version': 99},
         {'version': '2'},
         {'version': null},
@@ -966,7 +966,7 @@ void main() {
     });
 
     test(
-        'round-trips all 18 backed-up User Settings and audits non-backed-up SettingsRepository keys',
+        'round-trips all 18 legacy + 12 SettingsRepository User Settings keys in v3',
         () async {
       final db = await createTempDb('settings_audit.sqlite');
       final docsDir = createTempSubdir('docs_settings');
@@ -1033,7 +1033,7 @@ void main() {
       final payload = await service.buildBackupPayload();
       final exportedSettings = payload['settings'] as Map<String, dynamic>;
 
-      // All 18 keys currently exported by BackupService.
+      // All 30 SettingsRepository/lyrics keys exported by BackupService v3 (18 legacy + 12 new).
       const backedUpKeys = <String>{
         'settings_pure_black',
         'settings_glass_effect',
@@ -1053,11 +1053,6 @@ void main() {
         'settings_language',
         'settings_default_repeat',
         'lyrics_delay_ms',
-      };
-      expect(exportedSettings.keys.toSet(), backedUpKeys);
-
-      // Audit: confirm the 12 SettingsRepository keys that are currently NOT exported.
-      const unbackedSettingsRepoKeys = <String>[
         'appearance_animated_artwork',
         'live_lyrics_in_notification',
         'lyrics_delay_per_output',
@@ -1070,10 +1065,8 @@ void main() {
         'settings_scrobble_listenbrainz_enabled',
         'settings_jam_relay_url',
         'settings_ytm_last_local_playback_at_ms',
-      ];
-      for (final key in unbackedSettingsRepoKeys) {
-        expect(exportedSettings.containsKey(key), isFalse, reason: key);
-      }
+      };
+      expect(exportedSettings.keys.toSet(), backedUpKeys);
 
       // Wipe SharedPreferences completely and restore from exported backup.
       SharedPreferences.setMockInitialValues({});
@@ -1091,6 +1084,8 @@ void main() {
       expect(restoredAppearance.glowIntensity, 0.4);
       expect(restoredAppearance.lyricsAnimationSpeed, 1.25);
       expect(restoredAppearance.backgroundBlurIntensity, 0.65);
+      expect(restoredAppearance.animatedArtwork, isTrue);
+      expect(restoredAppearance.liveLyricsInNotification, isTrue);
 
       final restoredPlayback = await settingsRepo.getPlaybackSettings();
       expect(restoredPlayback.resumePlayback, isFalse);
@@ -1101,6 +1096,19 @@ void main() {
       expect(restoredPlayback.enableNotification, isFalse);
 
       expect(await lyricsRepo.getLyricsDelayMs(), -750);
+      expect(await settingsRepo.getLyricsDelayPerOutput(), {'bluetooth': 250});
+      expect(await settingsRepo.getAutoBluetoothLyricsOffset(), isTrue);
+      expect(await settingsRepo.getYtmSyncHistory(), isFalse);
+      expect(await settingsRepo.getYtmServerQueueHandoff(), isFalse);
+      expect(await settingsRepo.getYtmPreferStudioAudio(), isFalse);
+      expect(await settingsRepo.getLastFmEnabled(), isTrue);
+      expect(await settingsRepo.getLastFmUsername(), 'paws_user');
+      expect(await settingsRepo.getListenBrainzEnabled(), isTrue);
+      expect(await settingsRepo.getJamRelayUrl(), 'wss://custom-jam.example.com');
+      expect(
+        await settingsRepo.getYtmLastLocalPlaybackAt(),
+        DateTime.utc(2026, 10, 1),
+      );
     });
 
     test('round-trips EqualizerState including custom multi-band curve and audio effects',
@@ -1500,7 +1508,7 @@ void main() {
       });
 
       final res = await service.restoreFromJsonString(oobPayload);
-      expect(res.metadataRestored, 3);
+      expect(res.metadataRestored, 2);
 
       // Settings bounds & invalid enum rejection (pre-existing valid values preserved).
       expect(prefs.getDouble('settings_glass_blur'), 30.0);
@@ -1537,11 +1545,11 @@ void main() {
       expect(s2?.trackNumber, 9999);
       expect(s2?.discNumber, 999);
 
-      // Current _sanitizeBoundedInt clamps negative integers to 0 (overwriting prior valid tags).
+      // _sanitizeBoundedInt returns null for negative integers, preserving prior valid tags.
       final s3 = await songRepo.getSongById('tag_s3');
-      expect(s3?.year, 0);
-      expect(s3?.trackNumber, 0);
-      expect(s3?.discNumber, 0);
+      expect(s3?.year, 2019);
+      expect(s3?.trackNumber, 8);
+      expect(s3?.discNumber, 2);
     });
 
     test(
@@ -2389,12 +2397,15 @@ void main() {
         },
       });
 
-      // Documented open MEDIUM finding (backup_service.dart:649-726):
-      // DB transaction commits first; post-commit prefs/lyrics writes are best-effort
-      // and swallow I/O errors without rolling back DB/prefs or crashing headless runs.
+      // Post-commit prefs/lyrics writes are best-effort and surface warnings
+      // without rolling back DB/prefs or crashing headless runs.
       final res = await service.restoreFromJsonString(payload);
       expect(res.favoritesRestored, 2);
       expect(res.lyricsRestored, 1);
+      expect(res.hasWarnings, isTrue);
+      expect(res.failedOperationsCount, 1);
+      expect(res.warnings, hasLength(1));
+      expect(res.warnings.single, contains('s2'));
 
       expect((await songRepo.getSongById('s1'))?.isFavorite, isTrue);
       expect((await songRepo.getSongById('s2'))?.isFavorite, isTrue);

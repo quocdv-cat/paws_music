@@ -18,12 +18,18 @@ class BackupRestoreResult {
     required this.favoritesRestored,
     this.lyricsRestored = 0,
     this.metadataRestored = 0,
+    this.warnings = const <String>[],
+    this.failedOperationsCount = 0,
   });
 
   final int playlistsRestored;
   final int favoritesRestored;
   final int lyricsRestored;
   final int metadataRestored;
+  final List<String> warnings;
+  final int failedOperationsCount;
+
+  bool get hasWarnings => warnings.isNotEmpty || failedOperationsCount > 0;
 }
 
 class BackupService {
@@ -37,7 +43,7 @@ class BackupService {
   final Future<Directory> Function() _documentsDirProvider;
 
   static const int minSupportedBackupVersion = 1;
-  static const int currentBackupVersion = 2;
+  static const int currentBackupVersion = 3;
   static const int _maxBackupHistoryEntries = 500;
   static const int _maxRetainedBackupFiles = 5;
   static const int maxBackupLyricsBytes = 100 * 1024;
@@ -45,10 +51,56 @@ class BackupService {
   static const int _maxEqualizerBands = 32;
   static const int _maxPresetNameLength = 64;
   static const int _maxTagLength = 256;
+  static const int _maxLastFmUsernameLength = 64;
+  static const int _maxJamRelayUrlLength = 512;
+  static const int _maxLyricsDelayPerOutputEntries = 64;
+  static const int _maxOutputKeyLength = 64;
+  static const int _maxEpochMs = 4102444800000; // 2100-01-01T00:00:00Z
+  static const int _maxSmartPlaylistRules = 100;
+  static const int _maxSmartRuleIdLength = 128;
+  static const int _maxSmartRuleNameLength = 128;
+  static const int _maxSmartRuleConditions = 32;
+  static const int _maxSmartRuleTextValueLength = 256;
+
+  static int _atomicWriteNonce = 0;
+
+  static final RegExp _controlCharsRegex = RegExp(r'[\x00-\x1F\x7F]');
+
+  static const String _keyLastFmUsername = 'settings_scrobble_lastfm_username';
+  static const String _keyJamRelayUrl = 'settings_jam_relay_url';
+  static const String _keyLyricsDelayPerOutput = 'lyrics_delay_per_output';
+  static const String _keyYtmLastLocalPlaybackAtMs =
+      'settings_ytm_last_local_playback_at_ms';
+  static const String _keyCustomSmartPlaylistRules =
+      'custom_smart_playlist_rules_v1';
 
   static const Set<String> _allowedThemeModes = {'system', 'light', 'dark'};
   static const Set<String> _allowedLanguages = {'en', 'vi'};
   static const Set<String> _allowedRepeatModes = {'off', 'all', 'one'};
+  static const Set<String> _allowedReplayGainModes = {'off', 'track', 'album'};
+  static const Set<String> _allowedJamRelaySchemes = {
+    'ws',
+    'wss',
+    'http',
+    'https',
+  };
+  static const Set<String> _allowedSmartMatchModes = {'all', 'any'};
+  static const Set<String> _allowedSmartSortBy = {
+    'playCountDesc',
+    'dateAddedDesc',
+    'titleAsc',
+    'durationDesc',
+    'lastPlayedDesc',
+  };
+  static const Set<String> _allowedSmartRuleFields = {
+    'artist',
+    'genre',
+    'minPlayCount',
+    'maxPlayCount',
+    'recentlyAdded',
+    'minDuration',
+    'favorite',
+  };
 
   static const Map<String, ({double min, double max})> _doubleSettingBounds = {
     'settings_glass_blur': (min: 0.0, max: 30.0),
@@ -56,6 +108,13 @@ class BackupService {
     'settings_glow_intensity': (min: 0.0, max: 1.0),
     'settings_lyrics_animation_speed': (min: 0.7, max: 1.4),
     'settings_background_blur_intensity': (min: 0.0, max: 1.5),
+    'adv_playback_speed': (min: 0.25, max: 3.0),
+    'adv_playback_pitch': (min: 0.5, max: 2.0),
+  };
+
+  static const Map<String, ({int min, int max})> _intSettingBounds = {
+    'lyrics_delay_ms': (min: -3000, max: 3000),
+    'adv_crossfade_seconds': (min: 0, max: 12),
   };
 
   static const List<String> _boolSettingKeys = [
@@ -68,6 +127,21 @@ class BackupService {
     'settings_remember_queue',
     'settings_default_shuffle',
     'settings_enable_notification',
+    // v3 SettingsRepository bools
+    'appearance_animated_artwork',
+    'live_lyrics_in_notification',
+    'auto_bluetooth_lyrics_offset',
+    'settings_ytm_sync_history',
+    'settings_ytm_server_queue_handoff',
+    'settings_ytm_prefer_studio_audio',
+    'settings_scrobble_lastfm_enabled',
+    'settings_scrobble_listenbrainz_enabled',
+    // v3 AdvancedPlaybackNotifier bools
+    'adv_gapless_playback',
+    'adv_skip_silence',
+    'adv_sponsor_block',
+    'adv_volume_normalization',
+    'adv_smart_queue_enabled',
   ];
 
   static const List<String> _doubleSettingKeys = [
@@ -76,16 +150,23 @@ class BackupService {
     'settings_glow_intensity',
     'settings_lyrics_animation_speed',
     'settings_background_blur_intensity',
+    // v3 AdvancedPlaybackNotifier doubles
+    'adv_playback_speed',
+    'adv_playback_pitch',
   ];
 
   static const List<String> _stringSettingKeys = [
     'settings_theme_mode',
     'settings_language',
     'settings_default_repeat',
+    // v3 AdvancedPlaybackNotifier enum
+    'adv_replay_gain_mode',
   ];
 
   static const List<String> _intSettingKeys = [
     'lyrics_delay_ms',
+    // v3 AdvancedPlaybackNotifier int
+    'adv_crossfade_seconds',
   ];
 
   static String? _sanitizeTagString(dynamic raw) {
@@ -99,7 +180,183 @@ class BackupService {
 
   static int? _sanitizeBoundedInt(dynamic raw, int min, int max) {
     if (raw is! num || !raw.isFinite) return null;
-    return raw.toInt().clamp(min, max);
+    if (raw < min) return null;
+    if (raw > max) return max;
+    return raw.toInt();
+  }
+
+  static int? _clampFiniteInt(dynamic raw, int min, int max) {
+    if (raw is! num || !raw.isFinite) return null;
+    if (raw <= min) return min;
+    if (raw >= max) return max;
+    return raw.round();
+  }
+
+  static int? _sanitizeEpochMs(dynamic raw) {
+    if (raw is! num || !raw.isFinite || raw <= 0) return null;
+    if (raw >= _maxEpochMs) return _maxEpochMs;
+    final value = raw.round();
+    return value <= 0 ? null : value;
+  }
+
+  static String? _sanitizeLastFmUsername(dynamic raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || _controlCharsRegex.hasMatch(trimmed)) return null;
+    return trimmed.length <= _maxLastFmUsernameLength
+        ? trimmed
+        : trimmed.substring(0, _maxLastFmUsernameLength);
+  }
+
+  static String? _sanitizeJamRelayUrl(dynamic raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > _maxJamRelayUrlLength ||
+        _controlCharsRegex.hasMatch(trimmed)) {
+      return null;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.trim().isEmpty ||
+        !_allowedJamRelaySchemes.contains(uri.scheme.toLowerCase())) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static Map<String, int>? _sanitizeLyricsDelayPerOutput(dynamic raw) {
+    dynamic decoded = raw;
+    if (raw is String) {
+      if (raw.trim().isEmpty) return null;
+      try {
+        decoded = jsonDecode(raw);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (decoded is! Map) return null;
+
+    final sanitized = <String, int>{};
+    for (final entry in decoded.entries) {
+      if (sanitized.length >= _maxLyricsDelayPerOutputEntries) break;
+      final rawKey = entry.key;
+      if (rawKey is! String) continue;
+      final key = rawKey.trim();
+      if (key.isEmpty ||
+          key.length > _maxOutputKeyLength ||
+          _controlCharsRegex.hasMatch(key)) {
+        continue;
+      }
+      final delay = _clampFiniteInt(entry.value, -3000, 3000);
+      if (delay == null) continue;
+      sanitized[key] = delay;
+    }
+    return sanitized;
+  }
+
+  static List<Map<String, dynamic>>? _sanitizeCustomSmartPlaylistRules(
+    dynamic raw,
+  ) {
+    dynamic decoded = raw;
+    if (raw is String) {
+      if (raw.trim().isEmpty) return null;
+      try {
+        decoded = jsonDecode(raw);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (decoded is! List) return null;
+
+    final sanitized = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+
+    for (final item in decoded) {
+      if (sanitized.length >= _maxSmartPlaylistRules) break;
+      if (item is! Map) continue;
+
+      final rawId = item['id'];
+      if (rawId is! String) continue;
+      var id = rawId.trim();
+      if (id.isEmpty) continue;
+      if (id.length > _maxSmartRuleIdLength) {
+        id = id.substring(0, _maxSmartRuleIdLength);
+      }
+      if (!seenIds.add(id)) continue;
+
+      final rawName = item['name'];
+      if (rawName is! String) continue;
+      var name = rawName.trim();
+      if (name.isEmpty) continue;
+      if (name.length > _maxSmartRuleNameLength) {
+        name = name.substring(0, _maxSmartRuleNameLength);
+      }
+
+      final rawMatchMode = item['matchMode'];
+      final matchMode = rawMatchMode is String &&
+              _allowedSmartMatchModes.contains(rawMatchMode)
+          ? rawMatchMode
+          : 'all';
+
+      final rawSortBy = item['sortBy'];
+      final sortBy =
+          rawSortBy is String && _allowedSmartSortBy.contains(rawSortBy)
+              ? rawSortBy
+              : 'playCountDesc';
+
+      final limit = _clampFiniteInt(item['limit'], 1, 500) ?? 50;
+
+      final conditions = <Map<String, dynamic>>[];
+      final rawConditions = item['conditions'];
+      if (rawConditions is List) {
+        for (final rawCond in rawConditions) {
+          if (conditions.length >= _maxSmartRuleConditions) break;
+          if (rawCond is! Map) continue;
+
+          final field = rawCond['field'];
+          if (field is! String || !_allowedSmartRuleFields.contains(field)) {
+            continue;
+          }
+
+          var textValue = '';
+          final rawText = rawCond['textValue'];
+          if (rawText is String) {
+            final trimmedText = rawText.trim();
+            textValue = trimmedText.length <= _maxSmartRuleTextValueLength
+                ? trimmedText
+                : trimmedText.substring(0, _maxSmartRuleTextValueLength);
+          }
+
+          final intValue = field == 'recentlyAdded'
+              ? (_clampFiniteInt(rawCond['intValue'], 1, 36500) ?? 1)
+              : (_clampFiniteInt(rawCond['intValue'], 0, 1000000) ?? 0);
+
+          final boolValue = rawCond['boolValue'] is bool
+              ? rawCond['boolValue'] as bool
+              : true;
+
+          conditions.add({
+            'field': field,
+            'textValue': textValue,
+            'intValue': intValue,
+            'boolValue': boolValue,
+          });
+        }
+      }
+
+      sanitized.add({
+        'id': id,
+        'name': name,
+        'matchMode': matchMode,
+        'conditions': conditions,
+        'sortBy': sortBy,
+        'limit': limit,
+      });
+    }
+
+    return sanitized;
   }
 
   static EqualizerState _sanitizeEqualizerMap(Map<dynamic, dynamic> rawMap) {
@@ -142,6 +399,7 @@ class BackupService {
 
   static bool _isSafeLyricsSongId(String songId) {
     return songId.isNotEmpty &&
+        !songId.contains('\u0000') &&
         !songId.contains('/') &&
         !songId.contains(r'\') &&
         !songId.contains('..');
@@ -149,7 +407,7 @@ class BackupService {
 
   static Future<void> _writeFileAtomically(File target, String content) async {
     final tempFile = File(
-      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+      '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}.${++_atomicWriteNonce}',
     );
     try {
       await tempFile.writeAsString(content, encoding: utf8, flush: true);
@@ -300,6 +558,36 @@ class BackupService {
     for (final key in _intSettingKeys) {
       final v = prefs.getInt(key);
       if (v != null) settingsMap[key] = v;
+    }
+    final lastFmUsername = _sanitizeLastFmUsername(
+      prefs.getString(_keyLastFmUsername),
+    );
+    if (lastFmUsername != null) {
+      settingsMap[_keyLastFmUsername] = lastFmUsername;
+    }
+    final jamRelayUrl = _sanitizeJamRelayUrl(prefs.getString(_keyJamRelayUrl));
+    if (jamRelayUrl != null) {
+      settingsMap[_keyJamRelayUrl] = jamRelayUrl;
+    }
+    final rawOutputDelays = prefs.getString(_keyLyricsDelayPerOutput);
+    if (rawOutputDelays != null) {
+      final sanitizedDelays = _sanitizeLyricsDelayPerOutput(rawOutputDelays);
+      if (sanitizedDelays != null && sanitizedDelays.isNotEmpty) {
+        settingsMap[_keyLyricsDelayPerOutput] = sanitizedDelays;
+      }
+    }
+    final lastLocalPlaybackMs = _sanitizeEpochMs(
+      prefs.getInt(_keyYtmLastLocalPlaybackAtMs),
+    );
+    if (lastLocalPlaybackMs != null) {
+      settingsMap[_keyYtmLastLocalPlaybackAtMs] = lastLocalPlaybackMs;
+    }
+    final rawSmartRules = prefs.getString(_keyCustomSmartPlaylistRules);
+    if (rawSmartRules != null) {
+      final sanitizedRules = _sanitizeCustomSmartPlaylistRules(rawSmartRules);
+      if (sanitizedRules != null && sanitizedRules.isNotEmpty) {
+        settingsMap[_keyCustomSmartPlaylistRules] = sanitizedRules;
+      }
     }
 
     final lyricsMap = <String, String>{};
@@ -668,6 +956,9 @@ class BackupService {
       }
     });
 
+    final warnings = <String>[];
+    var failedOperationsCount = 0;
+
     final rawEq = data['equalizer'];
     if (rawEq is Map) {
       try {
@@ -677,7 +968,10 @@ class BackupService {
           'paws_equalizer_settings',
           jsonEncode(sanitizedEq.toJson()),
         );
-      } catch (_) {}
+      } catch (e) {
+        failedOperationsCount++;
+        warnings.add('Failed to restore equalizer settings: $e');
+      }
     }
 
     if (data['settings'] is Map) {
@@ -705,6 +999,7 @@ class BackupService {
             'settings_theme_mode' => _allowedThemeModes,
             'settings_language' => _allowedLanguages,
             'settings_default_repeat' => _allowedRepeatModes,
+            'adv_replay_gain_mode' => _allowedReplayGainModes,
             _ => null,
           };
           if (allowed != null && allowed.contains(v)) {
@@ -712,19 +1007,72 @@ class BackupService {
           }
         }
         for (final key in _intSettingKeys) {
-          final v = settings[key];
-          if (v is int && key == 'lyrics_delay_ms') {
-            await prefs.setInt(key, v.clamp(-3000, 3000));
+          final bounds = _intSettingBounds[key];
+          if (bounds == null) continue;
+          final clamped = _clampFiniteInt(
+            settings[key],
+            bounds.min,
+            bounds.max,
+          );
+          if (clamped != null) {
+            await prefs.setInt(key, clamped);
           }
         }
-      } catch (_) {}
+        final lastFmUsername = _sanitizeLastFmUsername(
+          settings[_keyLastFmUsername],
+        );
+        if (lastFmUsername != null) {
+          await prefs.setString(_keyLastFmUsername, lastFmUsername);
+        }
+        final jamRelayUrl = _sanitizeJamRelayUrl(settings[_keyJamRelayUrl]);
+        if (jamRelayUrl != null) {
+          await prefs.setString(_keyJamRelayUrl, jamRelayUrl);
+        }
+        if (settings.containsKey(_keyLyricsDelayPerOutput)) {
+          final sanitizedDelays = _sanitizeLyricsDelayPerOutput(
+            settings[_keyLyricsDelayPerOutput],
+          );
+          if (sanitizedDelays != null && sanitizedDelays.isNotEmpty) {
+            await prefs.setString(
+              _keyLyricsDelayPerOutput,
+              jsonEncode(sanitizedDelays),
+            );
+          }
+        }
+        final lastLocalPlaybackMs = _sanitizeEpochMs(
+          settings[_keyYtmLastLocalPlaybackAtMs],
+        );
+        if (lastLocalPlaybackMs != null) {
+          await prefs.setInt(
+            _keyYtmLastLocalPlaybackAtMs,
+            lastLocalPlaybackMs,
+          );
+        }
+        if (settings.containsKey(_keyCustomSmartPlaylistRules)) {
+          final sanitizedRules = _sanitizeCustomSmartPlaylistRules(
+            settings[_keyCustomSmartPlaylistRules],
+          );
+          if (sanitizedRules != null && sanitizedRules.isNotEmpty) {
+            await prefs.setString(
+              _keyCustomSmartPlaylistRules,
+              jsonEncode(sanitizedRules),
+            );
+          }
+        }
+      } catch (e) {
+        failedOperationsCount++;
+        warnings.add('Failed to restore settings: $e');
+      }
     }
 
     var lyricsRestored = 0;
     final rawLyrics = data['lyrics'];
-    if (rawLyrics is Map) {
+    if (rawLyrics is Map && rawLyrics.isNotEmpty) {
       final lyricsDir = await _resolveLyricsDir(create: true);
-      if (lyricsDir != null) {
+      if (lyricsDir == null) {
+        failedOperationsCount++;
+        warnings.add('Failed to resolve or create lyrics directory.');
+      } else {
         for (final entry in rawLyrics.entries) {
           if (lyricsRestored >= maxBackupLyricsEntries) break;
           final key = entry.key;
@@ -741,7 +1089,10 @@ class BackupService {
             final lrcFile = File(p.join(lyricsDir.path, '${song.id}.lrc'));
             await _writeFileAtomically(lrcFile, value);
             lyricsRestored++;
-          } catch (_) {}
+          } catch (e) {
+            failedOperationsCount++;
+            warnings.add('Failed to restore lyrics for "${song.id}": $e');
+          }
         }
       }
     }
@@ -751,6 +1102,8 @@ class BackupService {
       favoritesRestored: favoritesRestored,
       lyricsRestored: lyricsRestored,
       metadataRestored: metadataRestored,
+      warnings: List.unmodifiable(warnings),
+      failedOperationsCount: failedOperationsCount,
     );
   }
 }
