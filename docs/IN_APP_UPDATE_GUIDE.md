@@ -1,14 +1,15 @@
-# In-App OTA Update & Signing Key Governance Guide — Paws Music
+# In-App OTA Update & Signing Key Governance Guide — Pawse
 
-**Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `2.0.8+4029` (`OTA Stage 2 Active`, tag `v2.0.8`)  
+**Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))<br />
+**Brand / Repository:** **Pawse** (formerly *Paws Music*; transitioning `quocdv-cat/paws_music` -> `quocdv-cat/pawse`)<br />
+**Current Version:** `2.0.8+4029` (`OTA Stage 2 Active`, tag `v2.0.8`)<br />
 **Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
 
 ## 1. Current OTA Architecture (Stage 2 Active)
 
-Paws Music distributes signed Android APKs via **GitHub Releases** and checks for updates in-app using [`AppUpdateService`](../lib/core/services/update/app_update_service.dart), [`Ed25519ManifestVerifier`](../lib/core/services/update/ota_manifest_verifier.dart), [`UpdateManifest`](../lib/core/services/update/update_models.dart), [`appUpdateServiceProvider`](../lib/providers/update_provider.dart), and native Android verification in [`MainActivity.kt`](../android/app/src/main/kotlin/com/example/paws_music/MainActivity.kt).
+**Pawse** (formerly *Paws Music*) distributes signed Android APKs via **GitHub Releases** and checks for updates in-app using [`AppUpdateService`](../lib/core/services/update/app_update_service.dart), [`Ed25519ManifestVerifier`](../lib/core/services/update/ota_manifest_verifier.dart), [`UpdateManifest`](../lib/core/services/update/update_models.dart), [`appUpdateServiceProvider`](../lib/providers/update_provider.dart), and native Android verification in [`MainActivity.kt`](../android/app/src/main/kotlin/com/example/paws_music/MainActivity.kt) / [`ApkSignatureVerifier.kt`](../android/app/src/main/kotlin/com/example/paws_music/ApkSignatureVerifier.kt).
 
 ```mermaid
 flowchart LR
@@ -20,13 +21,14 @@ flowchart LR
 ```
 
 ### Security Invariants Enforced by Code
-1. **Fail-Closed HTTPS Allowlist & Redirect Checks (`UpdateManifest.isValidUpdateUrl`):**
+1. **Fail-Closed Dual-Repo HTTPS Allowlist & Redirect Checks (`UpdateManifest.isValidUpdateUrl`):**
    - Only `HTTPS` on default port (`443`) without `userInfo`, blocked URL shorteners, path traversal (`..`, `%2e`, `%2f`, `\`), or control characters.
-   - Allowed hosts: `github.com` and `raw.githubusercontent.com` (strictly prefixed `/quocdv-cat/paws_music/`), `api.github.com` (strictly prefixed `/repos/quocdv-cat/paws_music/`), `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
-   - Every HTTP redirect (up to `maxRedirects = 5`, loop-checked) is re-validated against the same allowlist before following.
-2. **Release-Mode Hardening (`kReleaseMode == true`):**
+   - Allowed hosts: `github.com` and `raw.githubusercontent.com` strictly scoped to `UpdateManifest.allowedRepoPathPrefixes` (`/quocdv-cat/pawse/` and `/quocdv-cat/paws_music/`), `api.github.com` strictly scoped to `UpdateManifest.allowedApiRepoPathPrefixes` (`/repos/quocdv-cat/pawse/` and `/repos/quocdv-cat/paws_music/`), `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
+   - Trailing slashes on every repository prefix prevent prefix-confusion attacks (`pawse-evil`, `paws_music_evil`), and every HTTP redirect (`301`/`302`/`303`/`307`/`308`, up to `maxRedirects = 5`, loop-checked) is re-validated against the same allowlist before following—enabling `quocdv-cat/paws_music` -> `301 quocdv-cat/pawse` -> `302 release-assets.githubusercontent.com` seamlessly once the repository is renamed.
+2. **Release-Mode Hardening & 404-Only Repo Migration Fallback (`kReleaseMode == true`):**
    - Manifest URL is locked to `AppUpdateService.defaultManifestUrl`:
      `https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json`
+   - Strictly when fetching the default manifest URL without an override and the server returns **HTTP 404 (`UpdateErrorType.manifestNotFound`)**, `AppUpdateService.fetchManifest()` retries `AppUpdateService.migratedManifestUrl` (`https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json`) with full redirect, schema, expiry, and Ed25519 verification. It **never** falls back on `invalidManifest` (tampered/unsigned/expired), `invalidDownloadUrl`, `noInternet`, `timeout`, HTTP `5xx`, or custom `urlOverride`/debug URLs.
    - `requireManifestSignature` is forced `true`.
    - `appUpdateServiceProvider` (`lib/providers/update_provider.dart`) sets `requireExpiresAt: true`.
    - `OtaKeyRing.production()` ignores `--dart-define` override keys when `bool.fromEnvironment('dart.vm.product')` is `true`, trusting only compiled `OtaKeyRing.pinnedProductionKeys`.
@@ -35,11 +37,14 @@ flowchart LR
    - `AppUpdateService.evaluateUpdate()` compares integer `versionCode` strictly (never string `versionName`).
    - Manifests expire at `expiresAt` (`<= releaseDate + 90 days`).
 
+> [!IMPORTANT]
+> **Bridge Release Requirement Before `gh repo rename pawse`:** Installed `<= v2.0.8+4029` binaries only allowlist `/quocdv-cat/paws_music/`. Renaming the GitHub repository immediately would cause `github.com/quocdv-cat/paws_music/releases/download/...` to respond with `301 -> github.com/quocdv-cat/pawse/...`, which `v2.0.8+4029` rejects fail-closed with `invalidDownloadUrl`. Always ship and soak a dual-allowlist **bridge release** (e.g. `v2.0.9+4030`) while the repo is still `quocdv-cat/paws_music`, run `gh repo rename pawse` only after devices have upgraded (never recreate `quocdv-cat/paws_music` afterward), and then flip `defaultManifestUrl` to `quocdv-cat/pawse` in the subsequent post-rename release (`v2.1.0+4031`).
+
 ---
 
 ## 2. GitHub APK Distribution vs Google Play Store Policy
 
-Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Music is distributed **exclusively via GitHub Releases + Ed25519 OTA**:
+Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Pawse is distributed **exclusively via GitHub Releases + Ed25519 OTA**:
 
 | Aspect | GitHub APK + OTA (Current Model) | Google Play Store (Blocked under `ADR-001`) |
 | :--- | :--- | :--- |
@@ -89,7 +94,7 @@ Current schema in [`update/manifest.json`](../update/manifest.json) (CI release 
 
 ## 4. Trusted Key Separation & Configuration
 
-Two independent cryptographic key pairs protect Paws Music:
+Two independent cryptographic key pairs protect Pawse:
 
 1. **Android APK/AAB Release Keystore (`.jks`):**
    - Stored **outside Git** (local `android/key.properties` for authorized local builds, or GitHub Actions Secrets `PAWS_KEYSTORE_BASE64` / `PAWS_KEYSTORE_PASSWORD` / `PAWS_KEY_ALIAS` / `PAWS_KEY_PASSWORD` scoped to deployment environment `production-release`).

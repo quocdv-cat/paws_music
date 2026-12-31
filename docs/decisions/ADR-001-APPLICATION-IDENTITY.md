@@ -8,9 +8,9 @@
 
 ## 1. Context
 
-Paws Music (`Pawse`) uses package identifier `com.example.paws_music` across Android Gradle (`android/app/build.gradle.kts`), AndroidManifest/Kotlin components, MethodChannels, and OTA update verification. Changing `applicationId` casually after distribution breaks in-place updates for existing installs, while keeping `com.example.paws_music` blocks Google Play Store distribution.
+**Pawse** (formerly *Paws Music*) uses Android package identifier `com.example.paws_music` across Android Gradle (`android/app/build.gradle.kts`), AndroidManifest/Kotlin components, MethodChannels, and OTA update verification. Changing `applicationId` casually after distribution breaks in-place updates for existing installs, while keeping `com.example.paws_music` blocks Google Play Store distribution.
 
-With Paws Music targeting **GitHub-hosted APK releases with Ed25519-signed in-app OTA updates** (`v1.8.2+14` and later shipped to devices under `com.example.paws_music` and RSA cert SHA-256 `1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274`), an explicit architectural decision governs release distribution continuity.
+With Pawse targeting **GitHub-hosted APK releases with Ed25519-signed in-app OTA updates** (`v1.8.2+14` and later shipped to devices under `com.example.paws_music` and RSA cert SHA-256 `1d8fce67ab08caaaa87795fafa38771acdcbcc7ca4c6d4428ecd35a385682274`), an explicit architectural decision governs release distribution continuity—including as the user-facing brand and GitHub repository transition to **Pawse** (`quocdv-cat/pawse`).
 
 ---
 
@@ -48,10 +48,10 @@ Change `applicationId` (while optionally keeping or aligning `namespace`, `FileP
 
 ## 4. Decision
 
-**Adopt Option A: Retain `applicationId = "com.example.paws_music"` for Paws Music's GitHub-hosted APK + Ed25519 OTA distribution channel.**
+**Adopt Option A: Retain `applicationId = "com.example.paws_music"` permanently for Pawse's GitHub-hosted APK + Ed25519 OTA distribution channel, including across the brand and GitHub repository move to `Pawse` / `quocdv-cat/pawse`.**
 
-- **GitHub APK + OTA Scope:** Keeping `com.example.paws_music` is an accepted architectural trade-off specifically under the **GitHub APK + OTA distribution channel** constraint documented here.
-- **Play Store Exclusion Rule:** If Paws Music ever decides to launch on Google Play Store in the future, this ADR **must be superseded** by Option B *before* Play Store submission, and **Google Play builds cannot carry `com.example.paws_music` or `REQUEST_INSTALL_PACKAGES`**.
+- **GitHub APK + OTA Scope:** Keeping `com.example.paws_music` (alongside the pinned signing certificate, Kotlin package/MethodChannels, Dart package `paws_music`, and SQLite database `paws_music.sqlite`) is an accepted, permanent architectural invariant under the **GitHub APK + OTA distribution channel** constraint documented here so existing devices upgrade in place with zero data loss.
+- **Play Store Exclusion Rule:** If Pawse ever decides to launch on Google Play Store in the future, this ADR **must be superseded** by Option B *before* Play Store submission, and **Google Play builds cannot carry `com.example.paws_music` or `REQUEST_INSTALL_PACKAGES`**.
 
 ---
 

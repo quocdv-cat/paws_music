@@ -83,6 +83,8 @@ class AppUpdateService {
 
   static const String defaultManifestUrl =
       'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json';
+  static const String migratedManifestUrl =
+      'https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json';
 
   static const String _keyManifestUrl = 'app_update_manifest_url';
   static const String _keyLastCheckedAt = 'app_update_last_checked_at';
@@ -278,7 +280,21 @@ class AppUpdateService {
   }
 
   Future<UpdateManifest> fetchManifest({String? urlOverride}) async {
-    final targetUrl = urlOverride ?? await getManifestUrl();
+    final primaryUrl = urlOverride ?? await getManifestUrl();
+    try {
+      return await _fetchManifestFromUrl(primaryUrl);
+    } on AppUpdateException catch (e) {
+      final shouldFallbackToMigratedRepo = urlOverride == null &&
+          primaryUrl == defaultManifestUrl &&
+          e.type == UpdateErrorType.manifestNotFound;
+      if (!shouldFallbackToMigratedRepo) {
+        rethrow;
+      }
+      return _fetchManifestFromUrl(migratedManifestUrl);
+    }
+  }
+
+  Future<UpdateManifest> _fetchManifestFromUrl(String targetUrl) async {
     if (!UpdateManifest.isValidUpdateUrl(targetUrl)) {
       throw const AppUpdateException(
         UpdateErrorType.invalidDownloadUrl,
