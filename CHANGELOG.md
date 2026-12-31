@@ -10,6 +10,25 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.7+4028] — 2026-12-31
+
+**Verified Pre-Release CI Baseline (`721235e`):** `Android CI` [`#52890911508`](https://github.com/quocdv-cat/paws_music/actions/runs/52890911508) (`865` Flutter tests, `71.91%` coverage, `112` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52890911538`](https://github.com/quocdv-cat/paws_music/actions/runs/52890911538) (`9/9`), `Production Docs Policy` [`#52890911539`](https://github.com/quocdv-cat/paws_music/actions/runs/52890911539) | **CI Release APK & Ed25519 OTA Manifest:** Metadata (`fileSize`, `SHA-256`, and signed `update/manifest.json`) will be synchronized in Phase B after `Android Release` publishes tag `v2.0.7`.
+
+### Added & Hardened
+- **Database Migration `v3 → v4`, Backup `v3` & Repository Integrity ([PR #27](https://github.com/quocdv-cat/paws_music/pull/27), Phase 2.1):**
+  - Upgraded `AppDatabase.schemaVersion` from `3` to `4` with an atomic `v3 → v4` migration (`P2-8(C)`) that trims existing `music_songs` metadata tags (`title`, `artist`, `album`, `album_artist`, `genre`) with canonical fallbacks, normalizes write inputs, and removes index-defeating `TRIM(...)` predicates so `album`/`artist`/`genre` queries use SQLite B-tree indexes (`SEARCH music_songs USING INDEX`).
+  - Upgraded `BackupService` to Backup `v3` while preserving full backwards compatibility with `v1` and `v2` payloads: added 22 previously omitted `SettingsRepository`, `adv_*` playback, and custom smart-playlist rule keys with safe clamping (zero secrets exported), fixed negative `_sanitizeBoundedInt` handling and numeric `lyrics_delay_ms` parsing, and surfaced post-commit I/O `warnings` on `BackupRestoreResult`.
+  - Added `songId` path-traversal validation and atomic `.tmp` + flush + rename writes in `LyricsRepository.saveLyricsForSong`, and wrapped `FavoritesRepository.toggleFavorite` in an atomic database transaction.
+- **Network-Handoff Proxy Reset, Phase C Tech-Debt Closure & Liquid Glass Fix ([PR #28](https://github.com/quocdv-cat/paws_music/pull/28), Phase 2.2):**
+  - Added engine-scoped Android `NetworkHandoffMonitor.kt` (`ConnectivityManager.registerDefaultNetworkCallback`, `B6d`) wired through `PawsEngineServicesPlugin` to automatically call `YouTubeStreamProxy.instance.resetConnections()` on real network handle/transport transitions without firing on initial callback registration.
+  - Closed all 6 Phase C technical-debt items: `ArtworkDiskCache` O(1) in-memory byte counter (`P2-11(C)`), `SleepTimerService.dispose()` teardown (`P2-12(C)`), `MusicLibraryService.scanDevice()` single-flight re-entrancy lock (`P2-15(C)`), `BackupService` single-pass `lyricsDir` lookup (`P3-1(C)`), configurable `PawsAudioHandler` FF/RW skip interval clamped to `[5, 60]s` (`P3-3(C)`), and transactional `HistoryRepository` retention pruning capped at `5,000` rows (`P3-4(C)`).
+  - Fixed all 7 root causes behind non-responsive Glass & Appearance controls via unified `GlassRenderSpec`, a `Live Glass Preview` surface with explicit `Faster Glass` (`12 px`) cap indicators, serialized settings writes, and conditional omission of inactive `BackdropFilter` layers (`#9`), reducing Android 14 scroll `p99` frame time on `BAB00016546` from `50ms` to `32–33ms`.
+- **Test Hygiene, Flake Hardening & Wave 1 Modularization ([PR #29](https://github.com/quocdv-cat/paws_music/pull/29), Phase 2.3):**
+  - Consolidated `18 → 0` ad-hoc `just_audio` channel mocks into `test/helpers/just_audio_test_mock.dart`, reduced `Future.delayed` sleeps across `test/` by `57.1%` (`126 → 54`), and hardened Windows teardown & CPU-load timing assertions (`865/865` consecutive zero-flake runs).
+  - Extracted `-2,293` LOC from 3 largest monoliths (`audio_player_service.dart`, `settings_screen.dart`, `player_screen.dart`) into 8 zero-circular-import modules (`PROD-08` Wave 1) with 100% public API, route, provider, and `ValueKey` parity.
+
+---
+
 ## [2.0.6+4027] — 2026-12-30
 
 **Git Tag:** [`v2.0.6`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.6) (`16e290d`, `Android Release` [`#52753718842`](https://github.com/quocdv-cat/paws_music/actions/runs/52753718842)) | **Verified CI Baseline (`16e290d`):** `Android CI` [`#52753704258`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704258) (`808` Flutter tests, `71.23%` coverage, `104` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52753704431`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704431) (`9/9`), `Production Docs Policy` [`#52753704385`](https://github.com/quocdv-cat/paws_music/actions/runs/52753704385) | **CI Release APK (`app-release.apk`):** `84,454,339` bytes (`~80.5 MiB`, `versionCode=4027`, `sha256: 268583e2bcb1122ee34cd928f2f31c525e6c9b18a96d94c194e896e18292c581`, OTA `paws-ota-2026-01`, `expiresAt: 2027-03-30T00:00:00Z`)
