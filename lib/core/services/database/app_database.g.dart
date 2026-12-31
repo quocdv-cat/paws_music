@@ -3088,10 +3088,11 @@ class $$MusicSongsTableTableManager
                   getPrefetchedDataCallback: (items) async {
                     return [
                       if (playlistEntriesRefs)
-                        await $_getPrefetchedData<
+                        await $_getPrefetchedDataByColumns<
                           MusicSong,
                           $MusicSongsTable,
-                          PlaylistEntry
+                          PlaylistEntry,
+                          $PlaylistEntriesTable
                         >(
                           currentTable: table,
                           referencedTable: $$MusicSongsTableReferences
@@ -3102,17 +3103,16 @@ class $$MusicSongsTableTableManager
                                 table,
                                 p0,
                               ).playlistEntriesRefs,
-                          referencedItemsForCurrentItem:
-                              (item, referencedItems) => referencedItems.where(
-                                (e) => e.songId == item.id,
-                              ),
+                          currentColumn: 'id',
+                          referencedColumn: 'song_id',
                           typedResults: items,
                         ),
                       if (recentlyPlayedHistoryRefs)
-                        await $_getPrefetchedData<
+                        await $_getPrefetchedDataByColumns<
                           MusicSong,
                           $MusicSongsTable,
-                          RecentlyPlayedHistoryData
+                          RecentlyPlayedHistoryData,
+                          $RecentlyPlayedHistoryTable
                         >(
                           currentTable: table,
                           referencedTable: $$MusicSongsTableReferences
@@ -3123,17 +3123,16 @@ class $$MusicSongsTableTableManager
                                 table,
                                 p0,
                               ).recentlyPlayedHistoryRefs,
-                          referencedItemsForCurrentItem:
-                              (item, referencedItems) => referencedItems.where(
-                                (e) => e.songId == item.id,
-                              ),
+                          currentColumn: 'id',
+                          referencedColumn: 'song_id',
                           typedResults: items,
                         ),
                       if (playbackPositionsRefs)
-                        await $_getPrefetchedData<
+                        await $_getPrefetchedDataByColumns<
                           MusicSong,
                           $MusicSongsTable,
-                          PlaybackPosition
+                          PlaybackPosition,
+                          $PlaybackPositionsTable
                         >(
                           currentTable: table,
                           referencedTable: $$MusicSongsTableReferences
@@ -3144,10 +3143,8 @@ class $$MusicSongsTableTableManager
                                 table,
                                 p0,
                               ).playbackPositionsRefs,
-                          referencedItemsForCurrentItem:
-                              (item, referencedItems) => referencedItems.where(
-                                (e) => e.songId == item.id,
-                              ),
+                          currentColumn: 'id',
+                          referencedColumn: 'song_id',
                           typedResults: items,
                         ),
                     ];
@@ -3443,10 +3440,11 @@ class $$PlaylistsTableTableManager
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (playlistEntriesRefs)
-                    await $_getPrefetchedData<
+                    await $_getPrefetchedDataByColumns<
                       Playlist,
                       $PlaylistsTable,
-                      PlaylistEntry
+                      PlaylistEntry,
+                      $PlaylistEntriesTable
                     >(
                       currentTable: table,
                       referencedTable: $$PlaylistsTableReferences
@@ -3457,8 +3455,8 @@ class $$PlaylistsTableTableManager
                             table,
                             p0,
                           ).playlistEntriesRefs,
-                      referencedItemsForCurrentItem: (item, referencedItems) =>
-                          referencedItems.where((e) => e.playlistId == item.id),
+                      currentColumn: 'id',
+                      referencedColumn: 'playlist_id',
                       typedResults: items,
                     ),
                 ];
