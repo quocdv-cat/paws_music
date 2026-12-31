@@ -1,7 +1,7 @@
 # In-App OTA Update & Signing Key Governance Guide — Paws Music
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `2.0.6+4027` (`OTA Stage 2 Active`, tag `v2.0.6`)  
+**Current Version:** `2.0.7+4028` (`OTA Stage 2 Active`, tag `v2.0.7`)  
 **Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -45,26 +45,26 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Musi
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`84,454,339` bytes / `~80.5 MiB` in `v2.0.6+4027`, plus split-ABI APKs with unified `versionCode=4027`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`84,520,087` bytes / `~80.6 MiB` in `v2.0.7+4028`, plus split-ABI APKs with unified `versionCode=4028`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `v2.0.6+4027` structure; values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `v2.0.7+4028` structure; values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 4027,
-  "versionName": "2.0.6",
+  "versionCode": 4028,
+  "versionName": "2.0.7",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.6/app-release.apk",
-  "sha256": "268583E2BCB1122EE34CD928F2F31C525E6C9B18A96D94C194E896E18292C581",
-  "fileSize": 84454339,
-  "releaseDate": "2026-12-30",
-  "expiresAt": "2027-03-30T00:00:00Z",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.7/app-release.apk",
+  "sha256": "6FE1CAB2FCD33B17EF0040A79BE5FAAEF3AFDA800780B8E62D87B58C43845F8C",
+  "fileSize": 84520087,
+  "releaseDate": "2026-12-31",
+  "expiresAt": "2027-03-31T00:00:00Z",
   "changelog": [
     "Release summary item 1"
   ],
@@ -123,7 +123,7 @@ dart run tool/sign_ota_manifest.dart sign `
   --manifest update/manifest.json `
   --private-key D:\secure-keys\paws-ota\paws-ota-2026-01.ed25519.key `
   --key-id paws-ota-2026-01 `
-  --expires-at 2027-03-30T00:00:00Z
+  --expires-at 2027-03-31T00:00:00Z
 ```
 
 ### Verify Signed Manifest Locally
