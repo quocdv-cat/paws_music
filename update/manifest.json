@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4028,
-  "versionName": "2.0.7",
+  "versionCode": 4029,
+  "versionName": "2.0.8",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.7/app-release.apk",
-  "sha256": "6FE1CAB2FCD33B17EF0040A79BE5FAAEF3AFDA800780B8E62D87B58C43845F8C",
-  "fileSize": 84520087,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.8/app-release.apk",
+  "sha256": "A346D648DA2A5249CE7DFAF4049818C6E4459562FD524CCC9D43C673C793A81B",
+  "fileSize": 85667627,
   "releaseDate": "2026-12-31",
   "expiresAt": "2027-03-31T00:00:00Z",
   "changelog": [
-    "Nâng cấp cơ sở dữ liệu SQLite v4 chuẩn hóa thẻ nhạc & khôi phục chỉ mục B-tree tăng tốc truy vấn Album/Nghệ sĩ, cùng Sao lưu/Khôi phục v3 (tương thích ngược v1/v2, bổ sung 22 cài đặt nâng cao & bảo vệ ghi lời bài hát nguyên tử)",
-    "Tự động làm mới kết nối YouTube Stream Proxy khi chuyển mạng Wi-Fi/4G qua Android ConnectivityManager, đồng thời xử lý trọn bộ nợ kỹ thuật bộ nhớ đệm ảnh bìa, quét thư viện an toàn & giới hạn lịch sử phát",
-    "Khắc phục triệt để lỗi chỉnh hiệu ứng Kính mờ (Liquid Glass) với khung Xem trước trực tiếp, hiển thị rõ giới hạn Kính nhẹ hơn 12 px, và loại bỏ lớp mờ không hoạt động giúp cuộn mượt hơn rõ rệt trên Android 14",
-    "Tối ưu kiến trúc lõi trình phát/cài đặt (tách 8 module độc lập) và củng cố hệ thống kiểm thử tự động ổn định hơn"
+    "Thêm tính năng nhập danh sách phát từ liên kết Spotify công khai không cần đăng nhập (vượt giới hạn 100 bài qua Pathfinder GraphQL, đối khớp YouTube Music 2 lượt, chạy nền Tạm dừng/Tiếp tục/Hủy và giữ đồng bộ cho Paws cục bộ hoặc playlist YTM riêng tư)",
+    "Đồng bộ kích thước vòng mờ thanh điều hướng FloatingPillNavBar đều nhau trên cả 5 tab mà không thêm lớp mờ BackdropFilter mới",
+    "Nâng cấp bộ thư viện lõi drift 2.36.0, file_picker 13.6.3 (android_file_picker 2.4.1 vá lỗi treo chọn tệp Android) cùng 8 gói phụ thuộc minor/patch ổn định hơn",
+    "Chuẩn hóa gán versionCode hợp nhất trên Android sang API AGP androidComponents (PROD-10), loại bỏ hoàn toàn cảnh báo lỗi thời ở module :app"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "mq/A3sTREXb3OhONxvxET7EbWYrUpAoh+/LtAoLi0RdhE1MVRbkEF3Hu+tpjXsyhZKALmwGdd3WJp41f0PNrDQ=="
+  "manifestSignature": "YriLHEibE5WVvbkXnOk9TuY6Q7TSY1c3S9QOzLka9/T3Y2QqiefAhvDNMhKC6QJCzeoknnDJzh7TiyuQ5fpwAQ=="
 }
