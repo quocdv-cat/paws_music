@@ -85,8 +85,18 @@ class UpdateManifest {
   static const Duration maxManifestValidity =
       Duration(days: maxManifestValidityDays);
   static const String allowedRepoPathPrefix = '/quocdv-cat/paws_music/';
+  static const String pawseRepoPathPrefix = '/quocdv-cat/pawse/';
+  static const Set<String> allowedRepoPathPrefixes = {
+    pawseRepoPathPrefix,
+    allowedRepoPathPrefix,
+  };
   static const String allowedApiRepoPathPrefix =
       '/repos/quocdv-cat/paws_music/';
+  static const String pawseApiRepoPathPrefix = '/repos/quocdv-cat/pawse/';
+  static const Set<String> allowedApiRepoPathPrefixes = {
+    pawseApiRepoPathPrefix,
+    allowedApiRepoPathPrefix,
+  };
 
   static const Set<String> allowedHosts = {
     'github.com',
@@ -193,12 +203,12 @@ class UpdateManifest {
     }
 
     if ((host == 'github.com' || host == 'raw.githubusercontent.com') &&
-        !lowerRawPath.startsWith(allowedRepoPathPrefix)) {
+        !allowedRepoPathPrefixes.any(lowerRawPath.startsWith)) {
       return false;
     }
 
     if (host == 'api.github.com' &&
-        !lowerRawPath.startsWith(allowedApiRepoPathPrefix)) {
+        !allowedApiRepoPathPrefixes.any(lowerRawPath.startsWith)) {
       return false;
     }
 

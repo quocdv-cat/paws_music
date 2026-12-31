@@ -2,8 +2,17 @@
 *.class
 *.log
 *.pyc
+*.pyo
 *.swp
+*.swo
+*~
+*.bak
+*.orig
+*.tmp
+*.temp
 .DS_Store
+Thumbs.db
+Desktop.ini
 buildlog.txt
 .atom/
 .build/
@@ -13,26 +22,28 @@ buildlog.txt
 .swiftpm/
 migrate_working_dir/
 
-# IntelliJ related
+# Python CI caches
+__pycache__/
+.pytest_cache/
+
+# IntelliJ & VS Code related
 *.iml
 *.ipr
 *.iws
 .idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+.vscode/
 
 # Flutter/Dart/Pub related
 **/doc/api/
-**/ios/Flutter/.last_build_id
 .dart_tool/
+.flutter-plugins
 .flutter-plugins-dependencies
+.packages
 .pub-cache/
 .pub/
 /build/
 /coverage/
+*.lcov
 
 # Symbolication related
 app.*.symbols
@@ -40,7 +51,8 @@ app.*.symbols
 # Obfuscation related
 app.*.map.json
 
-# Android Studio will place build artifacts here
+# Android build & local release outputs
+/android/app/build/
 /android/app/debug
 /android/app/profile
 /android/app/release
@@ -53,8 +65,15 @@ app.*.map.json
 /android/.tmp/
 /android/android/
 /android/*.iml
+*.apk
+*.aab
+*.apks
+SHA256SUMS.txt
 
-# Release signing secrets (never commit)
+# Local environment & release signing secrets (never commit)
+.env
+.env.*
+!.env.example
 key.properties
 android/key.properties
 *.jks
@@ -71,18 +90,20 @@ android/key.properties
 *ota*signing*.pem
 ota-private-key*
 
-# Non-production, audit, remediation & local agent docs (never commit)
+# Non-production, audit, remediation & local agent docs (never commit; parity with check_docs_policy.py)
 /docs/audits/
 /docs/production-readiness/
-/audits/
-/audit/
-/remediation/
-/phase-reports/
-/evidence/
-/reports/
-/.agents/
-/graphify-out/
+**/audits/
+**/audit/
+**/remediation/
+**/production-readiness/
+**/phase-reports/
+**/evidence/
+**/reports/
+**/.agents/
+**/graphify-out/
 
-# Jam relay local dependencies & Wrangler state
+# Jam relay local dependencies, Wrangler state & local secrets
 jam_relay/node_modules/
 jam_relay/.wrangler/
+jam_relay/.dev.vars

@@ -232,7 +232,7 @@ jobs:
               build/app/outputs/flutter-apk/app-x86_64-release.apk \
               build/app/outputs/bundle/release/app-release.aab \
               build/SHA256SUMS.txt \
-              --title "Paws Music $tag" \
+              --title "Pawse $tag" \
               --generate-notes
           fi
 

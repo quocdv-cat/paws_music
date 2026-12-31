@@ -1060,6 +1060,111 @@ void main() {
         ),
       );
     });
+
+    test('allows cross-repo rename redirect chain paws_music -> 301 pawse -> 302 release-assets -> 200 and rejects prefix-confused 301 pawse-evil', () async {
+      const legacyApkUrl =
+          'https://github.com/quocdv-cat/paws_music/releases/download/v2.0.9/app-release.apk';
+      const pawseApkUrl =
+          'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk';
+      const cdnAssetUrl =
+          'https://release-assets.githubusercontent.com/github-production-release-asset/12345/app-release.apk?sig=valid';
+      const evilRedirectUrl =
+          'https://github.com/quocdv-cat/pawse-evil/releases/download/v2.0.9/app-release.apk';
+
+      final manifest = UpdateManifest.fromJson(
+        baseUnsignedManifest(
+          versionCode: 3,
+          versionName: '2.0.9',
+          downloadUrl: legacyApkUrl,
+        ),
+      );
+      const currentVersion = AppVersionInfo(
+        packageName: 'com.example.paws_music',
+        versionName: '2.0.8',
+        versionCode: 2,
+      );
+
+      final visited = <String>[];
+      final allowedSvc = AppUpdateService(
+        clientFactory: () => MockClient.streaming((request, _) async {
+          final current = request.url.toString();
+          visited.add(current);
+          if (current == legacyApkUrl) {
+            return http.StreamedResponse(
+              const Stream<List<int>>.empty(),
+              301,
+              headers: {'location': pawseApkUrl},
+            );
+          }
+          if (current == pawseApkUrl) {
+            return http.StreamedResponse(
+              const Stream<List<int>>.empty(),
+              302,
+              headers: {'location': cdnAssetUrl},
+            );
+          }
+          expect(current, cdnAssetUrl);
+          return http.StreamedResponse(
+            Stream.value(sampleApkBytes),
+            200,
+            contentLength: sampleApkBytes.length,
+          );
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(
+          appInfo: currentVersion,
+          verificationResult: const ApkVerificationResult(
+            isValid: true,
+            packageName: 'com.example.paws_music',
+            versionCode: 3,
+            versionName: '2.0.9',
+            packageNameMatches: true,
+            signatureCompatible: true,
+          ),
+        ),
+        cacheDirProvider: () async => tempDir,
+        clock: () => fixedNow,
+      );
+
+      final apkPath = await allowedSvc.downloadAndVerifyApk(
+        manifest: manifest,
+        currentVersion: currentVersion,
+        onProgress: (_, _, _) {},
+      );
+      expect(await File(apkPath).exists(), isTrue);
+      expect(visited, [legacyApkUrl, pawseApkUrl, cdnAssetUrl]);
+
+      // Prefix-confused 301 redirect target (pawse-evil) must fail closed
+      final evilVisited = <String>[];
+      final evilSvc = AppUpdateService(
+        clientFactory: () => MockClient.streaming((request, _) async {
+          evilVisited.add(request.url.toString());
+          return http.StreamedResponse(
+            const Stream<List<int>>.empty(),
+            301,
+            headers: {'location': evilRedirectUrl},
+          );
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(appInfo: currentVersion),
+        cacheDirProvider: () async => tempDir,
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        evilSvc.downloadAndVerifyApk(
+          manifest: manifest,
+          currentVersion: currentVersion,
+          onProgress: (_, _, _) {},
+        ),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.invalidDownloadUrl,
+          ),
+        ),
+      );
+      expect(evilVisited, [legacyApkUrl]);
+    });
   });
 
   group('7. Hardened APK Download, Atomic Replacement & Pre-Install Verification', () {
@@ -1581,21 +1686,294 @@ void main() {
       expect(tamperedResult.errorCode, 'invalid_signature');
     });
 
-    test('package identity consistency matches ADR-001 (com.example.paws_music + repository OTA URLs)', () {
+    test('package identity consistency matches ADR-001 (com.example.paws_music + dual-repo OTA URLs)', () {
       expect(
         UpdateManifest.allowedRepoPathPrefix,
         '/quocdv-cat/paws_music/',
+      );
+      expect(
+        UpdateManifest.pawseRepoPathPrefix,
+        '/quocdv-cat/pawse/',
+      );
+      expect(
+        UpdateManifest.allowedRepoPathPrefixes,
+        containsAll(const ['/quocdv-cat/pawse/', '/quocdv-cat/paws_music/']),
       );
       expect(
         AppUpdateService.defaultManifestUrl,
         'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json',
       );
       expect(
-        UpdateManifest.isValidUpdateUrl(
-          'https://github.com/quocdv-cat/paws_music/releases/download/v1.8.3/app-release.apk',
-        ),
-        isTrue,
+        AppUpdateService.migratedManifestUrl,
+        'https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json',
       );
+      for (final validUrl in const [
+        'https://github.com/quocdv-cat/paws_music/releases/download/v2.0.8/app-release.apk',
+        'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json',
+        'https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json',
+      ]) {
+        expect(
+          UpdateManifest.isValidUpdateUrl(validUrl),
+          isTrue,
+          reason: 'Expected dual-repo URL to be accepted: $validUrl',
+        );
+      }
+
+      for (final rejectedUrl in const [
+        'https://github.com/quocdv-cat/pawse-evil/releases/download/v2.0.9/app-release.apk',
+        'https://github.com/quocdv-cat/paws_music_evil/releases/download/v2.0.9/app-release.apk',
+        'https://raw.githubusercontent.com/quocdv-cat/pawse-evil/main/update/manifest.json',
+        'https://raw.githubusercontent.com/quocdv-cat/paws_music_evil/main/update/manifest.json',
+        'https://github.com/attacker/pawse/releases/download/v2.0.9/app-release.apk',
+        'https://raw.githubusercontent.com/attacker/pawse/main/update/manifest.json',
+        'https://github.com/quocdv-cat/pawse/../attacker/repo/releases/download/v2.0.9/app-release.apk',
+        'https://github.com/quocdv-cat/pawse/%2e%2e/attacker/releases/download/v2.0.9/app-release.apk',
+        'https://raw.githubusercontent.com/quocdv-cat/pawse/%2e%2e/attacker/manifest.json',
+        'http://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        'https://github.com:8443/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        'https://user@github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        'https://github.com/quocdv-cat/pawse%2freleases/download/v2.0.9/app-release.apk',
+        'https://raw.githubusercontent.com/quocdv-cat/pawse%2fmain/update/manifest.json',
+      ]) {
+        expect(
+          UpdateManifest.isValidUpdateUrl(rejectedUrl),
+          isFalse,
+          reason: 'Expected prefix-confused or traversal URL to be rejected: $rejectedUrl',
+        );
+      }
+    });
+
+    test('fetchManifest falls back to migratedManifestUrl strictly on HTTP 404 for default URL only', () async {
+      final pawseBundle = await signManifest(
+        unsignedJson: baseUnsignedManifest(
+          versionCode: 4030,
+          versionName: '2.0.9',
+          downloadUrl:
+              'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        ),
+        keyId: 'pawse-fallback-key',
+      );
+
+      // 1) Default paws_music returns 404 -> falls back to pawse (200 signed) -> succeeds
+      final fallbackRequests = <String>[];
+      final fallbackSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          final url = request.url.toString();
+          fallbackRequests.add(url);
+          if (url == AppUpdateService.defaultManifestUrl) {
+            return http.Response('Not Found', 404);
+          }
+          if (url == AppUpdateService.migratedManifestUrl) {
+            return http.Response(jsonEncode(pawseBundle.signedMap), 200);
+          }
+          return http.Response('Unexpected URL', 500);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      final fallbackManifest = await fallbackSvc.fetchManifest();
+      expect(fallbackManifest.versionCode, 4030);
+      expect(
+        fallbackManifest.downloadUrl,
+        'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+      );
+      expect(fallbackRequests, [
+        AppUpdateService.defaultManifestUrl,
+        AppUpdateService.migratedManifestUrl,
+      ]);
+
+      // 2) Default paws_music returns 200 with invalid signature -> fails closed with 0 requests to pawse
+      final tamperedMap = Map<String, dynamic>.from(pawseBundle.signedMap)
+        ..['versionName'] = '9.9.9';
+      final invalidSigRequests = <String>[];
+      final invalidSigSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          invalidSigRequests.add(request.url.toString());
+          return http.Response(jsonEncode(tamperedMap), 200);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        invalidSigSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.invalidManifest,
+          ),
+        ),
+      );
+      expect(invalidSigRequests, [AppUpdateService.defaultManifestUrl]);
+
+      // 3) Explicit urlOverride returning 404 must NEVER fall back to migratedManifestUrl
+      final overrideRequests = <String>[];
+      final overrideSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          overrideRequests.add(request.url.toString());
+          return http.Response('Not Found', 404);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        overrideSvc.fetchManifest(
+          urlOverride: AppUpdateService.defaultManifestUrl,
+        ),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.manifestNotFound,
+          ),
+        ),
+      );
+      expect(overrideRequests, [AppUpdateService.defaultManifestUrl]);
+
+      // 4) Non-404 errors (HTTP 502, SocketException, TimeoutException, disallowed redirect) must NOT fall back to pawse
+      final errorRequests = <String>[];
+      final serverErrSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          errorRequests.add(request.url.toString());
+          return http.Response('Bad Gateway', 502);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        serverErrSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.serverUnreachable,
+          ),
+        ),
+      );
+      expect(errorRequests, [AppUpdateService.defaultManifestUrl]);
+
+      final offlineRequests = <String>[];
+      final offlineSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          offlineRequests.add(request.url.toString());
+          throw const SocketException('offline');
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        offlineSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.noInternet,
+          ),
+        ),
+      );
+      expect(offlineRequests, [AppUpdateService.defaultManifestUrl]);
+
+      final timeoutRequests = <String>[];
+      final timeoutSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          timeoutRequests.add(request.url.toString());
+          throw TimeoutException('timed out');
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        timeoutSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.timeout,
+          ),
+        ),
+      );
+      expect(timeoutRequests, [AppUpdateService.defaultManifestUrl]);
+
+      final badRedirectRequests = <String>[];
+      final badRedirectSvc = AppUpdateService(
+        clientFactory: () => MockClient.streaming((request, _) async {
+          badRedirectRequests.add(request.url.toString());
+          return http.StreamedResponse(
+            const Stream<List<int>>.empty(),
+            302,
+            headers: {
+              'location':
+                  'https://github.com/quocdv-cat/pawse-evil/releases/download/v2.0.9/app-release.apk',
+            },
+          );
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        badRedirectSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.invalidDownloadUrl,
+          ),
+        ),
+      );
+      expect(badRedirectRequests, [AppUpdateService.defaultManifestUrl]);
+
+      // 5) Custom non-default manifest URL saved via setManifestUrl returning 404 must NOT fall back to pawse
+      const customManifestUrl =
+          'https://raw.githubusercontent.com/quocdv-cat/paws_music/staging/update/manifest.json';
+      final customPrefRequests = <String>[];
+      final customPrefSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          customPrefRequests.add(request.url.toString());
+          return http.Response('Not Found', 404);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+      await customPrefSvc.setManifestUrl(customManifestUrl);
+      try {
+        await expectLater(
+          customPrefSvc.fetchManifest(),
+          throwsA(
+            isA<AppUpdateException>().having(
+              (e) => e.type,
+              'type',
+              UpdateErrorType.manifestNotFound,
+            ),
+          ),
+        );
+        expect(customPrefRequests, [customManifestUrl]);
+      } finally {
+        await customPrefSvc.resetManifestUrl();
+      }
     });
   });
 
@@ -1707,7 +2085,22 @@ void main() {
       );
     });
 
-    test('P2-4: api.github.com URLs are strictly scoped to /repos/quocdv-cat/paws_music/', () {
+    test('P2-4: api.github.com URLs are strictly scoped to dual-repo prefixes (/repos/quocdv-cat/pawse/ and /repos/quocdv-cat/paws_music/)', () {
+      expect(
+        UpdateManifest.allowedApiRepoPathPrefix,
+        '/repos/quocdv-cat/paws_music/',
+      );
+      expect(
+        UpdateManifest.pawseApiRepoPathPrefix,
+        '/repos/quocdv-cat/pawse/',
+      );
+      expect(
+        UpdateManifest.allowedApiRepoPathPrefixes,
+        containsAll(const [
+          '/repos/quocdv-cat/pawse/',
+          '/repos/quocdv-cat/paws_music/',
+        ]),
+      );
       expect(
         UpdateManifest.isValidUpdateUrl(
           'https://api.github.com/repos/quocdv-cat/paws_music/releases/latest',
@@ -1716,16 +2109,24 @@ void main() {
       );
       expect(
         UpdateManifest.isValidUpdateUrl(
-          'https://api.github.com/repos/attacker/evil/releases/latest',
+          'https://api.github.com/repos/quocdv-cat/pawse/releases/latest',
         ),
-        isFalse,
+        isTrue,
       );
-      expect(
-        UpdateManifest.isValidUpdateUrl(
-          'https://api.github.com/users/someone',
-        ),
-        isFalse,
-      );
+      for (final badApiUrl in const [
+        'https://api.github.com/repos/quocdv-cat/pawse-evil/releases/latest',
+        'https://api.github.com/repos/quocdv-cat/paws_music_evil/releases/latest',
+        'https://api.github.com/repos/quocdv-cat/pawse/%2e%2e/attacker/releases/latest',
+        'https://api.github.com/repos/attacker/evil/releases/latest',
+        'https://api.github.com/repos/attacker/pawse/releases/latest',
+        'https://api.github.com/users/someone',
+      ]) {
+        expect(
+          UpdateManifest.isValidUpdateUrl(badApiUrl),
+          isFalse,
+          reason: 'Expected disallowed API URL to be rejected: $badApiUrl',
+        );
+      }
     });
   });
 }
