@@ -1,7 +1,7 @@
 # In-App OTA Update & Signing Key Governance Guide — Paws Music
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))  
-**Current Version:** `2.0.7+4028` (`OTA Stage 2 Active`, tag `v2.0.7`)  
+**Current Version:** `2.0.8+4029` (`OTA Stage 2 Active`, tag `v2.0.8`)  
 **Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -45,24 +45,24 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Paws Musi
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`84,520,087` bytes / `~80.6 MiB` in `v2.0.7+4028`, plus split-ABI APKs with unified `versionCode=4028`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.0.8+4029`, plus split-ABI APKs with unified `versionCode=4029`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `v2.0.7+4028` structure; values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `v2.0.8+4029` structure; values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 4028,
-  "versionName": "2.0.7",
+  "versionCode": 4029,
+  "versionName": "2.0.8",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.7/app-release.apk",
-  "sha256": "6FE1CAB2FCD33B17EF0040A79BE5FAAEF3AFDA800780B8E62D87B58C43845F8C",
-  "fileSize": 84520087,
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.8/app-release.apk",
+  "sha256": "A346D648DA2A5249CE7DFAF4049818C6E4459562FD524CCC9D43C673C793A81B",
+  "fileSize": 85667627,
   "releaseDate": "2026-12-31",
   "expiresAt": "2027-03-31T00:00:00Z",
   "changelog": [
@@ -78,7 +78,7 @@ Current schema in [`update/manifest.json`](../update/manifest.json) (CI release 
 > **Operational Guardrail — Sign Only From the Final CI Release APK:** Always compute `sha256` and `fileSize` from the **final CI-built** GitHub Release `app-release.apk` (`SHA256SUMS.txt`), **never** from a pre-push local build. Pre-push local signing can cause byte-level differences (e.g., 100-byte mismatch) that trigger `checksumMismatch` for live OTA clients.
 
 > [!NOTE]
-> **Unified `versionCode` Across Universal & Split-ABI APKs (from `main` post-`v2.0.3`):** Flutter's `--split-per-abi` normally adds ABI offsets (`+1000` for `armeabi-v7a`, `+2000` for `arm64-v8a`, `+4000` for `x86_64`), which caused `INSTALL_FAILED_VERSION_DOWNGRADE` when upgrading a split-ABI install with the universal OTA APK (`app-release.apk`). `android/app/build.gradle.kts` now overrides `output.versionCodeOverride` back to `mergedFlavor.versionCode` for all outputs, and `.github/workflows/android-release.yml` enforces `versionCode` parity across all 4 APKs via `aapt2`.
+> **Unified `versionCode` Across Universal & Split-ABI APKs (from `main` post-`v2.0.3`, migrated to AGP `androidComponents` in `v2.0.8+4029`):** Flutter's `--split-per-abi` normally adds ABI offsets (`+1000` for `armeabi-v7a`, `+2000` for `arm64-v8a`, `+4000` for `x86_64`), which caused `INSTALL_FAILED_VERSION_DOWNGRADE` when upgrading a split-ABI install with the universal OTA APK (`app-release.apk`). `android/app/build.gradle.kts` sets unified `VariantOutput.versionCode` via AGP 9/10 `androidComponents.onVariants` (`PROD-10`) for all outputs, and `.github/workflows/android-release.yml` enforces `versionCode` parity across all 4 APKs via `aapt2`.
 
 ### Canonical Signature Payload (`OtaCanonicalPayload`)
 - **Domain Prefix:** `PAWS_MUSIC_OTA_MANIFEST_V1\n`

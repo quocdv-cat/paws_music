@@ -1,8 +1,8 @@
 # ADR-002: Dependency & Android Toolchain Strategy
 
-- **Date:** 2026-12-12 *(Reconciled 2026-12-31 for `v2.0.7+4028`)*
+- **Date:** 2026-12-12 *(Reconciled 2026-12-31 for `v2.0.8+4029`)*
 - **Status:** Accepted (Active Dependency & Toolchain Strategy)
-- **Current Release:** `2.0.7+4028` (`main` @ `3765dd4`, tag `v2.0.7`)
+- **Current Release:** `2.0.8+4029` (`main` @ `8685547`, tag `v2.0.8`)
 
 ---
 
@@ -14,7 +14,7 @@ Five long-term dependency and toolchain items require explicit governance in Paw
 2. **`on_audio_query_pluse: ^3.0.7` (Retired in Stage 3):** Unofficial fork of `on_audio_query` previously used strictly as a secondary fallback in `MusicLibraryService` behind Paws Music's native `MainActivity.kt` MediaStore `MethodChannel` (`com.example.paws_music/media_scanner`), while bringing transitive `on_audio_query_plus_android` Java/MediaStore deprecation warnings during Gradle compilation.
 3. **`youtube_explode_dart: ^3.1.0` (`pubspec.yaml:51`):** Relies on reverse-engineered YouTube player endpoints that can break on upstream InnerTube changes.
 4. **Android Toolchain (`android/app/build.gradle.kts:94`, `android/gradle.properties`):** Uses `compileSdk = 37` (required by `permission_handler_android`) alongside Flutter-generated `android.newDsl=false` and `android.builtInKotlin=false` flags that emit AGP 10 deprecation warnings.
-5. **`androidx.javascriptengine:javascriptengine:1.1.1` (`android/app/build.gradle.kts:181`):** Provides the isolated V8/WebView-backed JS sandbox used by `YouTubeChallengeSolver.kt` to evaluate `yt.solver.core.min.js` / `yt.solver.lib.min.js` for YouTube `n` and `signatureCipher` challenges, and raises the minimum supported Android API level to `minSdk = 26` (Android 8.0 Oreo).
+5. **`androidx.javascriptengine:javascriptengine:1.1.1` (`android/app/build.gradle.kts:214`):** Provides the isolated V8/WebView-backed JS sandbox used by `YouTubeChallengeSolver.kt` to evaluate `yt.solver.core.min.js` / `yt.solver.lib.min.js` for YouTube `n` and `signatureCipher` challenges, and raises the minimum supported Android API level to `minSdk = 26` (Android 8.0 Oreo).
 
 Major dependency upgrades or native build-system overhauls must be evaluated in isolation before modifying working production behavior or Drift SQLite native packaging.
 
@@ -26,7 +26,7 @@ Major dependency upgrades or native build-system overhauls must be evaluated in 
 - **Decision (Executed in Stage 3):** Removed `sqlite3_flutter_libs: ^0.6.0+eol` from `pubspec.yaml`.
 - **Verified Evidence:**
   - Inspected pub cache package `sqlite3_flutter_libs-0.6.0+eol`: it has zero dependencies and an empty stub `lib/sqlite3_flutter_libs.dart` stating that starting from `package:sqlite3` 3.x the package no longer does anything and should be removed.
-  - Project already resolves `drift 2.34.4` -> `sqlite3 3.5.2` with Dart Native Assets build hooks (`hooks 2.0.2`, `code_assets 1.2.1`, `native_toolchain_c 0.19.2`) under Flutter `3.44.8`.
+  - Project resolves `drift 2.36.0` / `drift_dev 2.36.0` (upgraded in PR #33, Toolchain PR A) -> `sqlite3 3.5.2` with Dart Native Assets build hooks (`hooks 2.0.2`, `code_assets 1.2.1`, `native_toolchain_c 0.19.2`) under Flutter `3.44.8`.
   - Zero imports or references exist across `lib/`, `test/`, or `android/`.
   - Verified clean `flutter pub get`, Drift unit tests (`wave2b_library_db_test.dart`, `gate1_queue_cleanup_test.dart`, `stage3_adr002_audio_test.dart`), and `flutter build apk --debug` packaging with `libsqlite3.so` bundled via build hooks.
 
@@ -43,10 +43,16 @@ Major dependency upgrades or native build-system overhauls must be evaluated in 
 - **Decision:** Retain as bounded secondary fallback behind Paws Music's authenticated InnerTube resolver (`YouTubeMusicService` 5-client cascade + `10s` per-client timeout + `YouTubeStreamException` fail-fast). Isolate upstream schema/URL changes inside `youtube_music_service.dart` with mocked regression tests (`wave1_ytm_reliability_test.dart`, `wave3_ytm_lifecycle_downloads_test.dart`).
 - **Contingency:** Monitor upstream YouTube cipher/player breaks and add client updates without altering `AudioPlayerService` or `YouTubeBackend` interfaces.
 
-### 2.4 `compileSdk = 37` & Flutter AGP Flags (`android/gradle.properties`)
-- **Decision:** Keep `compileSdk = 37` aligned with `permission_handler_android` (`14.1.0` in lockfile) and Flutter 3.44.8 Gradle tooling (`android.newDsl=false`, `android.builtInKotlin=false`) until an explicit Flutter SDK upgrade updates Flutter's Gradle templates cleanly, rather than overriding Flutter plugin DSL flags prematurely.
-- **Action Taken:** Cleaned all app-owned Kotlin deprecations (`Virtualizer` scoped API compatibility wrapper, `OnBackInvokedCallback` for API 33+, JUnit unit tests, APK v3 signing) so zero app-source warnings remain outside third-party pub dependencies and Flutter Gradle plugin internals.
-- **Tracked Technical Debt (`PROD-10`):** Audited in Phase 2.3 (`v2.0.7+4028`): the app-owned `@Suppress("DEPRECATION") AbstractAppExtension` unified `versionCode` override in `android/app/build.gradle.kts:143-155` can be migrated to `androidComponents.onVariants` on a dedicated PR, while `android.newDsl=false` remains blocked on Flutter `3.44.8` `FlutterPlugin.kt` (`AbstractAppExtension`) and `android.builtInKotlin=false` remains blocked on 12 upstream Android plugins still applying `org.jetbrains.kotlin.android`.
+### 2.4 `compileSdk = 37`, Toolchain Upgrades (PR A–C) & Flutter AGP Flags (`android/gradle.properties`)
+- **Decision:** Keep `compileSdk = 37` aligned with `permission_handler_android` (`14.2.1` in lockfile, upgraded in PR #33) and Flutter 3.44.8 Gradle tooling (`android.newDsl=false`, `android.builtInKotlin=false`) until an explicit Flutter SDK upgrade updates Flutter's Gradle templates cleanly, rather than overriding Flutter plugin DSL flags prematurely.
+- **Completed in `v2.0.8+4029` (Toolchain PR A–C):**
+  - **PR #33 (Toolchain PR A):** Upgraded `drift` / `drift_dev` to `2.36.0` alongside 8 minor/patch packages (`flutter_riverpod 3.5.0`, `go_router 18.2.1`, `http 1.7.0`, `permission_handler 13.1.1`, `crypto 3.0.8`, `share_plus 13.3.1`, `shared_preferences 2.5.6`, `uuid 4.7.0`).
+  - **PR #35 (Toolchain PR B):** Upgraded federated `file_picker` from `12.2.0` to `13.6.3` (`android_file_picker 2.4.1` for AGP 9 compatibility and Android file-picker deadlock fixes) and unified test mocking in `test/helpers/fake_file_picker.dart`.
+  - **PR #36 (Toolchain PR C / `PROD-10`):** Migrated the app-owned unified `versionCode` override in `android/app/build.gradle.kts:150` from Legacy Variant API (`AbstractAppExtension`) to AGP 9/10 `androidComponents.onVariants` + `VariantOutput.versionCode`, achieving `0` `:app` deprecation warnings and preserving unified `versionCode=4029` across all 4 APKs (verified in `Android Release` `#52943987818`).
+- **Remaining AGP 9/10 Flag Blockers (Audited in `v2.0.8+4029`):**
+  - `android.newDsl=false` remains blocked on Flutter `3.44.8` `FlutterPlugin.kt` (`AbstractAppExtension`).
+  - `android.builtInKotlin=false` remains blocked upstream: audit of all 12 Android plugins confirmed `0/12` have moved off unconditionally applying `org.jetbrains.kotlin.android` (KGP) on AGP 9.
+- **Action Taken:** Cleaned all app-owned Kotlin and `:app` Gradle deprecations (`Virtualizer` scoped API compatibility wrapper, `OnBackInvokedCallback` for API 33+, JUnit unit tests, APK v3 signing, AGP `androidComponents.onVariants`) so zero app-source warnings remain outside third-party pub dependencies and Flutter Gradle plugin internals.
 
 ### 2.5 `androidx.javascriptengine:javascriptengine:1.1.1` & `minSdk = 26`
 - **Decision:** Adopt `minSdk = maxOf(flutter.minSdkVersion, 26)` (`android/app/build.gradle.kts:107`) in `v1.8.7+19` as required by `androidx.javascriptengine:javascriptengine:1.1.1`. Keep `-keep class androidx.javascriptengine.** { *; }` in `android/app/proguard-rules.pro` so R8 shrinking preserves the JS sandbox bridge in release APKs.
