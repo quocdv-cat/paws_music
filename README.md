@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/quocdv-cat/paws_music/actions/workflows/android-ci.yml"><img src="https://github.com/quocdv-cat/paws_music/actions/workflows/android-ci.yml/badge.svg?branch=main" alt="Android CI" /></a>
-    <a href="https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.8"><img src="https://img.shields.io/badge/release-v2.0.8%2B4029-1DB954?style=flat-square" alt="Release v2.0.8+4029" /></a>
+    <a href="https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.9"><img src="https://img.shields.io/badge/release-v2.0.9%2B4030-1DB954?style=flat-square" alt="Release v2.0.9+4030" /></a>
     <img src="https://img.shields.io/badge/Flutter-3.44.8%20%7C%20Dart%20%5E3.12.2-0175C2?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.44.8 and Dart ^3.12.2" />
     <img src="https://img.shields.io/badge/Android-minSdk%2026%20%7C%20compileSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 26, compileSdk 37" />
     <img src="https://img.shields.io/badge/Data-SQLite%20v4%20%2B%20Backup%20v3-0A0A0D?style=flat-square" alt="SQLite v4 and Backup v3" />
@@ -21,7 +21,7 @@
 
 **Pawse** is a hybrid offline and YouTube Music player for Android built with **Flutter**, **Riverpod 3**, **Drift v3 (`sqlite3` Native Assets)**, **`just_audio`**, **`video_player`**, and **`audio_service`**. Designed around a dark-OLED **DeviceTier-aware Liquid Glass** aesthetic with opt-in **Material You Dynamic Color**, bundled **Google Sans** typography, and full **English / Tiếng Việt** localization, Pawse unifies local MediaStore audio, authenticated YouTube Music streaming, no-login public Spotify playlist import, live hybrid Radio, word-synced multi-provider lyrics with shareable Lyric Cards, in-place Music Video + PiP, offline Listening Recap Stories, a 5-band hardware equalizer with auto-headroom protection, Android Auto, Discord RPC, and Ed25519-signed in-app OTA updates.
 
-> **Application Identity & Distribution (`v2.0.8+4029`):** Per [`ADR-001`](docs/decisions/ADR-001-APPLICATION-IDENTITY.md), Pawse (formerly *Paws Music*) permanently retains Android `applicationId` `com.example.paws_music`, Dart package name `paws_music`, SQLite database `paws_music.sqlite`, and its pinned RSA-2048 signing certificate so existing installs upgrade in place with zero data loss—even as the GitHub repository transitions from `quocdv-cat/paws_music` to `quocdv-cat/pawse`. Signed GitHub Releases ([`v2.0.8`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.8)) ship the universal `app-release.apk` (`85,667,627` bytes / `~81.7 MiB`), split-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with unified `versionCode=4029`, `app-release.aab`, and live Ed25519-signed OTA metadata ([`update/manifest.json`](update/manifest.json)) with R8 shrinking, ART Startup Baseline Profiles, and mandatory `expiresAt <= 90` days.
+> **Application Identity & Distribution (`v2.0.9+4030`):** Per [`ADR-001`](docs/decisions/ADR-001-APPLICATION-IDENTITY.md), Pawse (formerly *Paws Music*) permanently retains Android `applicationId` `com.example.paws_music`, Dart package name `paws_music`, SQLite database `paws_music.sqlite`, and its pinned RSA-2048 signing certificate so existing installs upgrade in place with zero data loss—even as the GitHub repository transitions from `quocdv-cat/paws_music` to `quocdv-cat/pawse`. Signed GitHub Releases ([`Pawse v2.0.9`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.9), tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050)) ship the universal `app-release.apk` (`85,667,627` bytes / `~81.7 MiB`, `sha256: 31d30f325bdc4f0e58c681f070dff06239d40d6594d5641d1af98b08d0af676f`), split-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with unified `versionCode=4030`, `app-release.aab`, and live Ed25519-signed OTA metadata ([`update/manifest.json`](update/manifest.json), `expiresAt: 2027-03-31T00:00:00Z`) with R8 shrinking, ART Startup Baseline Profiles, and mandatory `expiresAt <= 90` days.
 
 ---
 
@@ -141,7 +141,7 @@ pawse/                                        # GitHub repo: quocdv-cat/paws_mus
 │   ├── main.dart                             # CrashReporter, ImageCache bounds, PawsMediaSessionService.init
 │   ├── app.dart                              # Material You dynamic theming, handoff guard, MaterialApp.router
 │   ├── core/
-│   │   ├── constants/app_constants.dart      # AppConstants (2.0.8+4029) & AppRoutes
+│   │   ├── constants/app_constants.dart      # AppConstants (2.0.9+4030) & AppRoutes
 │   │   ├── l10n/app_strings.dart             # Bilingual EN / VI strings
 │   │   ├── routes/app_router.dart            # GoRouter, adaptive AppShell (Pill / NavigationRail)
 │   │   ├── services/                         # audio, backup, database, device, diagnostics, discord, jam, lyrics, media, metadata, music, scrobble, spotify, update, youtube
@@ -159,17 +159,17 @@ pawse/                                        # GitHub repo: quocdv-cat/paws_mus
 │   ├── install_git_hooks.py                  # Local pre-commit & pre-push hook installer
 │   ├── run_android_integration_tests.sh      # Emulator integration test runner
 │   └── test_check_{coverage,docs_policy,ota_manifest_parity}.py # 22 Python CI script unit tests
-├── test/                                     # 81 *_test.dart suites + 2 helpers in test/helpers/ (83 files; 936 tests, 72.47% coverage)
+├── test/                                     # 81 *_test.dart suites + 2 helpers in test/helpers/ (83 files; 938 tests, 72.48% coverage)
 ├── tool/sign_ota_manifest.dart               # Offline Ed25519 OTA manifest signing & verification CLI
 ├── update/manifest.json                      # Live Ed25519-signed OTA manifest (expiresAt <= 90d)
-└── pubspec.yaml                              # Dependencies, version (2.0.8+4029), assets & GoogleSans font config
+└── pubspec.yaml                              # Dependencies, version (2.0.9+4030), assets & GoogleSans font config
 ```
 
 ---
 
 ## 🛠️ Build, Test & Verify
 
-Verified CI baseline for `v2.0.8+4029` (`Android CI` [`#52943942888`](https://github.com/quocdv-cat/paws_music/actions/runs/52943942888), `Android Integration Tests (API 34)` [`#52943943077`](https://github.com/quocdv-cat/paws_music/actions/runs/52943943077), `Production Docs Policy` [`#52943942843`](https://github.com/quocdv-cat/paws_music/actions/runs/52943942843), `Android Release` [`#52943987818`](https://github.com/quocdv-cat/paws_music/actions/runs/52943987818)): **0** analyzer issues, **936** Flutter tests passing across **81** `*_test.dart` suites (**72.47%** line coverage vs `60%` gate), **112** native Kotlin JUnit tests across **11** suites (`:app:testDebugUnitTest`), **22** Python CI script unit tests under `scripts/ci/`, and **9/9** Android Emulator (API 34) integration flows.
+Verified CI baseline for `v2.0.9+4030` (`29538a0`, `Android CI` [`#52962142821`](https://github.com/quocdv-cat/paws_music/actions/runs/52962142821), `Android Integration Tests (API 34)` [`#52962142934`](https://github.com/quocdv-cat/paws_music/actions/runs/52962142934), `Production Docs Policy` [`#52962142779`](https://github.com/quocdv-cat/paws_music/actions/runs/52962142779), `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050)): **0** analyzer issues, **938** Flutter tests passing across **81** `*_test.dart` suites (**72.48%** CI / **72.50%** Release line coverage vs `60%` gate), **112** native Kotlin JUnit tests across **11** suites (`:app:testDebugUnitTest`), **22** Python CI script unit tests under `scripts/ci/`, and **9/9** Android Emulator (API 34) integration flows.
 
 ```powershell
 # Static analysis & Production Documentation policy
@@ -202,7 +202,7 @@ dart run tool/sign_ota_manifest.dart verify --manifest update/manifest.json --pu
 
 This repository enforces a strict **6-file Production Documentation Allowlist** via CI and Git hooks (see [`CONTRIBUTING.md`](CONTRIBUTING.md#5-production-documentation-policy-strict-allowlist)):
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v2.0.8+4029`) and `[Unreleased]` tracking
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.0` – `v2.0.9+4030`) and `[Unreleased]` tracking
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development setup, PR workflow, testing, security restrictions, and documentation policy
 - **[In-App Update & Key Governance Guide](docs/IN_APP_UPDATE_GUIDE.md)** — Ed25519 OTA architecture, signing CLI, key rotation/revocation, and rollback SOP
 - **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Immutable `com.example.paws_music` package ID decision and GitHub APK vs Google Play Store boundaries

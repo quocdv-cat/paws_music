@@ -2,7 +2,7 @@
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))<br />
 **Brand / Repository:** **Pawse** (formerly *Paws Music*; transitioning `quocdv-cat/paws_music` -> `quocdv-cat/pawse`)<br />
-**Current Version:** `2.0.8+4029` (`OTA Stage 2 Active`, tag `v2.0.8`)<br />
+**Current Version:** `2.0.9+4030` (`OTA Stage 2 Active`, GitHub Release **`Pawse v2.0.9`**, tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050))<br />
 **Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -38,7 +38,7 @@ flowchart LR
    - Manifests expire at `expiresAt` (`<= releaseDate + 90 days`).
 
 > [!IMPORTANT]
-> **Bridge Release Requirement Before `gh repo rename pawse`:** Installed `<= v2.0.8+4029` binaries only allowlist `/quocdv-cat/paws_music/`. Renaming the GitHub repository immediately would cause `github.com/quocdv-cat/paws_music/releases/download/...` to respond with `301 -> github.com/quocdv-cat/pawse/...`, which `v2.0.8+4029` rejects fail-closed with `invalidDownloadUrl`. Always ship and soak a dual-allowlist **bridge release** (e.g. `v2.0.9+4030`) while the repo is still `quocdv-cat/paws_music`, run `gh repo rename pawse` only after devices have upgraded (never recreate `quocdv-cat/paws_music` afterward), and then flip `defaultManifestUrl` to `quocdv-cat/pawse` in the subsequent post-rename release (`v2.1.0+4031`).
+> **Bridge Release Requirement Before `gh repo rename pawse`:** Installed `<= v2.0.8+4029` binaries only allowlist `/quocdv-cat/paws_music/`. Renaming the GitHub repository immediately would cause `github.com/quocdv-cat/paws_music/releases/download/...` to respond with `301 -> github.com/quocdv-cat/pawse/...`, which `v2.0.8+4029` rejects fail-closed with `invalidDownloadUrl`. Bridge Release **`Pawse v2.0.9+4030`** (tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050)) ships this dual-repo allowlist while the repo remains `quocdv-cat/paws_music`; run `gh repo rename pawse` only after devices have upgraded (never recreate `quocdv-cat/paws_music` afterward), and then flip `defaultManifestUrl` to `quocdv-cat/pawse` in the subsequent post-rename release (`v2.1.0+4031`).
 
 ---
 
@@ -50,23 +50,23 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Pawse is 
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.0.8+4029`, plus split-ABI APKs with unified `versionCode=4029`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.0.9+4030`, `sha256: 31d30f325bdc4f0e58c681f070dff06239d40d6594d5641d1af98b08d0af676f`, plus split-ABI APKs with unified `versionCode=4030`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `v2.0.8+4029` structure; values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `Pawse v2.0.9+4030` structure, `Android Release` `#52962182050`; values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 4029,
-  "versionName": "2.0.8",
+  "versionCode": 4030,
+  "versionName": "2.0.9",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.8/app-release.apk",
-  "sha256": "A346D648DA2A5249CE7DFAF4049818C6E4459562FD524CCC9D43C673C793A81B",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.9/app-release.apk",
+  "sha256": "31D30F325BDC4F0E58C681F070DFF06239D40D6594D5641D1AF98B08D0AF676F",
   "fileSize": 85667627,
   "releaseDate": "2026-12-31",
   "expiresAt": "2027-03-31T00:00:00Z",
