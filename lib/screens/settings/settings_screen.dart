@@ -2,32 +2,22 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:share_plus/share_plus.dart';
 
-import '../../core/animation/app_motion.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
-import '../../core/services/device/device_tier_service.dart';
-import '../../core/services/diagnostics/app_logger.dart';
-import '../../core/services/diagnostics/crash_reporter.dart';
 import '../../core/services/music/music_library_service.dart';
-import '../../core/services/scrobble/scrobble_service.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
-import '../../core/theme/app_theme.dart';
 import '../../core/utils/user_friendly_error.dart';
 import '../../providers/advanced_features_provider.dart';
 import '../../providers/database_provider.dart';
-import '../../providers/device_tier_provider.dart';
 import '../../providers/discovery_provider.dart';
-import '../../providers/download_progress_provider.dart';
 import '../../providers/jam_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
@@ -37,9 +27,12 @@ import '../../providers/settings_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
 import '../../widgets/duplicate_songs_sheet.dart';
-import '../../widgets/glass_container.dart';
 import '../../widgets/jam_session_sheet.dart';
 import '../../widgets/update_dialog.dart';
+import 'widgets/glass_appearance_subpage.dart';
+import 'widgets/scrobbling_settings_section.dart';
+import 'widgets/settings_bento_widgets.dart';
+import 'widgets/settings_diagnostics_tiles.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -80,51 +73,51 @@ class SettingsScreen extends ConsumerWidget {
             .replaceFirst('{count}', '${jamSummary.count}')
         : strings.settingsJamSubIdle;
 
-    final bentoItems = <_BentoItem>[
-      _BentoItem(
+    final bentoItems = <SettingsBentoItem>[
+      SettingsBentoItem(
         icon: Icons.graphic_eq_rounded,
         title: strings.playbackSection,
         subtitle: strings.settingsPlaybackSub,
         onTap: () => _openPlaybackPage(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.equalizer_rounded,
         title: strings.settingsEqualizerTitle,
         subtitle: strings.settingsEqualizerSub,
         onTap: () => context.push(AppRoutes.equalizer),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.water_drop_outlined,
         title: strings.settingsGlassTitle,
         subtitle: strings.settingsGlassSub,
         onTap: () => _openGlassPage(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.download_rounded,
         title: strings.settingsStorageTitle,
         subtitle: strings.settingsStorageSub,
         onTap: () => _openStoragePage(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.tune_rounded,
         title: strings.settingsAppTitle,
         subtitle: strings.settingsAppSub,
         onTap: () => _openAppPage(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.podcasts_rounded,
         title: strings.settingsScrobblingTitle,
         subtitle: strings.settingsScrobblingSub,
         onTap: () => _openScrobblingPage(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.group_rounded,
         title: strings.settingsJamTitle,
         subtitle: jamSubtitle,
         highlightBadge: jamSummary.isActive,
         onTap: () => showJamSessionSheet(context),
       ),
-      _BentoItem(
+      SettingsBentoItem(
         icon: Icons.info_outline_rounded,
         title: strings.settingsAboutTitle,
         subtitle: strings.settingsAboutSub,
@@ -132,7 +125,7 @@ class SettingsScreen extends ConsumerWidget {
       ),
     ];
 
-    final updateBannerItem = _BentoItem(
+    final updateBannerItem = SettingsBentoItem(
       icon: updateState.status == UpdateStatus.updateAvailable
           ? Icons.new_releases_rounded
           : Icons.system_update_rounded,
@@ -155,7 +148,7 @@ class SettingsScreen extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
           children: [
-            _SettingsHeader(
+            SettingsHeader(
               title: strings.settingsTitle,
               backTooltip: strings.back,
               onBack: () {
@@ -167,7 +160,7 @@ class SettingsScreen extends ConsumerWidget {
               },
             ),
             const SizedBox(height: 18),
-            _AccountBentoCard(
+            AccountBentoCard(
               title: isSignedIn
                   ? (ytmAccount.accountName ?? strings.tabYouTubeMusic)
                   : strings.ytmSignIn,
@@ -189,14 +182,14 @@ class SettingsScreen extends ConsumerWidget {
                     Expanded(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 148),
-                        child: _BentoCard(item: bentoItems[i]),
+                        child: SettingsBentoCard(item: bentoItems[i]),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 148),
-                        child: _BentoCard(item: bentoItems[i + 1]),
+                        child: SettingsBentoCard(item: bentoItems[i + 1]),
                       ),
                     ),
                   ],
@@ -205,7 +198,7 @@ class SettingsScreen extends ConsumerWidget {
               if (i + 2 < bentoItems.length) const SizedBox(height: 12),
             ],
             const SizedBox(height: 12),
-            _UpdateBannerCard(item: updateBannerItem),
+            SettingsUpdateBannerCard(item: updateBannerItem),
             const SizedBox(height: 28),
             Text(
               '${strings.appTitle} $versionLabel',
@@ -237,7 +230,7 @@ class SettingsScreen extends ConsumerWidget {
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _SettingsSubPage(
+        builder: (_) => SettingsSubPage(
           titleBuilder: titleBuilder,
           builder: builder,
         ),
@@ -249,7 +242,7 @@ class SettingsScreen extends ConsumerWidget {
     _pushSubPage(
       context,
       titleBuilder: (_) => 'Scrobbling',
-      builder: (ctx, ref, strings) => const [_ScrobblingSettings()],
+      builder: (ctx, ref, strings) => const [ScrobblingSettingsSection()],
     );
   }
 
@@ -286,7 +279,7 @@ class SettingsScreen extends ConsumerWidget {
             Card(
               child: ListTile(
                 contentPadding: const EdgeInsets.all(14),
-                leading: _AccountCircleAvatar(
+                leading: AccountCircleAvatar(
                   avatarUrl: ytmAccount.avatarUrl,
                   initials: _initialsFromName(ytmAccount.accountName),
                   size: 52,
@@ -582,7 +575,7 @@ class SettingsScreen extends ConsumerWidget {
                                 final isSwitching = switchingIndex == index;
                                 return ListTile(
                                   enabled: switchingIndex == null,
-                                  leading: _AccountCircleAvatar(
+                                  leading: AccountCircleAvatar(
                                     avatarUrl: channel.avatarUrl,
                                     initials: _initialsFromName(channel.name),
                                     size: 40,
@@ -998,380 +991,13 @@ class SettingsScreen extends ConsumerWidget {
     _pushSubPage(
       context,
       titleBuilder: (s) => s.settingsGlassPageTitle,
-      builder: (ctx, ref, strings) {
-        final theme = Theme.of(ctx);
-        final isDark = theme.brightness == Brightness.dark;
-        final isVi = strings.language == AppLanguage.vi;
-        final themeMode = ref.watch(themeModeProvider).value ?? ThemeMode.system;
-        final appearance = ref.watch(appearanceSettingsProvider).value ??
-            const AppearanceSettings();
-        final deviceTier =
-            ref.watch(deviceTierProvider).value ?? DeviceTier.midRange;
-        final fasterGlass = ref.watch(shouldUseFasterGlassProvider);
-        final reduceMotion = AppMotion.shouldReduceMotion(ctx, appearance);
-        final glassSpec = GlassContainer.resolveSpec(
-          appearance: appearance,
-          deviceTier: deviceTier,
-          fasterGlass: fasterGlass,
-          reduceMotion: reduceMotion,
-          isDark: isDark,
-        );
-        final glowBlur = AppMotion.resolveGlowBlur(
-          appearance.glowIntensity,
-          reduceMotion: reduceMotion,
-        );
-
-        final String glassStatusLabel;
-        if (!appearance.useGlassEffect) {
-          glassStatusLabel = isVi ? 'Đang tắt · Nền đặc' : 'Off · Solid surface';
-        } else if (glassSpec.isPausedByReduceMotion) {
-          glassStatusLabel = isVi
-              ? 'Tạm tắt mờ do Giảm chuyển động'
-              : 'Blur paused by Reduce Motion';
-        } else if (glassSpec.isSkippedForLowEndFasterGlass) {
-          glassStatusLabel = isVi
-              ? 'Đang tắt mờ do Kính nhẹ hơn (tắt để bật lại)'
-              : 'Blur skipped by Faster Glass (turn off to enable)';
-        } else if (glassSpec.isBlurCappedByFasterGlass) {
-          glassStatusLabel = isVi
-              ? 'Đang giới hạn ${glassSpec.effectiveBlur.round()} px bởi Kính nhẹ hơn · Độ mờ ${(appearance.glassOpacity * 100).round()}%'
-              : 'Capped at ${glassSpec.effectiveBlur.round()} px by Faster Glass · Tint ${(appearance.glassOpacity * 100).round()}%';
-        } else {
-          glassStatusLabel = isVi
-              ? 'Độ mờ ${glassSpec.effectiveBlur.round()} px · Phủ ${(appearance.glassOpacity * 100).round()}%'
-              : 'Blur ${glassSpec.effectiveBlur.round()} px · Tint ${(appearance.glassOpacity * 100).round()}%';
-        }
-
-        final String blurReadout = glassSpec.isBlurCappedByFasterGlass
-            ? '${appearance.glassBlur.round()} px → ${glassSpec.effectiveBlur.round()} px'
-            : '${appearance.glassBlur.round()} px';
-
-        return [
-          ListTile(
-            title: Text(strings.themeMode),
-            subtitle: Text(_getThemeModeName(themeMode, strings)),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showThemeModeDialog(ctx, ref, themeMode, strings),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_pure_black_switch'),
-            title: Text(strings.pureBlackOled),
-            subtitle: Text(strings.pureBlackOledDesc),
-            value: appearance.usePureBlack,
-            onChanged: (_) =>
-                ref.read(appearanceSettingsProvider.notifier).togglePureBlack(),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_dynamic_color_switch'),
-            title: Text(
-              isVi
-                  ? 'Màu động Material You'
-                  : 'Material You Dynamic Color',
-            ),
-            subtitle: Text(
-              isVi
-                  ? 'Đồng bộ màu nhấn theo hình nền trên Android 12+. Tự động dùng màu xanh Pawse trên phiên bản cũ hơn.'
-                  : 'Match accent colors to your wallpaper on Android 12+. Falls back to Pawse green on older Android versions.',
-            ),
-            value: ref.watch(useDynamicColorProvider).value ?? true,
-            onChanged: (next) =>
-                ref.read(useDynamicColorProvider.notifier).setEnabled(next),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: ClipRRect(
-              key: const ValueKey('settings_glass_live_preview'),
-              borderRadius: BorderRadius.circular(22),
-              child: SizedBox(
-                height: 112,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            theme.colorScheme.primary.withValues(alpha: 0.92),
-                            const Color(0xFF4F46E5),
-                            const Color(0xFFEC4899),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: -18,
-                      top: -16,
-                      child: Container(
-                        width: 78,
-                        height: 78,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.amberAccent.withValues(alpha: 0.82),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      right: 12,
-                      bottom: -20,
-                      child: Container(
-                        width: 86,
-                        height: 86,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.cyanAccent.withValues(alpha: 0.78),
-                        ),
-                      ),
-                    ),
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: GlassContainer(
-                          key: const ValueKey('settings_glass_preview_surface'),
-                          borderRadius: BorderRadius.circular(20),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 38,
-                                height: 38,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: theme.colorScheme.primary
-                                      .withValues(alpha: 0.24),
-                                  boxShadow: glowBlur > 0.1
-                                      ? [
-                                          BoxShadow(
-                                            color: theme.colorScheme.primary
-                                                .withValues(alpha: 0.55),
-                                            blurRadius: glowBlur,
-                                            spreadRadius: 1,
-                                          ),
-                                        ]
-                                      : null,
-                                ),
-                                child: Icon(
-                                  Icons.blur_on_rounded,
-                                  color: theme.colorScheme.onSurface,
-                                  size: 20,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      isVi
-                                          ? 'Xem trước kính mờ'
-                                          : 'Live Glass Preview',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      glassStatusLabel,
-                                      key: const ValueKey(
-                                        'settings_glass_preview_status',
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: theme.colorScheme.onSurface
-                                            .withValues(alpha: 0.80),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_glass_effect_switch'),
-            title: Text(strings.liquidGlassUi),
-            subtitle: Text(strings.liquidGlassUiDesc),
-            value: appearance.useGlassEffect,
-            onChanged: (_) =>
-                ref.read(appearanceSettingsProvider.notifier).toggleGlassEffect(),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_faster_glass_switch'),
-            title: Text(
-              isVi ? 'Kính nhẹ hơn' : 'Faster Glass',
-            ),
-            subtitle: Text(
-              isVi
-                  ? 'Giới hạn độ mờ ở 12 px để cuộn mượt hơn (tắt để dùng tối đa 30 px)'
-                  : 'Caps blur at 12 px for smoother scrolling (turn off for full 30 px blur)',
-            ),
-            value: fasterGlass,
-            onChanged: (next) =>
-                ref.read(fasterGlassProvider.notifier).setMode(next),
-          ),
-          if (appearance.useGlassEffect) ...[
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(child: Text(strings.glassBlur)),
-                  Text(
-                    blurReadout,
-                    key: const ValueKey('settings_glass_blur_value'),
-                  ),
-                ],
-              ),
-            ),
-            Slider(
-              key: const ValueKey('settings_glass_blur_slider'),
-              value: appearance.glassBlur,
-              min: 0,
-              max: 30,
-              divisions: 15,
-              onChanged: (v) =>
-                  ref.read(appearanceSettingsProvider.notifier).setGlassBlur(v),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(child: Text(strings.glassOpacity)),
-                  Text(
-                    '${(appearance.glassOpacity * 100).round()}%',
-                    key: const ValueKey('settings_glass_opacity_value'),
-                  ),
-                ],
-              ),
-            ),
-            Slider(
-              key: const ValueKey('settings_glass_opacity_slider'),
-              value: appearance.glassOpacity,
-              min: 0.05,
-              max: 0.50,
-              divisions: 9,
-              onChanged: (v) =>
-                  ref.read(appearanceSettingsProvider.notifier).setGlassOpacity(v),
-            ),
-          ],
-          const Divider(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Text(
-              strings.motionAndLyricsHeader,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_lyrics_animation_switch'),
-            title: Text(strings.lyricsAnimationTitle),
-            subtitle: Text(strings.lyricsAnimationSub),
-            value: appearance.enableLyricsAnimation,
-            onChanged: (_) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .toggleEnableLyricsAnimation(),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_reduce_motion_switch'),
-            title: Text(strings.reduceMotionTitle),
-            subtitle: Text(strings.reduceMotionSub),
-            value: appearance.reduceMotion,
-            onChanged: (_) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .toggleReduceMotion(),
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(child: Text(strings.glowIntensityTitle)),
-                Text('${(appearance.glowIntensity * 100).round()}%'),
-              ],
-            ),
-          ),
-          Slider(
-            key: const ValueKey('settings_glow_intensity_slider'),
-            value: appearance.glowIntensity,
-            min: 0.0,
-            max: 1.0,
-            divisions: 20,
-            onChanged: (v) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .setGlowIntensity(v),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(child: Text(strings.lyricsAnimSpeedTitle)),
-                Text('${appearance.lyricsAnimationSpeed.toStringAsFixed(2)}x'),
-              ],
-            ),
-          ),
-          Slider(
-            key: const ValueKey('settings_lyrics_speed_slider'),
-            value: appearance.lyricsAnimationSpeed,
-            min: 0.7,
-            max: 1.4,
-            divisions: 14,
-            onChanged: (v) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .setLyricsAnimationSpeed(v),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(child: Text(strings.bgBlurIntensityTitle)),
-                Text('${(appearance.backgroundBlurIntensity * 100).round()}%'),
-              ],
-            ),
-          ),
-          Slider(
-            key: const ValueKey('settings_bg_blur_slider'),
-            value: appearance.backgroundBlurIntensity,
-            min: 0.0,
-            max: 1.5,
-            divisions: 15,
-            onChanged: (v) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .setBackgroundBlurIntensity(v),
-          ),
-          SwitchListTile(
-            key: const ValueKey('settings_animated_artwork_switch'),
-            title: Text(strings.animatedArtworkTitle),
-            subtitle: Text(strings.animatedArtworkSub),
-            value: appearance.animatedArtwork,
-            onChanged: (_) => ref
-                .read(appearanceSettingsProvider.notifier)
-                .toggleAnimatedArtwork(),
-          ),
-        ];
-      },
+      builder: (ctx, ref, strings) => buildGlassAppearanceSubpageChildren(
+        context: ctx,
+        ref: ref,
+        strings: strings,
+        getThemeModeName: _getThemeModeName,
+        showThemeModeDialog: _showThemeModeDialog,
+      ),
     );
   }
 
@@ -1579,8 +1205,8 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => context.push(AppRoutes.history),
           ),
-          _CrashReportsTile(strings: strings),
-          _DiagnosticLogsTile(strings: strings),
+          CrashReportsTile(strings: strings),
+          DiagnosticLogsTile(strings: strings),
           if (!kReleaseMode)
             ListTile(
               leading: const Icon(Icons.link_rounded),
@@ -2547,1035 +2173,5 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     controller.dispose();
-  }
-}
-
-class _SettingsHeader extends StatelessWidget {
-  const _SettingsHeader({
-    required this.title,
-    required this.onBack,
-    this.backTooltip = 'Back',
-  });
-
-  final String title;
-  final VoidCallback onBack;
-  final String backTooltip;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final semantic = AppSemanticColors.of(context);
-
-    return Row(
-      children: [
-        Semantics(
-          container: true,
-          button: true,
-          label: backTooltip,
-          excludeSemantics: true,
-          child: Tooltip(
-            message: backTooltip,
-            child: InkWell(
-              onTap: () {
-                HapticFeedback.lightImpact();
-                onBack();
-              },
-              borderRadius: BorderRadius.circular(24),
-              child: SizedBox(
-                width: kMinInteractiveDimension,
-                height: kMinInteractiveDimension,
-                child: Center(
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: semantic.surfaceElevated,
-                      border: Border.all(
-                        color: semantic.borderSubtle,
-                      ),
-                    ),
-                    child: Icon(
-                      Icons.arrow_back_rounded,
-                      color: theme.colorScheme.onSurface,
-                      size: 20,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            title,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _AccountBentoCard extends StatelessWidget {
-  const _AccountBentoCard({
-    required this.title,
-    required this.subtitle,
-    required this.avatarUrl,
-    required this.initials,
-    required this.onTap,
-  });
-
-  final String title;
-  final String subtitle;
-  final String? avatarUrl;
-  final String initials;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final semantic = AppSemanticColors.of(context);
-
-    return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(color: semantic.borderSubtle),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          child: Row(
-            children: [
-              _AccountCircleAvatar(
-                avatarUrl: avatarUrl,
-                initials: initials,
-                size: 50,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AccountCircleAvatar extends StatelessWidget {
-  const _AccountCircleAvatar({
-    required this.avatarUrl,
-    required this.initials,
-    required this.size,
-  });
-
-  final String? avatarUrl;
-  final String initials;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final hasUrl = avatarUrl != null &&
-        avatarUrl!.trim().isNotEmpty &&
-        !Platform.environment.containsKey('FLUTTER_TEST');
-
-    if (hasUrl) {
-      return ClipOval(
-        child: Image.network(
-          avatarUrl!,
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _fallbackCircle(theme),
-        ),
-      );
-    }
-    return _fallbackCircle(theme);
-  }
-
-  Widget _fallbackCircle(ThemeData theme) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: theme.colorScheme.surfaceContainerHighest,
-      ),
-      alignment: Alignment.center,
-      child: initials.isNotEmpty
-          ? Text(
-              initials,
-              style: TextStyle(
-                fontSize: size * 0.36,
-                fontWeight: FontWeight.w700,
-                color: theme.colorScheme.onSurface,
-              ),
-            )
-          : Icon(
-              Icons.person_rounded,
-              size: size * 0.5,
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-    );
-  }
-}
-
-class _BentoItem {
-  const _BentoItem({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-    this.onLongPress,
-    this.highlightBadge = false,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-  final bool highlightBadge;
-}
-
-class _BentoCard extends StatelessWidget {
-  const _BentoCard({required this.item});
-
-  final _BentoItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final semantic = AppSemanticColors.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final badgeBg = item.highlightBadge
-        ? theme.colorScheme.primary.withValues(alpha: 0.22)
-        : (isDark
-            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
-            : theme.colorScheme.primaryContainer.withValues(alpha: 0.7));
-    final badgeIconColor = item.highlightBadge
-        ? theme.colorScheme.primary
-        : theme.colorScheme.onPrimaryContainer;
-
-    return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(color: semantic.borderSubtle),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: item.onTap,
-        onLongPress: item.onLongPress,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                alignment: Alignment.center,
-                child: Icon(item.icon, size: 20, color: badgeIconColor),
-              ),
-              const SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    item.subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      height: 1.3,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _UpdateBannerCard extends StatelessWidget {
-  const _UpdateBannerCard({required this.item});
-
-  final _BentoItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final semantic = AppSemanticColors.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final badgeBg = item.highlightBadge
-        ? theme.colorScheme.primary.withValues(alpha: 0.22)
-        : (isDark
-            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
-            : theme.colorScheme.primaryContainer.withValues(alpha: 0.7));
-    final badgeIconColor = item.highlightBadge
-        ? theme.colorScheme.primary
-        : theme.colorScheme.onPrimaryContainer;
-
-    return Material(
-      key: const ValueKey('settings_update_banner'),
-      color: theme.colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(color: semantic.borderSubtle),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: item.onTap,
-        onLongPress: item.onLongPress,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 72),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(item.icon, size: 22, color: badgeIconColor),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          height: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        item.subtitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          height: 1.3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingsSubPage extends ConsumerWidget {
-  const _SettingsSubPage({
-    required this.titleBuilder,
-    required this.builder,
-  });
-
-  final String Function(AppStrings) titleBuilder;
-  final List<Widget> Function(BuildContext, WidgetRef, AppStrings) builder;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final strings = ref.watch(appStringsProvider);
-
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-              child: _SettingsHeader(
-                title: titleBuilder(strings),
-                backTooltip: strings.back,
-                onBack: () => Navigator.of(context).pop(),
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-                children: builder(context, ref, strings),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Last.fm & ListenBrainz configuration. Secrets are written exclusively via
-/// [ScrobbleService] -> SecureSessionStore; only non-secret flags are kept in
-/// SharedPreferences. Secret fields are never pre-filled or logged.
-class _ScrobblingSettings extends ConsumerStatefulWidget {
-  const _ScrobblingSettings();
-
-  @override
-  ConsumerState<_ScrobblingSettings> createState() =>
-      _ScrobblingSettingsState();
-}
-
-class _ScrobblingSettingsState extends ConsumerState<_ScrobblingSettings> {
-  final _apiKey = TextEditingController();
-  final _apiSecret = TextEditingController();
-  final _sessionKey = TextEditingController();
-  final _username = TextEditingController();
-  final _lbToken = TextEditingController();
-  final _discordToken = TextEditingController();
-
-  bool _hasLastFm = false;
-  bool _hasListenBrainz = false;
-  bool _hasDiscordToken = false;
-  int _pending = 0;
-  bool _flushing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  @override
-  void dispose() {
-    _apiKey.dispose();
-    _apiSecret.dispose();
-    _sessionKey.dispose();
-    _username.dispose();
-    _lbToken.dispose();
-    _discordToken.dispose();
-    super.dispose();
-  }
-
-  Future<void> _refresh() async {
-    final service = ref.read(scrobbleServiceProvider);
-    final discord = ref.read(discordRpcServiceProvider);
-    final creds = await service.loadCredentials();
-    final pending = await service.pendingCount();
-    final hasDiscord = await discord.hasToken();
-    if (!mounted) return;
-    setState(() {
-      _hasLastFm = creds.hasLastFm;
-      _hasListenBrainz = creds.hasListenBrainz;
-      _hasDiscordToken = hasDiscord;
-      _pending = pending;
-      if (_username.text.isEmpty) _username.text = creds.username;
-    });
-  }
-
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-  }
-
-  Future<void> _saveLastFm(AppStrings strings) async {
-    final service = ref.read(scrobbleServiceProvider);
-    final apiKey = _apiKey.text.trim();
-    final apiSecret = _apiSecret.text.trim();
-    final sessionKey = _sessionKey.text.trim();
-    if (apiKey.isEmpty || apiSecret.isEmpty || sessionKey.isEmpty) {
-      _toast(strings.lastFmFieldsRequired);
-      return;
-    }
-    try {
-      await service.saveLastFmCredentials(
-        apiKey: apiKey,
-        apiSecret: apiSecret,
-        sessionKey: sessionKey,
-        username: _username.text,
-      );
-      await ref
-          .read(lastFmUsernameProvider.notifier)
-          .setUsername(_username.text);
-      _apiKey.clear();
-      _apiSecret.clear();
-      _sessionKey.clear();
-      await _refresh();
-      _toast(strings.lastFmSavedToast);
-    } catch (_) {
-      _toast(strings.lastFmSaveErrorToast);
-    }
-  }
-
-  Future<void> _clearLastFm(AppStrings strings) async {
-    try {
-      await ref.read(scrobbleServiceProvider).clearLastFmCredentials();
-      await ref.read(lastFmUsernameProvider.notifier).setUsername(null);
-      await ref.read(lastFmEnabledProvider.notifier).setEnabled(false);
-      _username.clear();
-      await _refresh();
-      _toast(strings.lastFmClearedToast);
-    } catch (_) {
-      _toast(strings.lastFmClearErrorToast);
-    }
-  }
-
-  Future<void> _saveListenBrainz(AppStrings strings) async {
-    final token = _lbToken.text.trim();
-    if (token.isEmpty) {
-      _toast(strings.listenBrainzTokenRequired);
-      return;
-    }
-    try {
-      await ref.read(scrobbleServiceProvider).saveListenBrainzToken(token);
-      _lbToken.clear();
-      await _refresh();
-      _toast(strings.listenBrainzSavedToast);
-    } catch (_) {
-      _toast(strings.listenBrainzSaveErrorToast);
-    }
-  }
-
-  Future<void> _clearListenBrainz(AppStrings strings) async {
-    try {
-      await ref.read(scrobbleServiceProvider).clearListenBrainzToken();
-      await ref.read(listenBrainzEnabledProvider.notifier).setEnabled(false);
-      await _refresh();
-      _toast(strings.listenBrainzClearedToast);
-    } catch (_) {
-      _toast(strings.listenBrainzClearErrorToast);
-    }
-  }
-
-  Future<void> _flush(AppStrings strings) async {
-    if (_flushing) return;
-    setState(() => _flushing = true);
-    final sent = await ref.read(scrobbleServiceProvider).flushOfflineQueue();
-    await _refresh();
-    if (!mounted) return;
-    setState(() => _flushing = false);
-    final noun = strings.language == AppLanguage.vi
-        ? 'scrobble'
-        : (sent == 1 ? 'scrobble' : 'scrobbles');
-    _toast(
-      strings.submittedScrobblesTemplate
-          .replaceFirst('{count}', '$sent')
-          .replaceFirst('{noun}', noun),
-    );
-  }
-
-  Widget _secretField(
-    TextEditingController controller,
-    String label,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: TextField(
-        controller: controller,
-        obscureText: true,
-        enableSuggestions: false,
-        autocorrect: false,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = ref.watch(appStringsProvider);
-    final lastFmEnabled = ref.watch(lastFmEnabledProvider).asData?.value ?? false;
-    final lbEnabled =
-        ref.watch(listenBrainzEnabledProvider).asData?.value ?? false;
-    final theme = Theme.of(context);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text('Last.fm', style: theme.textTheme.titleMedium),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(strings.lastFmEnable),
-          subtitle: Text(
-            _hasLastFm ? strings.lastFmSavedSub : strings.lastFmEmptySub,
-          ),
-          value: lastFmEnabled,
-          onChanged: (v) =>
-              ref.read(lastFmEnabledProvider.notifier).setEnabled(v),
-        ),
-        _secretField(_apiKey, strings.apiKeyLabel),
-        _secretField(_apiSecret, strings.apiSecretLabel),
-        _secretField(_sessionKey, strings.sessionKeyLabel),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: TextField(
-            controller: _username,
-            autocorrect: false,
-            decoration: InputDecoration(
-              labelText: strings.usernameOptionalLabel,
-              border: const OutlineInputBorder(),
-            ),
-          ),
-        ),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, kMinInteractiveDimension),
-                ),
-                onPressed: () => _saveLastFm(strings),
-                child: Text(strings.saveLastFm),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, kMinInteractiveDimension),
-                ),
-                onPressed: _hasLastFm ? () => _clearLastFm(strings) : null,
-                child: Text(strings.clear),
-              ),
-            ),
-          ],
-        ),
-        const Divider(height: 32),
-        Text('ListenBrainz', style: theme.textTheme.titleMedium),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(strings.listenBrainzEnable),
-          subtitle: Text(
-            _hasListenBrainz
-                ? strings.listenBrainzSavedSub
-                : strings.listenBrainzEmptySub,
-          ),
-          value: lbEnabled,
-          onChanged: (v) =>
-              ref.read(listenBrainzEnabledProvider.notifier).setEnabled(v),
-        ),
-        _secretField(_lbToken, strings.userTokenLabel),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, kMinInteractiveDimension),
-                ),
-                onPressed: () => _saveListenBrainz(strings),
-                child: Text(strings.saveToken),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, kMinInteractiveDimension),
-                ),
-                onPressed:
-                    _hasListenBrainz ? () => _clearListenBrainz(strings) : null,
-                child: Text(strings.clear),
-              ),
-            ),
-          ],
-        ),
-        const Divider(height: 32),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.queue_music_rounded),
-          title: Text(strings.pendingOfflineScrobbles),
-          trailing: Text('$_pending', style: theme.textTheme.titleMedium),
-        ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, kMinInteractiveDimension),
-          ),
-          onPressed: _flushing ? null : () => _flush(strings),
-          icon: const Icon(Icons.sync_rounded),
-          label: Text(strings.flushOfflineQueue),
-        ),
-        const Divider(height: 32),
-        Builder(
-          builder: (discordCtx) {
-            final discordEnabled = ref.watch(discordRpcEnabledProvider);
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Discord Rich Presence',
-                  style: theme.textTheme.titleMedium,
-                ),
-                SwitchListTile(
-                  key: const ValueKey('settings_discord_rpc_switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(strings.discordEnable),
-                  subtitle: Text(
-                    _hasDiscordToken
-                        ? strings.discordSavedSub
-                        : strings.discordEmptySub,
-                  ),
-                  value: discordEnabled,
-                  onChanged: (v) =>
-                      ref.read(discordRpcEnabledProvider.notifier).setEnabled(v),
-                ),
-                _secretField(_discordToken, strings.discordTokenLabel),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, kMinInteractiveDimension),
-                        ),
-                        onPressed: () async {
-                          final value = _discordToken.text.trim();
-                          if (value.isEmpty) {
-                            _toast(strings.discordTokenRequired);
-                            return;
-                          }
-                          await ref
-                              .read(discordRpcServiceProvider)
-                              .saveToken(value);
-                          _discordToken.clear();
-                          await _refresh();
-                          _toast(strings.discordSavedToast);
-                        },
-                        child: Text(strings.saveToken),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, kMinInteractiveDimension),
-                        ),
-                        onPressed: _hasDiscordToken
-                            ? () async {
-                                await ref
-                                    .read(discordRpcServiceProvider)
-                                    .clearToken();
-                                await _refresh();
-                                _toast(strings.discordClearedToast);
-                              }
-                            : null,
-                        child: Text(strings.clear),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
-      ],
-    );
-  }
-}
-
-class _CrashReportsTile extends StatelessWidget {
-  const _CrashReportsTile({required this.strings});
-
-  final AppStrings strings;
-
-  @override
-  Widget build(BuildContext context) {
-    return _LogFileInspectorTile(
-      tileKey: const ValueKey('settings_crash_reports_tile'),
-      icon: Icons.bug_report_outlined,
-      title: strings.crashReportsTitle,
-      emptyText: strings.crashReportsEmpty,
-      clearedText: strings.crashReportsCleared,
-      shareSubject: 'Pawse Crash Reports',
-      strings: strings,
-      readLogs: () => CrashReporter.instance.readCrashLogs(),
-      getSizeBytes: () => CrashReporter.instance.getCrashLogSizeBytes(),
-      getLogFile: () => CrashReporter.instance.getCrashLogFile(),
-      clearLogs: () => CrashReporter.instance.clearCrashLogs(),
-      countEntries: CrashReporter.countEntries,
-    );
-  }
-}
-
-class _DiagnosticLogsTile extends StatelessWidget {
-  const _DiagnosticLogsTile({required this.strings});
-
-  final AppStrings strings;
-
-  static int _countDiagnosticLines(String logs) {
-    final trimmed = logs.trim();
-    if (trimmed.isEmpty) return 0;
-    return trimmed
-        .split('\n')
-        .where((line) => line.startsWith('['))
-        .length;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _LogFileInspectorTile(
-      tileKey: const ValueKey('settings_diagnostic_logs_tile'),
-      icon: Icons.article_outlined,
-      title: strings.diagnosticLogsTitle,
-      emptyText: strings.diagnosticLogsEmpty,
-      clearedText: strings.diagnosticLogsCleared,
-      shareSubject: 'Pawse Diagnostic Logs',
-      strings: strings,
-      readLogs: () => AppLogger.instance.readLogs(),
-      getSizeBytes: () => AppLogger.instance.getLogSizeBytes(),
-      getLogFile: () => AppLogger.instance.exportLogFile(),
-      clearLogs: () => AppLogger.instance.clearLogs(),
-      countEntries: _countDiagnosticLines,
-    );
-  }
-}
-
-class _LogFileInspectorTile extends StatefulWidget {
-  const _LogFileInspectorTile({
-    required this.tileKey,
-    required this.icon,
-    required this.title,
-    required this.emptyText,
-    required this.clearedText,
-    required this.shareSubject,
-    required this.strings,
-    required this.readLogs,
-    required this.getSizeBytes,
-    required this.getLogFile,
-    required this.clearLogs,
-    required this.countEntries,
-  });
-
-  final Key tileKey;
-  final IconData icon;
-  final String title;
-  final String emptyText;
-  final String clearedText;
-  final String shareSubject;
-  final AppStrings strings;
-  final Future<String> Function() readLogs;
-  final Future<int> Function() getSizeBytes;
-  final Future<File> Function() getLogFile;
-  final Future<void> Function() clearLogs;
-  final int Function(String logs) countEntries;
-
-  @override
-  State<_LogFileInspectorTile> createState() => _LogFileInspectorTileState();
-}
-
-class _LogFileInspectorTileState extends State<_LogFileInspectorTile> {
-  int _logCount = 0;
-  int _sizeBytes = 0;
-  bool _loaded = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refreshSummary();
-  }
-
-  Future<void> _refreshSummary() async {
-    final logs = await widget.readLogs();
-    final size = await widget.getSizeBytes();
-    if (!mounted) return;
-    setState(() {
-      _logCount = widget.countEntries(logs);
-      _sizeBytes = size;
-      _loaded = true;
-    });
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    }
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
-  }
-
-  Future<void> _openInspectorDialog(BuildContext context) async {
-    var logs = await widget.readLogs();
-    if (!context.mounted) return;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final hasLogs = logs.trim().isNotEmpty;
-
-          return AlertDialog(
-            title: Text(widget.title),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 360),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      hasLogs ? logs : widget.emptyText,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        color: hasLogs
-                            ? Theme.of(ctx).colorScheme.onSurface
-                            : Theme.of(ctx).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            actions: [
-              TextButton.icon(
-                onPressed: hasLogs
-                    ? () async {
-                        try {
-                          final file = await widget.getLogFile();
-                          await SharePlus.instance.share(
-                            ShareParams(
-                              files: [XFile(file.path)],
-                              text: widget.shareSubject,
-                            ),
-                          );
-                        } catch (e) {
-                          if (ctx.mounted) {
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  UserFriendlyError.format(
-                                    e,
-                                    language: widget.strings.language,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    : null,
-                icon: const Icon(Icons.share_rounded, size: 18),
-                label: Text(widget.strings.share),
-              ),
-              TextButton.icon(
-                onPressed: hasLogs
-                    ? () async {
-                        await widget.clearLogs();
-                        logs = '';
-                        setDialogState(() {});
-                        await _refreshSummary();
-                        if (ctx.mounted) {
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(content: Text(widget.clearedText)),
-                          );
-                        }
-                      }
-                    : null,
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: Text(widget.strings.clear),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(widget.strings.close),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    await _refreshSummary();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final sizeText = _formatBytes(_sizeBytes);
-    final template = _logCount == 1
-        ? widget.strings.logSingularTemplate
-        : widget.strings.logsCountTemplate;
-    final subtitle = !_loaded
-        ? widget.strings.loading
-        : template
-            .replaceFirst('{count}', '$_logCount')
-            .replaceFirst('{size}', sizeText);
-
-    return ListTile(
-      key: widget.tileKey,
-      leading: Icon(widget.icon),
-      title: Text(widget.title),
-      subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: () => _openInspectorDialog(context),
-    );
   }
 }
