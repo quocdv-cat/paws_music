@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +20,8 @@ import 'package:paws_music/providers/settings_provider.dart';
 import 'package:paws_music/repositories/history_repository.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/just_audio_test_mock.dart';
 
 Song _makeSong(
   String id, {
@@ -52,116 +53,6 @@ Song _makeSong(
     playCount: 0,
     isFavorite: false,
   );
-}
-
-class _SeekTrackingJustAudioMock {
-  final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
-  final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
-  final List<Duration> recordedSeeks = [];
-  String? _lastPlayerId;
-
-  void install() {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final playerId = args['id'] as String;
-          _lastPlayerId = playerId;
-          _registerPlayer(playerId);
-          return null;
-        }
-        return {};
-      },
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
-  }
-
-  void _registerPlayer(String playerId) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.just_audio.methods.$playerId'),
-      (call) async {
-        switch (call.method) {
-          case 'load':
-            _emitPlayback(
-              playerId,
-              processingStateIndex: 3,
-              positionMicros: const Duration(seconds: 60).inMicroseconds,
-              durationMicros: const Duration(minutes: 4).inMicroseconds,
-            );
-            return {'duration': const Duration(minutes: 4).inMicroseconds};
-          case 'play':
-            _dataSinks[playerId]?.success({'playing': true});
-            return {};
-          case 'pause':
-            _dataSinks[playerId]?.success({'playing': false});
-            return {};
-          case 'seek':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final posMicros = (args?['position'] as int?) ?? 0;
-            recordedSeeks.add(Duration(microseconds: posMicros));
-            _emitPlayback(
-              playerId,
-              processingStateIndex: 3,
-              positionMicros: posMicros,
-              durationMicros: const Duration(minutes: 4).inMicroseconds,
-            );
-            return {};
-          default:
-            return {};
-        }
-      },
-    );
-
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.events.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _eventSinks[playerId] = events,
-        onCancel: (_) => _eventSinks.remove(playerId),
-      ),
-    );
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.data.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _dataSinks[playerId] = events,
-        onCancel: (_) => _dataSinks.remove(playerId),
-      ),
-    );
-  }
-
-  void emitPosition(Duration position) {
-    final id = _lastPlayerId;
-    if (id == null) return;
-    _emitPlayback(
-      id,
-      processingStateIndex: 3,
-      positionMicros: position.inMicroseconds,
-      durationMicros: const Duration(minutes: 4).inMicroseconds,
-    );
-  }
-
-  void _emitPlayback(
-    String playerId, {
-    required int processingStateIndex,
-    required int positionMicros,
-    required int durationMicros,
-  }) {
-    _eventSinks[playerId]?.success({
-      'processingState': processingStateIndex,
-      'updatePosition': positionMicros,
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'bufferedPosition': durationMicros,
-      'duration': durationMicros,
-      'currentIndex': 0,
-    });
-  }
 }
 
 void main() {
@@ -496,12 +387,15 @@ void main() {
   // P3-3(C): PawsAudioHandler configurable FF/RW skip intervals
   // =========================================================================
   group('P3-3(C) PawsAudioHandler configurable skip intervals', () {
-    late _SeekTrackingJustAudioMock mockJustAudio;
+    late JustAudioTestMock mockJustAudio;
     late AudioPlayerService playerService;
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      mockJustAudio = _SeekTrackingJustAudioMock()..install();
+      mockJustAudio = JustAudioTestMock(
+        defaultLoadDuration: const Duration(minutes: 4),
+        respectInitialIndex: true,
+      )..install();
       playerService = AudioPlayerService.instance;
       await playerService.ensureInitialized();
       await playerService.applyPlaybackSettings(
@@ -545,24 +439,24 @@ void main() {
       // Verify fastForward() and rewind() seek by the configured intervals.
       await clampedHandler.play();
       await clampedHandler.seek(const Duration(seconds: 60));
-      for (var i = 0; i < 40; i++) {
-        if (playerService.currentState.position.inSeconds >= 59) break;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await waitUntil(
+        () => playerService.currentState.position.inSeconds >= 59,
+        reason: 'Seek to 60s did not propagate',
+      );
       expect(playerService.currentState.position.inSeconds, inInclusiveRange(59, 61));
 
       await clampedHandler.fastForward();
-      for (var i = 0; i < 40; i++) {
-        if (playerService.currentState.position.inSeconds >= 84) break;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await waitUntil(
+        () => playerService.currentState.position.inSeconds >= 84,
+        reason: 'FastForward +25s did not propagate',
+      );
       expect(playerService.currentState.position.inSeconds, inInclusiveRange(84, 86));
 
       await clampedHandler.rewind();
-      for (var i = 0; i < 40; i++) {
-        if (playerService.currentState.position.inSeconds <= 71) break;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await waitUntil(
+        () => playerService.currentState.position.inSeconds <= 71,
+        reason: 'Rewind -15s did not propagate',
+      );
       expect(playerService.currentState.position.inSeconds, inInclusiveRange(69, 71));
     });
   });

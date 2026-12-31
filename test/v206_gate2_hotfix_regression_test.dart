@@ -1,5 +1,4 @@
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:paws_music/core/services/audio/audio_player_service.dart';
@@ -9,6 +8,8 @@ import 'package:paws_music/core/services/youtube/youtube_backend.dart';
 import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/just_audio_test_mock.dart';
 
 Song _localTrack(
   int idx, {
@@ -77,221 +78,6 @@ Song _ytmTrack(int idx, {String? videoId}) {
   );
 }
 
-class _Gate2JustAudioMock {
-  Duration defaultLoadDuration = const Duration(minutes: 3);
-  bool Function(String uri)? shouldFailLoadUri;
-  bool emitEventChannelErrorOnLoadFailure = false;
-  final List<String> loadedUris = [];
-  final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
-  final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
-  final Map<String, int> _currentIndices = {};
-  String? lastInitializedPlayerId;
-
-  void resetHooks() {
-    shouldFailLoadUri = null;
-    emitEventChannelErrorOnLoadFailure = false;
-    loadedUris.clear();
-  }
-
-  void install() {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final playerId = args['id'] as String;
-          lastInitializedPlayerId = playerId;
-          _currentIndices[playerId] = 0;
-          _registerPlayer(playerId);
-          return null;
-        }
-        return {};
-      },
-    );
-
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
-  }
-
-  String _extractActiveUri(Map<dynamic, dynamic>? args) {
-    final msg = args?['audioSource'] ?? args?['audioSourceMessage'];
-    final initialIdx = (args?['initialIndex'] as int?) ?? 0;
-    if (msg is Map) {
-      if (msg['type'] == 'concatenating') {
-        final children =
-            (msg['children'] ?? msg['audioSources']) as List<dynamic>?;
-        if (children != null &&
-            initialIdx >= 0 &&
-            initialIdx < children.length) {
-          final active = children[initialIdx];
-          if (active is Map && active['uri'] is String) {
-            return active['uri'] as String;
-          }
-        }
-      }
-      if (msg['uri'] is String) {
-        return msg['uri'] as String;
-      }
-    }
-    return '';
-  }
-
-  void _registerPlayer(String playerId) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.just_audio.methods.$playerId'),
-      (call) async {
-        switch (call.method) {
-          case 'load':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final initialIdx = (args?['initialIndex'] as int?) ?? 0;
-            final activeUri = _extractActiveUri(args);
-            loadedUris.add(activeUri);
-            if (shouldFailLoadUri?.call(activeUri) == true) {
-              if (emitEventChannelErrorOnLoadFailure) {
-                emitPlaybackError(
-                  playerId,
-                  errorCode: 2005,
-                  message:
-                      'Source error: FileNotFoundException ENOENT ($activeUri)',
-                  currentIndex: initialIdx,
-                );
-              }
-              throw PlatformException(
-                code: '0',
-                message: 'Source error: FileNotFoundException ENOENT ($activeUri)',
-              );
-            }
-            _currentIndices[playerId] = initialIdx;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3, // ready
-              durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: initialIdx,
-            );
-            return {'duration': defaultLoadDuration.inMicroseconds};
-
-          case 'play':
-            emitDataEvent(playerId, playing: true);
-            return {};
-
-          case 'pause':
-            emitDataEvent(playerId, playing: false);
-            return {};
-
-          case 'stop':
-            emitDataEvent(playerId, playing: false);
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 0, // idle
-              updatePositionMicros: 0,
-              durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
-            );
-            return {};
-
-          case 'seek':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final posMicros = (args?['position'] as int?) ?? 0;
-            final targetIdx =
-                (args?['index'] as int?) ?? (_currentIndices[playerId] ?? 0);
-            _currentIndices[playerId] = targetIdx;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              updatePositionMicros: posMicros,
-              durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: targetIdx,
-            );
-            return {};
-
-          default:
-            return {};
-        }
-      },
-    );
-
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.events.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _eventSinks[playerId] = events,
-        onCancel: (_) => _eventSinks.remove(playerId),
-      ),
-    );
-
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.data.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _dataSinks[playerId] = events,
-        onCancel: (_) => _dataSinks.remove(playerId),
-      ),
-    );
-  }
-
-  void emitPlaybackEvent(
-    String playerId, {
-    int processingStateIndex = 3,
-    int updatePositionMicros = 0,
-    int bufferedPositionMicros = 0,
-    int? durationMicros,
-    int? currentIndex,
-  }) {
-    _eventSinks[playerId]?.success({
-      'processingState': processingStateIndex,
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'updatePosition': updatePositionMicros,
-      'bufferedPosition': bufferedPositionMicros,
-      'duration': durationMicros,
-      'icyMetadata': null,
-      'currentIndex': currentIndex,
-      'androidAudioSessionId': 1,
-    });
-  }
-
-  void emitPlaybackError(
-    String playerId, {
-    int errorCode = 2005,
-    String message = 'Source error: FileNotFoundException ENOENT',
-    int? currentIndex,
-  }) {
-    // Matches just_audio 0.10.x Android ExoPlayer runtime error delivery:
-    // PlaybackEventMessage with processingState=idle + errorCode + errorMessage
-    // routed into AudioPlayer.errorStream as PlayerException.
-    emitDataEvent(playerId, playing: false);
-    _eventSinks[playerId]?.success({
-      'processingState': 0, // idle
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'updatePosition': 0,
-      'bufferedPosition': 0,
-      'duration': null,
-      'icyMetadata': null,
-      'currentIndex': currentIndex ?? _currentIndices[playerId],
-      'androidAudioSessionId': 1,
-      'errorCode': errorCode,
-      'errorMessage': message,
-    });
-  }
-
-  void emitDataEvent(String playerId, {required bool playing}) {
-    _dataSinks[playerId]?.success({
-      'playing': playing,
-      'volume': 1.0,
-      'speed': 1.0,
-      'pitch': 1.0,
-      'loopMode': 0,
-      'shuffleMode': 0,
-      'skipSilenceEnabled': false,
-    });
-  }
-}
-
 class _FakeNativeMediaSessionBridge implements PawsNativeMediaSessionBridge {
   int installCalls = 0;
   int clearMetadataCalls = 0;
@@ -320,7 +106,7 @@ Future<void> _pumpMicrotasks([int rounds = 10]) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  final audioMock = _Gate2JustAudioMock();
+  final audioMock = JustAudioTestMock(respectInitialIndex: true);
   late AudioPlayerService service;
 
   setUpAll(() async {

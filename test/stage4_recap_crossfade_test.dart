@@ -348,7 +348,7 @@ void main() {
       );
       player = AudioPlayerService.instance;
       originalResolver = YouTubeBackend.instance.streamResolverOverride;
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pumpEventQueue(times: 10);
     });
 
     tearDownAll(() {
@@ -383,13 +383,12 @@ void main() {
       await player.clearQueue();
     });
 
-    Future<void> waitForEnvelopeCloseTo(double target, {double eps = 0.05}) async {
-      final deadline = DateTime.now().add(const Duration(seconds: 2));
-      while ((player.crossfadeEnvelopeForTest - target).abs() > eps &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-    }
+    Future<void> waitForEnvelopeCloseTo(double target, {double eps = 0.05}) =>
+        waitUntil(
+          () => (player.crossfadeEnvelopeForTest - target).abs() <= eps,
+          timeout: const Duration(seconds: 2),
+          reason: 'Crossfade envelope did not reach $target',
+        );
 
     test(
       'local -> stream crossfade completes fade-out before switching and preserves shuffleMode',
@@ -409,22 +408,28 @@ void main() {
         await player.toggleShuffle();
         expect(player.currentState.shuffleMode, ShuffleMode.on);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'local -> stream playback did not start',
+        );
 
         player.triggerEndOfTrackCrossfadeCheckForTest(
           const Duration(milliseconds: 9930),
           const Duration(milliseconds: 10000),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 15));
+        await waitUntil(
+          () => player.isEndOfTrackCrossfading,
+          reason: 'local -> stream crossfade did not start',
+        );
         expect(player.isEndOfTrackCrossfading, isTrue);
 
         // Wait until crossfade handoff finishes loading the stream track and
         // fade-in ramps envelope back toward 1.0.
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
-        while (player.currentState.currentSong?.id != streamTrack.id &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 15));
-        }
+        await waitUntil(
+          () => player.currentState.currentSong?.id == streamTrack.id,
+          timeout: const Duration(seconds: 2),
+          reason: 'Crossfade did not advance to streamTrack',
+        );
 
         expect(player.currentState.currentSong?.id, streamTrack.id);
         expect(player.currentState.shuffleMode, ShuffleMode.on);
@@ -452,20 +457,26 @@ void main() {
         await player.toggleShuffle();
         expect(player.currentState.shuffleMode, ShuffleMode.on);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'stream -> local playback did not start',
+        );
 
         player.triggerEndOfTrackCrossfadeCheckForTest(
           const Duration(milliseconds: 9930),
           const Duration(milliseconds: 10000),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 15));
+        await waitUntil(
+          () => player.isEndOfTrackCrossfading,
+          reason: 'stream -> local crossfade did not start',
+        );
         expect(player.isEndOfTrackCrossfading, isTrue);
 
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
-        while (player.currentState.currentSong?.id != localTrack.id &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 15));
-        }
+        await waitUntil(
+          () => player.currentState.currentSong?.id == localTrack.id,
+          timeout: const Duration(seconds: 2),
+          reason: 'Crossfade did not advance to localTrack',
+        );
 
         expect(player.currentState.currentSong?.id, localTrack.id);
         expect(player.currentState.shuffleMode, ShuffleMode.on);
@@ -491,13 +502,21 @@ void main() {
         );
         await player.setQueue([localTrack, streamTrack], startIndex: 0);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'Playback did not start before pause mid-crossfade test',
+        );
 
         player.triggerEndOfTrackCrossfadeCheckForTest(
           const Duration(milliseconds: 9700),
           const Duration(milliseconds: 10000),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await waitUntil(
+          () =>
+              player.isEndOfTrackCrossfading &&
+              player.crossfadeEnvelopeForTest < 1.0,
+          reason: 'Crossfade fade-out did not reduce envelope before pause',
+        );
         expect(player.isEndOfTrackCrossfading, isTrue);
         expect(player.crossfadeEnvelopeForTest, lessThan(1.0));
 
@@ -529,18 +548,21 @@ void main() {
         );
         await player.setQueue([localTrack, failingStream], startIndex: 0);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'Playback did not start before failingStream crossfade',
+        );
 
         player.triggerEndOfTrackCrossfadeCheckForTest(
           const Duration(milliseconds: 9930),
           const Duration(milliseconds: 10000),
         );
 
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
-        while (player.currentState.lastError == null &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 15));
-        }
+        await waitUntil(
+          () => player.currentState.lastError != null,
+          timeout: const Duration(seconds: 2),
+          reason: 'Incoming stream failure did not report lastError',
+        );
 
         expect(player.currentState.lastError, isNotNull);
         expect(player.isEndOfTrackCrossfading, isFalse);
@@ -558,7 +580,10 @@ void main() {
         await player.setQueue([localTrack, _makeLocalSong(4, durationMs: 10000)],
             startIndex: 0);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'Playback did not start before simulated stream error',
+        );
 
         player.setCrossfadeConfig(
           const AudioCrossfadeConfig(
@@ -572,7 +597,10 @@ void main() {
           const Duration(milliseconds: 9700),
           const Duration(milliseconds: 10000),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await waitUntil(
+          () => player.isEndOfTrackCrossfading,
+          reason: 'Crossfade did not activate before simulated stream error',
+        );
         expect(player.isEndOfTrackCrossfading, isTrue);
 
         player.simulatePlaybackStreamErrorForTest('Decoder error');

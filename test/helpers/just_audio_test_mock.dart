@@ -3,6 +3,27 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// Deterministic async condition waiter to replace brittle fixed
+/// `Future.delayed(...)` sleeps under parallel (`-j 2`) test execution.
+Future<void> waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 3),
+  Duration poll = const Duration(milliseconds: 5),
+  String? reason,
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail(
+        reason ?? 'Timed out waiting for async test condition after $timeout',
+      );
+    }
+    await pumpEventQueue(times: 5);
+    if (predicate()) break;
+    await Future<void>.delayed(poll);
+  }
+}
+
 /// Shared MethodChannel + EventChannel mock for `just_audio` & `audio_session`.
 /// Registers per-instance player channels (`com.ryanheise.just_audio.methods.<id>`,
 /// `.events.<id>`, `.data.<id>`) so tests calling `AudioPlayerService` never
@@ -11,27 +32,101 @@ class JustAudioTestMock {
   JustAudioTestMock({
     this.defaultLoadDuration = const Duration(minutes: 3),
     this.respectInitialIndex = false,
+    this.defaultBufferedPositionMicros = 0,
   });
 
-  final Duration defaultLoadDuration;
+  Duration defaultLoadDuration;
   final bool respectInitialIndex;
+  final int defaultBufferedPositionMicros;
   int? defaultAndroidAudioSessionId = 1;
   bool holdPlayUntilPaused = false;
+  bool emitLoadingOnLoad = false;
+  bool emitEventChannelErrorOnLoadFailure = false;
+
+  Completer<void>? pendingLoadCompleter;
+  void Function()? onLoadStarted;
+
+  Completer<void>? pendingSeekCompleter;
+  void Function(Duration position)? onSeekStarted;
+
+  void Function()? onPlayCalled;
+  void Function()? onPauseCalled;
+
+  bool Function(String uri)? shouldFailLoadUri;
+
   final List<({String playerId, String method, dynamic args})> recordedCalls =
       [];
+  final List<String> playerIds = [];
+  final List<String> loadedUris = [];
+  final List<double> volumeHistory = [];
+  final List<Duration> recordedSeeks = [];
+
   final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
   final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
   final Map<String, int> _currentIndices = {};
   final Map<String, Completer<void>> _pendingPlayCompleters = {};
-  String? lastInitializedPlayerId;
 
-  Completer<void>? pendingLoadCompleter;
+  String? lastInitializedPlayerId;
+  int currentPlayerIndex = 0;
+
+  int currentIndexFor(String playerId) => _currentIndices[playerId] ?? 0;
+
+  void resetHooks() {
+    defaultLoadDuration = const Duration(minutes: 3);
+    holdPlayUntilPaused = false;
+    emitLoadingOnLoad = false;
+    emitEventChannelErrorOnLoadFailure = false;
+    pendingLoadCompleter = null;
+    onLoadStarted = null;
+    pendingSeekCompleter = null;
+    onSeekStarted = null;
+    onPlayCalled = null;
+    onPauseCalled = null;
+    shouldFailLoadUri = null;
+    recordedCalls.clear();
+    loadedUris.clear();
+    volumeHistory.clear();
+    recordedSeeks.clear();
+  }
+
+  void completeAllPendingPlays() {
+    final completers = _pendingPlayCompleters.values.toList(growable: false);
+    _pendingPlayCompleters.clear();
+    for (final c in completers) {
+      if (!c.isCompleted) {
+        c.complete();
+      }
+    }
+  }
 
   void _completePendingPlay(String playerId) {
     final completer = _pendingPlayCompleters.remove(playerId);
     if (completer != null && !completer.isCompleted) {
       completer.complete();
     }
+  }
+
+  static String _extractActiveUri(Map<dynamic, dynamic>? args) {
+    final msg = args?['audioSource'] ?? args?['audioSourceMessage'];
+    final initialIdx = (args?['initialIndex'] as int?) ?? 0;
+    if (msg is Map) {
+      if (msg['type'] == 'concatenating') {
+        final children =
+            (msg['children'] ?? msg['audioSources']) as List<dynamic>?;
+        if (children != null &&
+            initialIdx >= 0 &&
+            initialIdx < children.length) {
+          final active = children[initialIdx];
+          if (active is Map && active['uri'] is String) {
+            return active['uri'] as String;
+          }
+        }
+      }
+      if (msg['uri'] is String) {
+        return msg['uri'] as String;
+      }
+    }
+    return '';
   }
 
   void install() {
@@ -45,9 +140,22 @@ class JustAudioTestMock {
           final args = call.arguments as Map<dynamic, dynamic>;
           final playerId = args['id'] as String;
           lastInitializedPlayerId = playerId;
+          playerIds.add(playerId);
           _currentIndices[playerId] = 0;
           _registerPlayerChannels(playerId);
           return null;
+        }
+        if (call.method == 'disposePlayer') {
+          final args = call.arguments as Map<dynamic, dynamic>?;
+          final playerId = args?['id'] as String?;
+          if (playerId != null) {
+            _completePendingPlay(playerId);
+          }
+          return {};
+        }
+        if (call.method == 'disposeAllPlayers') {
+          completeAllPendingPlays();
+          return {};
         }
         return {};
       },
@@ -76,7 +184,34 @@ class JustAudioTestMock {
             final initialIdx = respectInitialIndex
                 ? ((loadArgs?['initialIndex'] as int?) ?? 0)
                 : 0;
+            final activeUri = _extractActiveUri(loadArgs);
+            loadedUris.add(activeUri);
+            if (shouldFailLoadUri?.call(activeUri) == true) {
+              if (emitEventChannelErrorOnLoadFailure) {
+                emitPlaybackError(
+                  playerId,
+                  errorCode: 2005,
+                  message:
+                      'Source error: FileNotFoundException ENOENT ($activeUri)',
+                  currentIndex: initialIdx,
+                );
+              }
+              throw PlatformException(
+                code: '0',
+                message:
+                    'Source error: FileNotFoundException ENOENT ($activeUri)',
+              );
+            }
             _currentIndices[playerId] = initialIdx;
+            currentPlayerIndex = initialIdx;
+            if (emitLoadingOnLoad) {
+              emitPlaybackEvent(
+                playerId,
+                processingStateIndex: 1, // ProcessingStateMessage.loading
+                currentIndex: initialIdx,
+              );
+            }
+            onLoadStarted?.call();
             final completer = pendingLoadCompleter;
             if (completer != null) {
               await completer.future;
@@ -91,6 +226,7 @@ class JustAudioTestMock {
 
           case 'play':
             emitDataEvent(playerId, playing: true);
+            onPlayCalled?.call();
             if (holdPlayUntilPaused) {
               _completePendingPlay(playerId);
               final completer = Completer<void>();
@@ -102,6 +238,7 @@ class JustAudioTestMock {
           case 'pause':
             emitDataEvent(playerId, playing: false);
             _completePendingPlay(playerId);
+            onPauseCalled?.call();
             return {};
 
           case 'stop':
@@ -112,7 +249,9 @@ class JustAudioTestMock {
               processingStateIndex: 0, // idle
               updatePositionMicros: 0,
               durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
+              currentIndex: respectInitialIndex
+                  ? (_currentIndices[playerId] ?? 0)
+                  : 0,
             );
             return {};
 
@@ -123,6 +262,14 @@ class JustAudioTestMock {
                 ? ((args?['index'] as int?) ?? (_currentIndices[playerId] ?? 0))
                 : 0;
             _currentIndices[playerId] = targetIdx;
+            currentPlayerIndex = targetIdx;
+            final seekDuration = Duration(microseconds: posMicros);
+            recordedSeeks.add(seekDuration);
+            onSeekStarted?.call(seekDuration);
+            final seekGate = pendingSeekCompleter;
+            if (seekGate != null) {
+              await seekGate.future;
+            }
             emitPlaybackEvent(
               playerId,
               processingStateIndex: 3,
@@ -130,6 +277,12 @@ class JustAudioTestMock {
               durationMicros: defaultLoadDuration.inMicroseconds,
               currentIndex: targetIdx,
             );
+            return {};
+
+          case 'setVolume':
+            final args = call.arguments as Map<dynamic, dynamic>?;
+            final vol = (args?['volume'] as num?)?.toDouble();
+            if (vol != null) volumeHistory.add(vol);
             return {};
 
           case 'androidEqualizerGetParameters':
@@ -150,7 +303,6 @@ class JustAudioTestMock {
               },
             };
 
-          case 'setVolume':
           case 'setSpeed':
           case 'setPitch':
           case 'setSkipSilence':
@@ -190,37 +342,89 @@ class JustAudioTestMock {
     );
   }
 
+  void emitPosition(
+    Duration pos, {
+    String? playerId,
+    int processingStateIndex = 3,
+    int? bufferedPositionMicros,
+  }) {
+    final targetId =
+        playerId ?? (playerIds.isNotEmpty ? playerIds.last : lastInitializedPlayerId);
+    if (targetId == null) return;
+    emitPlaybackEvent(
+      targetId,
+      processingStateIndex: processingStateIndex,
+      updatePositionMicros: pos.inMicroseconds,
+      bufferedPositionMicros: bufferedPositionMicros ?? defaultBufferedPositionMicros,
+      durationMicros: defaultLoadDuration.inMicroseconds,
+      currentIndex: currentIndexFor(targetId),
+    );
+  }
+
   void emitPlaybackEvent(
     String playerId, {
     int processingStateIndex = 3,
     int updatePositionMicros = 0,
-    int bufferedPositionMicros = 0,
+    int? bufferedPositionMicros,
     int? durationMicros,
     int? currentIndex,
     int? androidAudioSessionId,
     bool useDefaultAudioSessionId = true,
   }) {
+    if (currentIndex != null) {
+      _currentIndices[playerId] = currentIndex;
+      currentPlayerIndex = currentIndex;
+    }
     if (processingStateIndex == 4) {
       _completePendingPlay(playerId);
     }
-    _eventSinks[playerId]?.success({
-      'processingState': processingStateIndex,
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'updatePosition': updatePositionMicros,
-      'bufferedPosition': bufferedPositionMicros,
-      'duration': durationMicros,
-      'icyMetadata': null,
-      'currentIndex': currentIndex,
-      'androidAudioSessionId': useDefaultAudioSessionId
-          ? (androidAudioSessionId ?? defaultAndroidAudioSessionId)
-          : androidAudioSessionId,
-    });
+    try {
+      _eventSinks[playerId]?.success({
+        'processingState': processingStateIndex,
+        'updateTime': DateTime.now().millisecondsSinceEpoch,
+        'updatePosition': updatePositionMicros,
+        'bufferedPosition':
+            bufferedPositionMicros ?? defaultBufferedPositionMicros,
+        'duration': durationMicros,
+        'icyMetadata': null,
+        'currentIndex': currentIndex,
+        'androidAudioSessionId': useDefaultAudioSessionId
+            ? (androidAudioSessionId ?? defaultAndroidAudioSessionId)
+            : androidAudioSessionId,
+      });
+    } catch (_) {}
   }
 
-  void emitDataEvent(String playerId, {bool? playing}) {
-    _dataSinks[playerId]?.success({
-      'playing': ?playing,
-    });
+  void emitPlaybackError(
+    String playerId, {
+    int errorCode = 2005,
+    String message = 'Source error: FileNotFoundException ENOENT',
+    int? currentIndex,
+  }) {
+    emitDataEvent(playerId, playing: false);
+    try {
+      _eventSinks[playerId]?.success({
+        'processingState': 0, // idle
+        'updateTime': DateTime.now().millisecondsSinceEpoch,
+        'updatePosition': 0,
+        'bufferedPosition': 0,
+        'duration': null,
+        'icyMetadata': null,
+        'currentIndex': currentIndex ?? _currentIndices[playerId],
+        'androidAudioSessionId': defaultAndroidAudioSessionId,
+        'errorCode': errorCode,
+        'errorMessage': message,
+      });
+    } catch (_) {}
+  }
+
+  void emitDataEvent(String playerId, {bool? playing, double? volume}) {
+    try {
+      _dataSinks[playerId]?.success({
+        'playing': ?playing,
+        'volume': ?volume,
+      });
+    } catch (_) {}
   }
 
   List<({String playerId, String method, dynamic args})> callsFor(
@@ -230,5 +434,7 @@ class JustAudioTestMock {
 
   void clearCalls() {
     recordedCalls.clear();
+    volumeHistory.clear();
+    recordedSeeks.clear();
   }
 }

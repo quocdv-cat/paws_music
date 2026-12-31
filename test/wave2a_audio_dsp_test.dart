@@ -63,7 +63,7 @@ void main() {
       },
     );
     player = AudioPlayerService.instance;
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await pumpEventQueue(times: 10);
   });
 
   setUp(() async {
@@ -96,7 +96,10 @@ void main() {
         );
         await player.setQueue(songs, startIndex: 0);
         await player.play();
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntil(
+          () => player.currentState.isPlaying,
+          reason: 'Playback did not start before crossfade check',
+        );
 
         final playerId = justAudioMock.lastInitializedPlayerId!;
         // Trigger end-of-track crossfade near 9.0s of 10.0s track
@@ -107,7 +110,10 @@ void main() {
           durationMicros: const Duration(milliseconds: 10000).inMicroseconds,
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitUntil(
+          () => player.isEndOfTrackCrossfading,
+          reason: 'End-of-track crossfade did not start',
+        );
         expect(player.isEndOfTrackCrossfading, isTrue);
 
         // Track ends slightly early while fade-out is still running -> should
@@ -120,7 +126,13 @@ void main() {
           durationMicros: const Duration(milliseconds: 10000).inMicroseconds,
           currentIndex: 0,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntil(
+          () =>
+              player.currentState.currentIndex == 1 &&
+              player.currentState.currentSong?.id == 'w2a_1' &&
+              !player.isEndOfTrackCrossfading,
+          reason: 'Early completion mid-crossfade did not advance cleanly to w2a_1',
+        );
 
         expect(player.currentState.currentIndex, 1);
         expect(player.currentState.currentSong?.id, 'w2a_1');
@@ -153,11 +165,11 @@ void main() {
         // Fade steps are driven by real periodic timers. Wait for the ramp's
         // observable completion instead of assuming all steps fit in 140ms;
         // the full test suite can delay timer delivery under parallel load.
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
-        while (player.crossfadeEnvelopeForTest < 1.0 &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(Duration.zero);
-        }
+        await waitUntil(
+          () => player.crossfadeEnvelopeForTest >= 0.99,
+          timeout: const Duration(seconds: 2),
+          reason: 'Crossfade envelope did not ramp back to 1.0',
+        );
         expect(player.crossfadeEnvelopeForTest, closeTo(1.0, 0.01));
       },
     );
@@ -221,12 +233,12 @@ void main() {
         justAudioMock.pendingLoadCompleter = blocker;
 
         final removeFuture = player.removeFromQueueAt(0);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await pumpEventQueue(times: 10);
 
         // User concurrently selects track index 2 (formerly index 3) before
         // removeFromQueueAt completes _loadIndex(0) + play().
         final playFuture = player.playIndex(2);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await pumpEventQueue(times: 10);
 
         justAudioMock.pendingLoadCompleter = null;
         blocker.complete();
@@ -339,7 +351,10 @@ void main() {
           processingStateIndex: 3,
           currentIndex: 1,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await waitUntil(
+          () => player.currentState.currentIndex == 1,
+          reason: 'Gapless currentIndex change did not propagate',
+        );
 
         expect(player.currentState.currentIndex, 1);
         // Applied immediately from cache without async file read delay

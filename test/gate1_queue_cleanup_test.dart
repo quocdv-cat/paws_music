@@ -625,7 +625,7 @@ void main() {
           androidAudioSessionId: null,
           useDefaultAudioSessionId: false,
         );
-        await Future<void>.delayed(Duration.zero);
+        await pumpEventQueue(times: 10);
 
         player.configureAndroidEqualizerForTest(
           equalizer: fakeEq,
@@ -687,11 +687,11 @@ void main() {
           useDefaultAudioSessionId: false,
         );
 
-        final deadline = DateTime.now().add(const Duration(seconds: 1));
-        while (player.hasDeferredEqualizerApplyForTest &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
+        await waitUntil(
+          () => !player.hasDeferredEqualizerApplyForTest,
+          timeout: const Duration(seconds: 2),
+          reason: 'Deferred equalizer apply did not clear after session attach',
+        );
 
         expect(player.isAndroidEqualizerReadyForTest, isTrue);
         expect(player.hasDeferredEqualizerApplyForTest, isFalse);

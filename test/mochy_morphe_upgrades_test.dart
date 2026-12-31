@@ -474,10 +474,13 @@ void main() {
 
     test('setSkipSilenceEnabled forwards call to just_audio player', () async {
       await service.playQueue([_makeYtmSong('ssVid1')]);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pumpEventQueue(times: 10);
       mock.recordedCalls.clear();
       await service.setSkipSilenceEnabled(true);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitUntil(
+        () => mock.recordedCalls.any((c) => c.method == 'setSkipSilence'),
+        reason: 'setSkipSilence call did not reach just_audio mock',
+      );
       expect(service.skipSilenceEnabled, isTrue);
       expect(
         mock.recordedCalls.any(
@@ -493,7 +496,7 @@ void main() {
 
     test('ABLoopState toggles, seeks back past B, and clears on stop', () async {
       await service.playQueue([_makeYtmSong('abVid1')]);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pumpEventQueue(times: 10);
       mock.recordedCalls.clear();
       service.toggleABLoopStep(const Duration(seconds: 10));
       expect(service.abLoopState.start, const Duration(seconds: 10));
@@ -504,7 +507,10 @@ void main() {
       expect(service.abLoopState.end, const Duration(seconds: 25));
 
       service.handlePositionUpdateForTest(const Duration(seconds: 26));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitUntil(
+        () => mock.recordedCalls.any((c) => c.method == 'seek'),
+        reason: 'A-B loop seek did not reach just_audio mock',
+      );
       final soughtToStart = mock.recordedCalls.any(
         (c) =>
             c.method == 'seek' &&
@@ -557,13 +563,19 @@ void main() {
 
       await service.setSponsorBlockEnabled(true);
       await service.playQueue([_makeYtmSong('sbVid1')]);
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await waitUntil(
+        () => service.currentSponsorSegments.length == 1,
+        reason: 'SponsorBlock segments did not load',
+      );
 
       expect(service.currentSponsorSegments, hasLength(1));
       mock.recordedCalls.clear();
 
       service.handlePositionUpdateForTest(const Duration(seconds: 6));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitUntil(
+        () => mock.recordedCalls.any((c) => c.method == 'seek'),
+        reason: 'SponsorBlock skip seek did not trigger',
+      );
       final firstSkip = mock.recordedCalls.where(
         (c) =>
             c.method == 'seek' &&
@@ -574,7 +586,7 @@ void main() {
 
       mock.recordedCalls.clear();
       service.handlePositionUpdateForTest(const Duration(seconds: 7));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue(times: 10);
       expect(
         mock.recordedCalls.where((c) => c.method == 'seek'),
         isEmpty,
@@ -600,7 +612,7 @@ void main() {
       notifier.toggleSkipSilence();
       notifier.togglePreferNonDrcAudio();
       notifier.toggleSponsorBlock();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue(times: 10);
 
       final updated = container.read(advancedPlaybackSettingsProvider);
       expect(updated.skipSilence, isTrue);

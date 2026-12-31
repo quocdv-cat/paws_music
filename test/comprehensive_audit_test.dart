@@ -61,191 +61,12 @@ import 'package:paws_music/widgets/update_dialog.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'helpers/just_audio_test_mock.dart';
+
 // ---------------------------------------------------------------------------
 // Full MethodChannel + EventChannel Mock for just_audio & audio_session
+// consolidated into `test/helpers/just_audio_test_mock.dart` (Phase 2.3).
 // ---------------------------------------------------------------------------
-
-class _JustAudioFullMock {
-  final List<({String playerId, String method, dynamic args})> recordedCalls =
-      [];
-  final Map<String, MockStreamHandler> _eventHandlers = {};
-  final Map<String, MockStreamHandler> _dataHandlers = {};
-  final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
-  final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
-
-  Completer<void>? pendingLoadCompleter;
-  Duration defaultLoadDuration = const Duration(minutes: 3);
-
-  void install() {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final playerId = args['id'] as String;
-          _registerPlayerChannels(playerId);
-          return null;
-        }
-        return {};
-      },
-    );
-
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
-  }
-
-  void _registerPlayerChannels(String playerId) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.just_audio.methods.$playerId'),
-      (call) async {
-        recordedCalls.add(
-          (playerId: playerId, method: call.method, args: call.arguments),
-        );
-
-        switch (call.method) {
-          case 'load':
-            final completer = pendingLoadCompleter;
-            if (completer != null) {
-              await completer.future;
-            }
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3, // ProcessingStateMessage.ready
-              durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
-            );
-            return {'duration': defaultLoadDuration.inMicroseconds};
-
-          case 'play':
-            emitDataEvent(playerId, playing: true);
-            return {};
-
-          case 'pause':
-            emitDataEvent(playerId, playing: false);
-            return {};
-
-          case 'seek':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final posMicros = (args?['position'] as int?) ?? 0;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              updatePositionMicros: posMicros,
-              durationMicros: defaultLoadDuration.inMicroseconds,
-              currentIndex: 0,
-            );
-            return {};
-
-          case 'androidEqualizerGetParameters':
-            return {
-              'parameters': {
-                'minDecibels': -10.0,
-                'maxDecibels': 10.0,
-                'bands': List.generate(
-                  5,
-                  (i) => {
-                    'index': i,
-                    'lowerFrequency': 60.0 * (i + 1),
-                    'upperFrequency': 120.0 * (i + 1),
-                    'centerFrequency': 90.0 * (i + 1),
-                    'gain': 0.0,
-                  },
-                ),
-              },
-            };
-
-          case 'setVolume':
-          case 'setSpeed':
-          case 'setPitch':
-          case 'setSkipSilence':
-          case 'setLoopMode':
-          case 'setShuffleMode':
-          case 'setShuffleOrder':
-          case 'setAndroidAudioAttributes':
-          case 'audioEffectSetEnabled':
-          case 'androidLoudnessEnhancerSetTargetGain':
-          case 'androidEqualizerBandSetGain':
-          case 'dispose':
-            return {};
-
-          default:
-            return {};
-        }
-      },
-    );
-
-    final eventHandler = MockStreamHandler.inline(
-      onListen: (arguments, events) {
-        _eventSinks[playerId] = events;
-      },
-      onCancel: (arguments) {
-        _eventSinks.remove(playerId);
-      },
-    );
-    _eventHandlers[playerId] = eventHandler;
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.events.$playerId'),
-      eventHandler,
-    );
-
-    final dataHandler = MockStreamHandler.inline(
-      onListen: (arguments, events) {
-        _dataSinks[playerId] = events;
-      },
-      onCancel: (arguments) {
-        _dataSinks.remove(playerId);
-      },
-    );
-    _dataHandlers[playerId] = dataHandler;
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.data.$playerId'),
-      dataHandler,
-    );
-  }
-
-  void emitPlaybackEvent(
-    String playerId, {
-    int processingStateIndex = 3,
-    int updatePositionMicros = 0,
-    int bufferedPositionMicros = 0,
-    int? durationMicros,
-    int? currentIndex,
-  }) {
-    _eventSinks[playerId]?.success({
-      'processingState': processingStateIndex,
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'updatePosition': updatePositionMicros,
-      'bufferedPosition': bufferedPositionMicros,
-      'duration': durationMicros,
-      'icyMetadata': null,
-      'currentIndex': currentIndex,
-      'androidAudioSessionId': 1,
-    });
-  }
-
-  void emitDataEvent(String playerId, {bool? playing}) {
-    _dataSinks[playerId]?.success({
-      'playing': ?playing,
-    });
-  }
-
-  List<({String playerId, String method, dynamic args})> callsFor(
-    String method,
-  ) =>
-      recordedCalls.where((c) => c.method == method).toList();
-
-  void clearCalls() {
-    recordedCalls.clear();
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Test Helpers & Fakes
@@ -438,7 +259,7 @@ class _FakePlayerService implements AudioPlayerService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  final justAudioMock = _JustAudioFullMock();
+  final justAudioMock = JustAudioTestMock();
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -546,7 +367,7 @@ void main() {
 
         final s1 = _makeSong('slow_track');
         final loadFuture = playerService.setQueue([s1]);
-        await Future<void>.delayed(Duration.zero);
+        await pumpEventQueue(times: 10);
 
         await playerService.play();
         expect(justAudioMock.callsFor('play'), isEmpty);
@@ -565,7 +386,7 @@ void main() {
         final loadCompleter2 = Completer<void>();
         justAudioMock.pendingLoadCompleter = loadCompleter2;
         final loadFuture2 = playerService.setQueue([_makeSong('slow_track_2')]);
-        await Future<void>.delayed(Duration.zero);
+        await pumpEventQueue(times: 10);
         await playerService.play();
         await playerService.stop();
         loadCompleter2.complete();
@@ -583,7 +404,7 @@ void main() {
 
         final s1 = _makeSong('stale_after_clear');
         final loadFuture = playerService.setQueue([s1]);
-        await Future<void>.delayed(Duration.zero);
+        await pumpEventQueue(times: 10);
 
         await playerService.clearQueue();
         expect(playerService.currentState.queue, isEmpty);
@@ -1148,7 +969,7 @@ void main() {
         expect(container.read(ytmAuthExpiredProvider), isFalse);
 
         await container.read(ytmAccountProvider.notifier).refreshProfile();
-        await Future<void>.delayed(Duration.zero);
+        await pumpEventQueue(times: 10);
 
         expect(container.read(ytmAuthExpiredProvider), isTrue);
         expect(container.read(ytmAccountProvider).asData?.value, isNull);
@@ -2077,7 +1898,7 @@ void main() {
           rememberQueue: true,
         );
         await playerSvc.clearQueue();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await pumpEventQueue(times: 10);
         justAudioMock.clearCalls();
 
         final ytmSong = _makeSong(
