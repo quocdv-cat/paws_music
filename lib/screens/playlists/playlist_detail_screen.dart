@@ -22,8 +22,10 @@ import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/spotify_transfer_provider.dart';
 import '../../repositories/playlist_repository.dart';
 import '../../repositories/settings_repository.dart';
+import '../spotify_transfer/spotify_transfer_formatters.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/download_progress_pill.dart';
 import '../../widgets/error_state_view.dart';
@@ -255,11 +257,49 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     }
   }
 
+  Future<void> _syncFromSpotify() async {
+    final strings = ref.read(appStringsProvider);
+    final result = await ref
+        .read(spotifyTransferProvider.notifier)
+        .syncNow(widget.playlistId);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+
+    final String message;
+    if (result.errorCode != null) {
+      message = formatSpotifyErrorMessage(result.errorCode, strings);
+    } else if (result.alreadyUpToDate) {
+      message = strings.spotifySyncUpToDate;
+    } else if (result.needsReviewCount > 0) {
+      message = strings.spotifySyncNeedsReviewTemplate
+          .replaceFirst('{added}', '${result.addedCount}')
+          .replaceFirst('{review}', '${result.needsReviewCount}');
+    } else {
+      message = strings.spotifySyncAddedTemplate
+          .replaceFirst('{count}', '${result.addedCount}');
+    }
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(message),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final playlistAsync =
         ref.watch(playlistWithSongsProvider(widget.playlistId));
     final strings = ref.watch(appStringsProvider);
+    final syncRecord =
+        ref.watch(spotifySyncRecordProvider(widget.playlistId)).asData?.value;
+    final isSyncingSpotify = ref.watch(
+      spotifyTransferProvider
+          .select((s) => s.activeSyncPlaylistId == widget.playlistId),
+    );
 
     return playlistAsync.when(
       loading: () => const _HeroScaffoldPlaceholder(
@@ -292,12 +332,18 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
           coverArtworkPath: playlist.cover,
           songsAsync: AsyncData(playlist.songs),
           isYtm: false,
+          hasSpotifySync: syncRecord != null,
+          isSyncingSpotify: isSyncingSpotify,
+          onSyncSpotify: syncRecord != null ? _syncFromSpotify : null,
           downloadedSongIds: playlist.songs
               .where((s) => !YouTubeMusicService.isYouTubeSong(s))
               .map((s) => s.id)
               .toSet(),
           onMoreSelected: (value, songs) {
             switch (value) {
+              case 'sync_now':
+                _syncFromSpotify();
+                break;
               case 'add_songs':
                 _showAddSongsSheet(songs);
                 break;
@@ -772,6 +818,9 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
     required this.onMoreSelected,
     required this.onDownloadAll,
     this.isDownloadingAll = false,
+    this.hasSpotifySync = false,
+    this.isSyncingSpotify = false,
+    this.onSyncSpotify,
     this.onRetry,
     this.onRemoveSong,
     this.onReorderSong,
@@ -786,6 +835,9 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
   final bool isYtm;
   final Set<String> downloadedSongIds;
   final bool isDownloadingAll;
+  final bool hasSpotifySync;
+  final bool isSyncingSpotify;
+  final VoidCallback? onSyncSpotify;
   final VoidCallback? onRetry;
   final void Function(String action, List<Song> songs) onMoreSelected;
   final void Function(List<Song> songs) onDownloadAll;
@@ -1425,6 +1477,49 @@ class _HeroPlaylistDetailViewState
             ],
           ),
         ),
+        if (widget.hasSpotifySync && widget.onSyncSpotify != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Center(
+              child: ActionChip(
+                key: const ValueKey('playlist_detail_sync_now'),
+                onPressed: widget.isSyncingSpotify ? null : widget.onSyncSpotify,
+                avatar: widget.isSyncingSpotify
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: onBgColor,
+                        ),
+                      )
+                    : Icon(
+                        Icons.sync_rounded,
+                        size: 16,
+                        color: AppTheme.brandSeed,
+                      ),
+                label: Text(
+                  widget.isSyncingSpotify
+                      ? strings.spotifySyncing
+                      : strings.spotifySyncNow,
+                  style: TextStyle(
+                    color: onBgColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
+                ),
+                backgroundColor: isDark
+                    ? Colors.white.withValues(alpha: 0.10)
+                    : Colors.black.withValues(alpha: 0.06),
+                side: BorderSide(
+                  color: AppTheme.brandSeed.withValues(alpha: 0.42),
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -1800,6 +1895,25 @@ class _HeroPlaylistDetailViewState
                                   ),
                                 ]
                               : [
+                                  if (widget.hasSpotifySync)
+                                    PopupMenuItem(
+                                      value: 'sync_now',
+                                      enabled: !widget.isSyncingSpotify,
+                                      child: Row(
+                                        children: [
+                                          const Icon(
+                                            Icons.sync_rounded,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            widget.isSyncingSpotify
+                                                ? strings.spotifySyncing
+                                                : strings.spotifySyncNow,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   PopupMenuItem(
                                     value: 'add_songs',
                                     child: Row(

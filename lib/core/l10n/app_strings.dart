@@ -495,6 +495,96 @@ class AppStrings {
   final String recapPreviousTooltip;
   final String recapNextTooltip;
   final String recapTapHint;
+  final String spotifyTransferTitle;
+  final String spotifyTransferSubtitle;
+  final String spotifyImportFromSpotify;
+  final String spotifyPasteLinkLabel;
+  final String spotifyPasteLinkHint;
+  final String spotifyPasteButton;
+  final String spotifyClearButton;
+  final String spotifyLoadingPreview;
+  final String spotifyPlaylistMetaTemplate;
+  final String spotifyDefaultNameTemplate;
+  final String spotifyTargetNameLabel;
+  final String spotifyDestinationLabel;
+  final String spotifyDestinationPaws;
+  final String spotifyDestinationYtm;
+  final String spotifyKeepSyncedTitle;
+  final String spotifyKeepSyncedDesc;
+  final String spotifyStartTransfer;
+  final String spotifyEtaHintTemplate;
+  final String spotifyEmbedFallbackNotice;
+  final String spotifySyncedPlaylistsHeader;
+  final String spotifySyncNow;
+  final String spotifySyncing;
+  final String spotifySyncAddedTemplate;
+  final String spotifySyncUpToDate;
+  final String spotifySyncNeedsReviewTemplate;
+  final String spotifyUnlinkSync;
+  final String spotifyStepRead;
+  final String spotifyStepSearch;
+  final String spotifyStepReview;
+  final String spotifyStepCreate;
+  final String spotifyPause;
+  final String spotifyResume;
+  final String spotifyCancel;
+  final String spotifyPausedStatus;
+  final String spotifyCancellingStatus;
+  final String spotifyProgressCountTemplate;
+  final String spotifyRemainingSecondsTemplate;
+  final String spotifyElapsedSecondsShortTemplate;
+  final String spotifyReviewTracksButtonTemplate;
+  final String spotifyStatMatched;
+  final String spotifyStatNeedsReview;
+  final String spotifyStatPending;
+  final String spotifyStatNotFound;
+  final String spotifyStatDuplicates;
+  final String spotifyFilterAll;
+  final String spotifyStatusSearching;
+  final String spotifyNoTracksInFilter;
+  final String spotifySettingsRunningSubTemplate;
+  final String spotifySettingsPausedSubTemplate;
+  final String spotifySettingsReviewSubTemplate;
+  final String spotifyBackToAllTracks;
+  final String spotifyKeepRest;
+  final String spotifyOnSpotifyTemplate;
+  final String spotifyCurrentPick;
+  final String spotifyBadgeSong;
+  final String spotifyBadgeVideo;
+  final String spotifyBadgeLocalFile;
+  final String spotifySkipTrack;
+  final String spotifyKeepCurrentPick;
+  final String spotifyUseSelectedTrack;
+  final String spotifyPreviousTrack;
+  final String spotifyManualSearchHint;
+  final String spotifyManualSearchEmpty;
+  final String spotifyPreviewTooltip;
+  final String spotifyNoCandidatesForTrack;
+  final String spotifyCreatingPlaylist;
+  final String spotifyTransferComplete;
+  final String spotifyCompletedInTemplate;
+  final String spotifySummaryAdded;
+  final String spotifySummarySkippedReview;
+  final String spotifySummaryNotOnYtm;
+  final String spotifyOpenPlaylist;
+  final String spotifyTransferAnother;
+  final String spotifyNotAddedHeader;
+  final String spotifyCopyList;
+  final String spotifyCopiedList;
+  final String spotifyTotalSongsTemplate;
+  final String spotifyYtmPlaylistCreatedNote;
+  final String spotifyErrorInvalidUrl;
+  final String spotifyErrorUnsupportedResource;
+  final String spotifyErrorPrivateOrNotFound;
+  final String spotifyErrorRateLimited;
+  final String spotifyErrorNetwork;
+  final String spotifyErrorTimeout;
+  final String spotifyErrorEmptyPlaylist;
+  final String spotifyErrorCancelled;
+  final String spotifyErrorUnexpected;
+  final String spotifyCancelConfirmTitle;
+  final String spotifyCancelConfirmBody;
+  final String spotifyKeepGoing;
 
   factory AppStrings.of(AppLanguage lang) {
     return switch (lang) {
@@ -1016,7 +1106,97 @@ class AppStrings {
         recapEmptyAction = 'Back to Statistics',
         recapPreviousTooltip = 'Previous card',
         recapNextTooltip = 'Next card',
-        recapTapHint = 'Tap sides or swipe';
+        recapTapHint = 'Tap sides or swipe',
+        spotifyTransferTitle = 'Transfer from Spotify',
+        spotifyTransferSubtitle = 'Import a public playlist from a Spotify link',
+        spotifyImportFromSpotify = 'Import from Spotify',
+        spotifyPasteLinkLabel = 'Public Spotify playlist link',
+        spotifyPasteLinkHint = 'https://open.spotify.com/playlist/...',
+        spotifyPasteButton = 'Paste',
+        spotifyClearButton = 'Clear',
+        spotifyLoadingPreview = 'Loading playlist preview...',
+        spotifyPlaylistMetaTemplate = 'Playlist · {owner} · Songs ({count})',
+        spotifyDefaultNameTemplate = '{name} from Spotify',
+        spotifyTargetNameLabel = 'Playlist name',
+        spotifyDestinationLabel = 'Save to',
+        spotifyDestinationPaws = 'Paws Music playlist',
+        spotifyDestinationYtm = 'Private YouTube Music playlist',
+        spotifyKeepSyncedTitle = 'Keep synced',
+        spotifyKeepSyncedDesc = 'Allow one-tap sync later to add new tracks from Spotify without duplicates.',
+        spotifyStartTransfer = 'Start transfer',
+        spotifyEtaHintTemplate = 'Estimated search time for {count} tracks: about {seconds} s. You can keep listening.',
+        spotifyEmbedFallbackNotice = 'Showing first 100 tracks only (fallback mode)',
+        spotifySyncedPlaylistsHeader = 'Synced playlists',
+        spotifySyncNow = 'Sync now',
+        spotifySyncing = 'Syncing...',
+        spotifySyncAddedTemplate = 'Added {count} new tracks from Spotify',
+        spotifySyncUpToDate = 'Playlist is already up to date',
+        spotifySyncNeedsReviewTemplate = 'Synced {added} tracks · {review} need review',
+        spotifyUnlinkSync = 'Stop syncing',
+        spotifyStepRead = 'Read from Spotify',
+        spotifyStepSearch = 'Search YouTube Music',
+        spotifyStepReview = 'Review suspicious tracks',
+        spotifyStepCreate = 'Create playlist',
+        spotifyPause = 'Pause',
+        spotifyResume = 'Resume',
+        spotifyCancel = 'Cancel',
+        spotifyPausedStatus = 'Paused',
+        spotifyCancellingStatus = 'Cancelling...',
+        spotifyProgressCountTemplate = '{done} of {total}',
+        spotifyRemainingSecondsTemplate = 'about {seconds} s left',
+        spotifyElapsedSecondsShortTemplate = '{seconds} s',
+        spotifyReviewTracksButtonTemplate = 'Review tracks ({count})',
+        spotifyStatMatched = 'Matched',
+        spotifyStatNeedsReview = 'Needs review',
+        spotifyStatPending = 'Not searched yet',
+        spotifyStatNotFound = 'Not found',
+        spotifyStatDuplicates = 'Duplicates, added once',
+        spotifyFilterAll = 'All',
+        spotifyStatusSearching = 'Searching...',
+        spotifyNoTracksInFilter = 'No tracks in this filter',
+        spotifySettingsRunningSubTemplate = 'Transferring {done}/{total} · Tap to view',
+        spotifySettingsPausedSubTemplate = 'Paused at {done}/{total} · Tap to resume',
+        spotifySettingsReviewSubTemplate = '{count} tracks ready for review · Tap to open',
+        spotifyBackToAllTracks = '< All tracks',
+        spotifyKeepRest = 'Keep current picks for the rest',
+        spotifyOnSpotifyTemplate = 'ON SPOTIFY · {index} OF {total}',
+        spotifyCurrentPick = 'CURRENT PICK',
+        spotifyBadgeSong = 'SONG',
+        spotifyBadgeVideo = 'VIDEO',
+        spotifyBadgeLocalFile = 'LOCAL FILE',
+        spotifySkipTrack = 'Skip this track',
+        spotifyKeepCurrentPick = 'Keep current pick',
+        spotifyUseSelectedTrack = 'Choose this track',
+        spotifyPreviousTrack = 'Previous',
+        spotifyManualSearchHint = 'Search title or artist on YouTube Music...',
+        spotifyManualSearchEmpty = 'No results found on YouTube Music',
+        spotifyPreviewTooltip = 'Tap artwork to preview',
+        spotifyNoCandidatesForTrack = 'No automatic candidates found. Search manually below or skip this track.',
+        spotifyCreatingPlaylist = 'Creating playlist...',
+        spotifyTransferComplete = 'TRANSFER COMPLETE',
+        spotifyCompletedInTemplate = 'completed in {seconds} s',
+        spotifySummaryAdded = 'Added',
+        spotifySummarySkippedReview = 'Skipped in review',
+        spotifySummaryNotOnYtm = 'Not on YouTube Music',
+        spotifyOpenPlaylist = 'Open playlist',
+        spotifyTransferAnother = 'Transfer another',
+        spotifyNotAddedHeader = 'Not added',
+        spotifyCopyList = 'Copy list',
+        spotifyCopiedList = 'Track list copied to clipboard',
+        spotifyTotalSongsTemplate = '{count} songs',
+        spotifyYtmPlaylistCreatedNote = 'Saved as a private playlist in your YouTube Music account.',
+        spotifyErrorInvalidUrl = 'Please enter a valid public Spotify playlist link.',
+        spotifyErrorUnsupportedResource = 'Only public Spotify playlists are supported (single tracks, albums, artists, and Liked Songs are not supported).',
+        spotifyErrorPrivateOrNotFound = 'Playlist not found or set to private. Make sure the Spotify playlist is public.',
+        spotifyErrorRateLimited = 'Spotify is temporarily rate-limiting requests. Please wait a moment and try again.',
+        spotifyErrorNetwork = 'Could not connect to Spotify. Check your internet connection and try again.',
+        spotifyErrorTimeout = 'The request timed out. Please try again.',
+        spotifyErrorEmptyPlaylist = 'This Spotify playlist has no playable tracks to import.',
+        spotifyErrorCancelled = 'Transfer was cancelled.',
+        spotifyErrorUnexpected = 'Something went wrong while importing from Spotify. Please try again.',
+        spotifyCancelConfirmTitle = 'Cancel transfer?',
+        spotifyCancelConfirmBody = 'Progress for the current Spotify transfer will be discarded.',
+        spotifyKeepGoing = 'Stay';
 
   const AppStrings.vi()
       : language = AppLanguage.vi,
@@ -1530,5 +1710,95 @@ class AppStrings {
         recapEmptyAction = 'Quay lại Thống kê',
         recapPreviousTooltip = 'Thẻ trước',
         recapNextTooltip = 'Thẻ tiếp theo',
-        recapTapHint = 'Chạm hai bên hoặc vuốt';
+        recapTapHint = 'Chạm hai bên hoặc vuốt',
+        spotifyTransferTitle = 'Chuyển từ Spotify',
+        spotifyTransferSubtitle = 'Nhập danh sách phát công khai từ liên kết Spotify',
+        spotifyImportFromSpotify = 'Nhập từ Spotify',
+        spotifyPasteLinkLabel = 'Liên kết danh sách phát Spotify công khai',
+        spotifyPasteLinkHint = 'https://open.spotify.com/playlist/...',
+        spotifyPasteButton = 'Dán',
+        spotifyClearButton = 'Xóa',
+        spotifyLoadingPreview = 'Đang tải xem trước danh sách phát...',
+        spotifyPlaylistMetaTemplate = 'Danh sách phát · {owner} · Bài hát ({count})',
+        spotifyDefaultNameTemplate = '{name} từ Spotify',
+        spotifyTargetNameLabel = 'Tên danh sách phát',
+        spotifyDestinationLabel = 'Lưu vào',
+        spotifyDestinationPaws = 'Danh sách phát Paws Music',
+        spotifyDestinationYtm = 'Danh sách phát YouTube Music riêng tư',
+        spotifyKeepSyncedTitle = 'Giữ đồng bộ',
+        spotifyKeepSyncedDesc = 'Cho phép đồng bộ một chạm sau này để thêm bài hát mới từ Spotify mà không bị trùng.',
+        spotifyStartTransfer = 'Bắt đầu chuyển',
+        spotifyEtaHintTemplate = 'Thời gian tìm kiếm các bản nhạc {count}: khoảng {seconds} s. Bạn có thể tiếp tục nghe.',
+        spotifyEmbedFallbackNotice = 'Chỉ hiển thị 100 bài đầu (chế độ dự phòng)',
+        spotifySyncedPlaylistsHeader = 'Danh sách phát đã đồng bộ',
+        spotifySyncNow = 'Đồng bộ ngay',
+        spotifySyncing = 'Đang đồng bộ...',
+        spotifySyncAddedTemplate = 'Đã thêm {count} bài hát mới từ Spotify',
+        spotifySyncUpToDate = 'Danh sách phát đã được cập nhật',
+        spotifySyncNeedsReviewTemplate = 'Đã đồng bộ {added} bài · {review} cần xem lại',
+        spotifyUnlinkSync = 'Ngừng đồng bộ',
+        spotifyStepRead = 'Đọc từ Spotify',
+        spotifyStepSearch = 'Tìm kiếm YouTube Music',
+        spotifyStepReview = 'Kiểm tra các bài hát nghi ngờ',
+        spotifyStepCreate = 'Tạo danh sách phát',
+        spotifyPause = 'Tạm dừng',
+        spotifyResume = 'Tiếp tục',
+        spotifyCancel = 'Hủy',
+        spotifyPausedStatus = 'Đã tạm dừng',
+        spotifyCancellingStatus = 'Đang hủy...',
+        spotifyProgressCountTemplate = '{done} của {total}',
+        spotifyRemainingSecondsTemplate = 'còn khoảng {seconds} s',
+        spotifyElapsedSecondsShortTemplate = '{seconds} s',
+        spotifyReviewTracksButtonTemplate = 'Kiểm tra bản nhạc ({count})',
+        spotifyStatMatched = 'Đã khớp',
+        spotifyStatNeedsReview = 'Cần xem lại',
+        spotifyStatPending = 'Chưa tìm thấy',
+        spotifyStatNotFound = 'Không tìm thấy',
+        spotifyStatDuplicates = 'Bản sao, được thêm một lần',
+        spotifyFilterAll = 'Tất cả',
+        spotifyStatusSearching = 'Đang tìm...',
+        spotifyNoTracksInFilter = 'Không có bài hát nào trong bộ lọc này',
+        spotifySettingsRunningSubTemplate = 'Đang chuyển {done}/{total} · Chạm để xem',
+        spotifySettingsPausedSubTemplate = 'Tạm dừng ở {done}/{total} · Chạm để tiếp tục',
+        spotifySettingsReviewSubTemplate = '{count} bài cần xem lại · Chạm để mở',
+        spotifyBackToAllTracks = '< Tất cả bài hát',
+        spotifyKeepRest = 'Giữ các lựa chọn hiện tại cho phần còn lại',
+        spotifyOnSpotifyTemplate = 'TRÊN SPOTIFY · {index} CỦA {total}',
+        spotifyCurrentPick = 'LỰA CHỌN HIỆN TẠI',
+        spotifyBadgeSong = 'BÀI HÁT',
+        spotifyBadgeVideo = 'VIDEO',
+        spotifyBadgeLocalFile = 'TỆP CỤC BỘ',
+        spotifySkipTrack = 'Bỏ qua bài hát này',
+        spotifyKeepCurrentPick = 'Giữ nguyên lựa chọn hiện tại',
+        spotifyUseSelectedTrack = 'Chọn bài này',
+        spotifyPreviousTrack = 'Trước',
+        spotifyManualSearchHint = 'Tìm tên bài hát hoặc nghệ sĩ trên YouTube Music...',
+        spotifyManualSearchEmpty = 'Không tìm thấy kết quả trên YouTube Music',
+        spotifyPreviewTooltip = 'Chạm vào ảnh bìa để nghe thử',
+        spotifyNoCandidatesForTrack = 'Không tìm thấy gợi ý tự động. Hãy tìm thủ công bên dưới hoặc bỏ qua bài này.',
+        spotifyCreatingPlaylist = 'Đang tạo danh sách phát...',
+        spotifyTransferComplete = 'CHUYỂN HOÀN TẤT',
+        spotifyCompletedInTemplate = 'đã hoàn thành trong {seconds} s',
+        spotifySummaryAdded = 'Đã thêm',
+        spotifySummarySkippedReview = 'Bị bỏ qua trong phần đánh giá',
+        spotifySummaryNotOnYtm = 'Không có trên YouTube Music',
+        spotifyOpenPlaylist = 'Mở danh sách phát',
+        spotifyTransferAnother = 'Chuyển cái khác',
+        spotifyNotAddedHeader = 'Không được thêm',
+        spotifyCopyList = 'Sao chép danh sách',
+        spotifyCopiedList = 'Đã sao chép danh sách bài hát',
+        spotifyTotalSongsTemplate = '{count} bài hát',
+        spotifyYtmPlaylistCreatedNote = 'Đã lưu dưới dạng danh sách phát riêng tư trong tài khoản YouTube Music của bạn.',
+        spotifyErrorInvalidUrl = 'Vui lòng nhập liên kết danh sách phát Spotify công khai hợp lệ.',
+        spotifyErrorUnsupportedResource = 'Chỉ hỗ trợ danh sách phát Spotify công khai (không hỗ trợ bài hát lẻ, album, nghệ sĩ hoặc Bài hát đã thích).',
+        spotifyErrorPrivateOrNotFound = 'Không tìm thấy danh sách phát hoặc đang ở chế độ riêng tư. Hãy đảm bảo danh sách phát Spotify là công khai.',
+        spotifyErrorRateLimited = 'Spotify đang tạm thời giới hạn yêu cầu. Vui lòng đợi một lát rồi thử lại.',
+        spotifyErrorNetwork = 'Không thể kết nối tới Spotify. Kiểm tra kết nối mạng và thử lại.',
+        spotifyErrorTimeout = 'Yêu cầu quá thời gian chờ. Vui lòng thử lại.',
+        spotifyErrorEmptyPlaylist = 'Danh sách phát Spotify này không có bài hát nào để nhập.',
+        spotifyErrorCancelled = 'Quá trình chuyển đã bị hủy.',
+        spotifyErrorUnexpected = 'Đã xảy ra lỗi khi nhập từ Spotify. Vui lòng thử lại.',
+        spotifyCancelConfirmTitle = 'Hủy quá trình chuyển?',
+        spotifyCancelConfirmBody = 'Tiến trình chuyển từ Spotify hiện tại sẽ bị hủy bỏ.',
+        spotifyKeepGoing = 'Ở lại';
 }

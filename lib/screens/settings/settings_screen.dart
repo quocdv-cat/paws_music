@@ -11,6 +11,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/services/audio/sleep_timer_service.dart';
 import '../../core/services/backup/backup_service.dart';
 import '../../core/services/music/music_library_service.dart';
+import '../../core/services/spotify/spotify_transfer_models.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
@@ -24,6 +25,7 @@ import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/spotify_transfer_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
 import '../../widgets/duplicate_songs_sheet.dart';
@@ -33,6 +35,7 @@ import 'widgets/glass_appearance_subpage.dart';
 import 'widgets/scrobbling_settings_section.dart';
 import 'widgets/settings_bento_widgets.dart';
 import 'widgets/settings_diagnostics_tiles.dart';
+import 'widgets/settings_spotify_transfer_card.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -143,6 +146,18 @@ class SettingsScreen extends ConsumerWidget {
               ),
     );
 
+    final hasActiveSpotifyTransfer = ref.watch(
+      spotifyTransferProvider.select(
+        (s) =>
+            s.stage == SpotifyTransferStage.running ||
+            s.stage == SpotifyTransferStage.review ||
+            s.activeSyncPlaylistId != null,
+      ),
+    );
+    final spotifyTransferCard = SettingsSpotifyTransferCard(
+      onTap: () => context.push(AppRoutes.spotifyTransfer),
+    );
+
     return Scaffold(
       body: SafeArea(
         child: ListView(
@@ -173,6 +188,10 @@ class SettingsScreen extends ConsumerWidget {
               initials: initials,
               onTap: () => _openAccountPage(context),
             ),
+            if (hasActiveSpotifyTransfer) ...[
+              const SizedBox(height: 12),
+              spotifyTransferCard,
+            ],
             const SizedBox(height: 14),
             for (var i = 0; i < bentoItems.length; i += 2) ...[
               IntrinsicHeight(
@@ -196,6 +215,10 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ),
               if (i + 2 < bentoItems.length) const SizedBox(height: 12),
+            ],
+            if (!hasActiveSpotifyTransfer) ...[
+              const SizedBox(height: 12),
+              spotifyTransferCard,
             ],
             const SizedBox(height: 12),
             SettingsUpdateBannerCard(item: updateBannerItem),

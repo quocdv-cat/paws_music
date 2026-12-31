@@ -40,6 +40,7 @@ import '../../screens/search/search_screen.dart';
 import '../../screens/settings/settings_screen.dart';
 import '../../screens/song_details/song_details_screen.dart';
 import '../../screens/splash/splash_screen.dart';
+import '../../screens/spotify_transfer/spotify_transfer_screen.dart';
 import '../../screens/statistics/listening_recap_screen.dart';
 import '../../screens/statistics/statistics_screen.dart';
 import '../constants/app_constants.dart';
@@ -362,6 +363,14 @@ class AppRouter {
           context: context,
           state: state,
           child: const LyricsScreen(),
+        ),
+      ),
+      GoRoute(
+        path: AppRoutes.spotifyTransfer,
+        pageBuilder: (context, state) => buildSlideFadePage(
+          context: context,
+          state: state,
+          child: const SpotifyTransferScreen(),
         ),
       ),
     ],

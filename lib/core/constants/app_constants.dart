@@ -30,6 +30,7 @@ abstract final class AppRoutes {
   static const history = '/history';
   static const equalizer = '/equalizer';
   static const lyrics = '/lyrics';
+  static const spotifyTransfer = '/settings/spotify-transfer';
 }
 
 class AppNavigationItem {
