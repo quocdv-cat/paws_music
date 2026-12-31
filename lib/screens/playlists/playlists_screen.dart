@@ -475,6 +475,40 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                 ),
                 Semantics(
                   button: true,
+                  label: strings.spotifyImportFromSpotify,
+                  excludeSemantics: true,
+                  child: Tooltip(
+                    message: strings.spotifyImportFromSpotify,
+                    child: InkWell(
+                      key: const ValueKey('playlists_import_spotify_button'),
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        context.push(AppRoutes.spotifyTransfer);
+                      },
+                      borderRadius: BorderRadius.circular(24),
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Center(
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: semantic.surfaceElevated,
+                            ),
+                            child: const Icon(
+                              Icons.swap_horiz_rounded,
+                              size: 21,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
                   label: isVi ? 'Tạo playlist mới' : 'New Playlist',
                   excludeSemantics: true,
                   child: InkWell(

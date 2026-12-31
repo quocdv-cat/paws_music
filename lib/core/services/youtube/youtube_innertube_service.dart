@@ -155,6 +155,31 @@ class YtmSearchResult {
   bool get isNotEmpty => !isEmpty;
 }
 
+/// Candidate item returned by [YouTubeInnerTubeService.searchSpotifyCandidates]
+/// carrying the parsed [Song], the full list of artist credits, and whether
+/// YouTube Music classifies the item as a Music Video (OMV/UGC) vs Studio Song.
+class YtmMatchCandidate {
+  const YtmMatchCandidate({
+    required this.song,
+    required this.videoId,
+    required this.title,
+    required this.artists,
+    required this.album,
+    required this.durationMs,
+    this.artworkUrl,
+    required this.isMusicVideo,
+  });
+
+  final Song song;
+  final String videoId;
+  final String title;
+  final List<String> artists;
+  final String album;
+  final int durationMs;
+  final String? artworkUrl;
+  final bool isMusicVideo;
+}
+
 class YtmHomeItem {
   const YtmHomeItem({
     required this.id,
@@ -690,6 +715,7 @@ class YouTubeInnerTubeService {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static const String _songsSearchParams = 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV';
+  static const String _videosSearchParams = 'EgWKAQIQAWoMEAMQBBAJEAoQBRAV';
   static const String _albumsSearchParams = 'EgWKAQIYAWoMEAMQBBAJEAoQBRAV';
   static const String _artistsSearchParams = 'EgWKAQIgAWoMEAMQBBAJEAoQBRAV';
 
@@ -838,6 +864,223 @@ class YouTubeInnerTubeService {
     }
     if (songs.length <= limit) return songs;
     return songs.sublist(0, limit);
+  }
+
+  /// Searches YouTube Music for Spotify track matching candidates, preserving
+  /// full artist credits and accurate `SONG` vs `VIDEO` classification via
+  /// [extractMusicVideoType] and [isMusicVideoResponsiveItem].
+  ///
+  /// When [includeVideos] is `false` (Pass 1), only the Songs-filtered endpoint
+  /// is queried. When [includeVideos] is `true` (Pass 2 / manual search), both
+  /// Songs and Videos filtered endpoints are queried and merged with Songs
+  /// prioritized first and deduplicated by `videoId`.
+  Future<List<YtmMatchCandidate>> searchSpotifyCandidates(
+    String query, {
+    YouTubeAccountSession? session,
+    bool includeVideos = false,
+    int songLimit = 5,
+    int videoLimit = 3,
+    String hl = 'en',
+    String gl = 'US',
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    if (songLimit <= 0 && (!includeVideos || videoLimit <= 0)) return const [];
+
+    Future<Map<String, dynamic>> runSearch(String params) async {
+      final body = <String, dynamic>{
+        'query': trimmed,
+        'params': params,
+      };
+      // Prefer anonymous search first (no cookies/session needed); fall back
+      // to signed-in session if available and anonymous search fails.
+      try {
+        return await _postPublic('search', body, hl: hl, gl: gl);
+      } catch (_) {
+        if (session != null && session.isValid) {
+          return _post('search', body, session, hl: hl, gl: gl);
+        }
+        rethrow;
+      }
+    }
+
+    final songs = <YtmMatchCandidate>[];
+    final videos = <YtmMatchCandidate>[];
+    final seenVideoIds = <String>{};
+    final seenSongKeys = <String>{};
+
+    if (songLimit > 0) {
+      final songResponse = await runSearch(_songsSearchParams);
+      final parsedSongs = parseSpotifyMatchCandidates(
+        songResponse,
+        defaultIsMusicVideo: false,
+      );
+      for (final candidate in parsedSongs) {
+        if (!seenVideoIds.add(candidate.videoId)) continue;
+        final dedupeKey =
+            '${candidate.title.toLowerCase()}|${candidate.artists.join(', ').toLowerCase()}';
+        if (!seenSongKeys.add(dedupeKey)) continue;
+        songs.add(candidate);
+        if (songs.length >= songLimit) break;
+      }
+    }
+
+    if (includeVideos && videoLimit > 0) {
+      try {
+        final videoResponse = await runSearch(_videosSearchParams);
+        final parsedVideos = parseSpotifyMatchCandidates(
+          videoResponse,
+          defaultIsMusicVideo: true,
+        );
+        for (final candidate in parsedVideos) {
+          if (!seenVideoIds.add(candidate.videoId)) continue;
+          videos.add(candidate);
+          if (videos.length >= videoLimit) break;
+        }
+      } catch (_) {
+        // Keep song hits if the secondary video lookup fails transiently.
+      }
+    }
+
+    return List<YtmMatchCandidate>.unmodifiable([...songs, ...videos]);
+  }
+
+  /// Parses `musicResponsiveListItemRenderer` items from an InnerTube search
+  /// response into [YtmMatchCandidate] objects with full artist lists and
+  /// `SONG` vs `VIDEO` metadata.
+  static List<YtmMatchCandidate> parseSpotifyMatchCandidates(
+    Map<String, dynamic> root, {
+    bool defaultIsMusicVideo = false,
+  }) {
+    final items = _findAllByKey(root, 'musicResponsiveListItemRenderer');
+    final results = <YtmMatchCandidate>[];
+    final seenIds = <String>{};
+
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final candidate = _parseResponsiveMatchCandidate(
+        raw,
+        defaultAlbum: 'YouTube Music',
+        defaultIsMusicVideo: defaultIsMusicVideo,
+      );
+      if (candidate == null) continue;
+      if (seenIds.add(candidate.videoId)) {
+        results.add(candidate);
+      }
+    }
+
+    return results;
+  }
+
+  static YtmMatchCandidate? _parseResponsiveMatchCandidate(
+    Map<String, dynamic> renderer, {
+    required String defaultAlbum,
+    required bool defaultIsMusicVideo,
+  }) {
+    final videoId = _extractVideoIdFromResponsive(renderer);
+    if (videoId == null || videoId.isEmpty) return null;
+
+    final flexColumns = renderer['flexColumns'] as List<dynamic>? ?? const [];
+    String title = '';
+    if (flexColumns.isNotEmpty) {
+      final col0 = flexColumns[0]?['musicResponsiveListItemFlexColumnRenderer'];
+      if (col0 is Map<String, dynamic>) {
+        title = _extractRunsText(col0['text']);
+      }
+    }
+    if (title.isEmpty) return null;
+
+    final candidateArtists = <String>[];
+    String album = defaultAlbum;
+    int durationMs = 0;
+
+    if (flexColumns.length > 1) {
+      final col1 = flexColumns[1]?['musicResponsiveListItemFlexColumnRenderer'];
+      if (col1 is Map<String, dynamic>) {
+        final runs = (col1['text']?['runs'] as List<dynamic>?) ?? const [];
+        for (final run in runs) {
+          if (run is! Map<String, dynamic>) continue;
+          final text = (run['text'] as String? ?? '').trim();
+          if (text.isEmpty || text == '•' || text == ',' || text == '&') {
+            continue;
+          }
+
+          final parsedDuration = parseDurationMs(text);
+          if (parsedDuration > 0 && durationMs == 0) {
+            durationMs = parsedDuration;
+            continue;
+          }
+
+          if (_looksLikeMetadataBadge(text)) continue;
+
+          final navBrowseId = run['navigationEndpoint']?['browseEndpoint']
+              ?['browseId'] as String?;
+          if (navBrowseId != null && navBrowseId.startsWith('MPRE')) {
+            album = text;
+          } else {
+            candidateArtists.add(text);
+          }
+        }
+      }
+    }
+
+    if (durationMs == 0) {
+      final fixedCols = renderer['fixedColumns'] as List<dynamic>? ?? const [];
+      for (final col in fixedCols) {
+        final fixedRenderer = col?['musicResponsiveListItemFixedColumnRenderer'];
+        if (fixedRenderer is Map<String, dynamic>) {
+          final text = _extractRunsText(fixedRenderer['text']);
+          final ms = parseDurationMs(text);
+          if (ms > 0) {
+            durationMs = ms;
+            break;
+          }
+        }
+      }
+    }
+
+    final artworkUrl = _extractThumbnailUrl(
+      renderer['thumbnail']?['musicThumbnailRenderer']?['thumbnail'] ??
+          renderer['thumbnail'],
+    );
+
+    final artists = candidateArtists.isNotEmpty
+        ? List<String>.unmodifiable(candidateArtists)
+        : const <String>['YouTube Music'];
+    final artistLine = artists.join(', ');
+
+    final videoType = extractMusicVideoType(renderer);
+    final bool isMusicVideo;
+    if (videoType == musicVideoTypeAtv) {
+      isMusicVideo = false;
+    } else if (videoType == musicVideoTypeOmv ||
+        videoType == musicVideoTypeUgc) {
+      isMusicVideo = true;
+    } else if (hasWideThumbnail(renderer)) {
+      isMusicVideo = true;
+    } else {
+      isMusicVideo = defaultIsMusicVideo;
+    }
+
+    final song = _buildYtmSong(
+      videoId: videoId,
+      title: title,
+      artist: artistLine,
+      album: album,
+      durationMs: durationMs,
+      artworkUrl: artworkUrl,
+    );
+
+    return YtmMatchCandidate(
+      song: song,
+      videoId: videoId,
+      title: title,
+      artists: artists,
+      album: album,
+      durationMs: durationMs,
+      artworkUrl: artworkUrl,
+      isMusicVideo: isMusicVideo,
+    );
   }
 
   /// Performs a unified YouTube Music search returning Top Result, Songs,

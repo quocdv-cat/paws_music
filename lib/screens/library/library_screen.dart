@@ -682,6 +682,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 },
               ),
               ListTile(
+                key: const ValueKey('library_import_spotify_tile'),
+                leading: const Icon(Icons.swap_horiz_rounded),
+                title: Text(strings.spotifyImportFromSpotify),
+                subtitle: Text(
+                  strings.spotifyTransferSubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  context.push(AppRoutes.spotifyTransfer);
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.sync_rounded),
                 title: Text(strings.scanLocalMusic),
                 onTap: () {
