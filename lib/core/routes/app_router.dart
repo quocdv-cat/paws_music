@@ -891,6 +891,10 @@ class FloatingPillNavBar extends StatelessWidget {
     this.reduceMotion = false,
   });
 
+  static const Key activeIndicatorKey = ValueKey(
+    'floating_nav_active_indicator',
+  );
+
   final int selectedIndex;
   final List<String> labels;
   final ValueChanged<int> onDestinationSelected;
@@ -898,7 +902,17 @@ class FloatingPillNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final colorScheme = theme.colorScheme;
     final semantic = AppSemanticColors.of(context);
+    final disableAnimations =
+        reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final itemCount = appNavigationItems.length < labels.length
+        ? appNavigationItems.length
+        : labels.length;
+    final activeIndex =
+        itemCount > 0 ? selectedIndex.clamp(0, itemCount - 1) : 0;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
@@ -906,24 +920,68 @@ class FloatingPillNavBar extends StatelessWidget {
         key: const Key('floating_pill_nav_bar'),
         borderRadius: BorderRadius.circular(34),
         tintColor: semantic.surfaceElevated,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 64),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: Row(
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Stack(
               children: [
-                for (var i = 0; i < appNavigationItems.length; i++)
-                  Expanded(
-                    child: _FloatingNavItem(
-                      key: ValueKey('nav_tab_${appNavigationItems[i].route}'),
-                      label: labels[i],
-                      icon: appNavigationItems[i].icon,
-                      selectedIcon: appNavigationItems[i].selectedIcon,
-                      selected: i == selectedIndex,
-                      reduceMotion: reduceMotion,
-                      onTap: () => onDestinationSelected(i),
+                if (itemCount > 0)
+                  Positioned.fill(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final slotWidth = constraints.maxWidth / itemCount;
+                        return Stack(
+                          children: [
+                            AnimatedPositionedDirectional(
+                              duration: disableAnimations
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              start: activeIndex * slotWidth,
+                              top: 0,
+                              bottom: 0,
+                              width: slotWidth,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  key: activeIndicatorKey,
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.onSurface.withValues(
+                                      alpha: isDark ? 0.13 : 0.10,
+                                    ),
+                                    borderRadius: BorderRadius.circular(30),
+                                    border: Border.all(
+                                      color: colorScheme.onSurface.withValues(
+                                        alpha: isDark ? 0.10 : 0.08,
+                                      ),
+                                      width: 0.75,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
+                Row(
+                  children: [
+                    for (var i = 0; i < itemCount; i++)
+                      Expanded(
+                        child: _FloatingNavItem(
+                          key: ValueKey(
+                            'nav_tab_${appNavigationItems[i].route}',
+                          ),
+                          label: labels[i],
+                          icon: appNavigationItems[i].icon,
+                          selectedIcon: appNavigationItems[i].selectedIcon,
+                          selected: i == activeIndex,
+                          onTap: () => onDestinationSelected(i),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -941,7 +999,6 @@ class _FloatingNavItem extends StatelessWidget {
     required this.selectedIcon,
     required this.selected,
     required this.onTap,
-    this.reduceMotion = false,
   });
 
   final String label;
@@ -949,15 +1006,12 @@ class _FloatingNavItem extends StatelessWidget {
   final IconData selectedIcon;
   final bool selected;
   final VoidCallback onTap;
-  final bool reduceMotion;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final activeColor = colorScheme.onSurface;
     final inactiveColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
-    final disableAnimations =
-        reduceMotion || MediaQuery.disableAnimationsOf(context);
 
     return Semantics(
       label: label,
@@ -969,19 +1023,10 @@ class _FloatingNavItem extends StatelessWidget {
         onTap: onTap,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 48, minHeight: 56),
-          child: Center(
-            child: AnimatedContainer(
-              duration: disableAnimations
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              decoration: BoxDecoration(
-                color: selected
-                    ? colorScheme.onSurface.withValues(alpha: 0.11)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(24),
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Center(
+              heightFactor: 1.0,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
