@@ -9,7 +9,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:share_plus/share_plus.dart' show XFile;
 import 'package:paws_music/core/l10n/app_strings.dart';
 import 'package:paws_music/core/services/audio/equalizer_service.dart';
 import 'package:paws_music/core/services/backup/backup_service.dart';
@@ -25,67 +24,11 @@ import 'package:paws_music/repositories/settings_repository.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'helpers/fake_file_picker.dart';
+
 const MethodChannel _kShareChannel = MethodChannel(
   'dev.fluttercommunity.plus/share',
 );
-
-final class _FakePlatformFile extends PlatformFile {
-  _FakePlatformFile(this._file);
-
-  final File _file;
-
-  @override
-  String get name => p.basename(_file.path);
-
-  @override
-  Uri get uri => _file.uri;
-
-  @override
-  XFile get xFile => XFile(_file.path);
-
-  @override
-  int? lengthSync() => _file.lengthSync();
-
-  @override
-  Future<int> length() => _file.length();
-
-  @override
-  Future<Uint8List> readAsBytes() => _file.readAsBytes();
-
-  @override
-  Stream<Uint8List> readAsByteStream() =>
-      _file.openRead().map((chunk) => Uint8List.fromList(chunk));
-}
-
-class _FakeFilePickerPlatform extends FilePickerPlatform {
-  _FakeFilePickerPlatform(this._files);
-
-  final List<PlatformFile> _files;
-
-  @override
-  Future<List<PlatformFile>> pickFiles({
-    String? dialogTitle,
-    String? initialDirectory,
-    FileType type = FileType.any,
-    List<String>? allowedExtensions,
-    Function(FilePickerStatus)? onFileLoading,
-    int compressionQuality = 0,
-    bool allowMultiple = true,
-    bool withData = false,
-    bool withReadStream = false,
-    bool lockParentWindow = false,
-    bool readSequential = false,
-    bool cancelUploadOnWindowBlur = true,
-    Object? androidSafOptions,
-    AndroidOptions androidOptions = const AndroidOptions(),
-    DarwinOptions darwinOptions = const DarwinOptions(),
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) async {
-    return _files;
-  }
-}
 
 Song _makeSong(
   String id, {
@@ -1904,8 +1847,8 @@ void main() {
       ]);
 
       // Import via importBackupFromPicker using the real exported JSON file.
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(backupFile),
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile.fromFile(backupFile),
       ]);
 
       final service2 = BackupService(

@@ -20,6 +20,8 @@ import 'package:paws_music/repositories/playlist_repository.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:paws_music/screens/playlists/add_song_to_playlist_sheet.dart';
 
+import 'helpers/fake_file_picker.dart';
+
 Song _makeSong({
   required String id,
   required String title,
@@ -83,42 +85,6 @@ class _CustomSearchSongRepository extends SongRepository {
     bool ascending = true,
   }) {
     return _onSearch(query);
-  }
-}
-
-final class _FakePlatformFile extends PlatformFile {
-  _FakePlatformFile({required this.name, required this.uri});
-
-  @override
-  final String name;
-
-  @override
-  final Uri uri;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _FakeFilePickerPlatform extends FilePickerPlatform {
-  _FakeFilePickerPlatform(this._files);
-
-  final List<PlatformFile> _files;
-
-  @override
-  Future<List<PlatformFile>> pickFiles({
-    String? dialogTitle,
-    String? initialDirectory,
-    FileType type = FileType.any,
-    List<String>? allowedExtensions,
-    Function(FilePickerStatus)? onFileLoading,
-    int compressionQuality = 0,
-    AndroidOptions androidOptions = const AndroidOptions(),
-    DarwinOptions darwinOptions = const DarwinOptions(),
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) async {
-    return _files;
   }
 }
 
@@ -819,8 +785,8 @@ void main() {
       final audioFile = File(p.join(tempDir.path, 'fallback_name.flac'));
       await audioFile.writeAsBytes(List<int>.filled(2048, 7));
 
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile(
           name: 'fallback_name.flac',
           uri: Uri.file(audioFile.path),
         ),
@@ -873,8 +839,8 @@ void main() {
       final audioFile = File(p.join(tempDir.path, 'studio_demo.mp3'));
       await audioFile.writeAsBytes(List<int>.filled(512, 3));
 
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile(
           name: 'studio_demo.mp3',
           uri: Uri.file(audioFile.path),
         ),
@@ -921,8 +887,8 @@ void main() {
       // 1. Extractor throws -> falls back to basename + defaults without failing import.
       final fallbackFile = File(p.join(tempDir.path, 'Acoustic Session.m4a'));
       await fallbackFile.writeAsBytes(List<int>.filled(128, 1));
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile(
           name: 'Acoustic Session.m4a',
           uri: Uri.file(fallbackFile.path),
         ),
@@ -956,13 +922,13 @@ void main() {
       expect(nonAndroidImported.single.title, 'Acoustic Session');
 
       // 3. Empty picker selection returns empty list.
-      FilePickerPlatform.instance = _FakeFilePickerPlatform(const []);
+      FilePickerPlatform.instance = FakeFilePickerPlatform(const []);
       expect(await nonAndroidService.importSelectedFiles(), isEmpty);
 
       // 4. Missing file throws MusicLibraryException.
       final missingPath = p.join(tempDir.path, 'deleted.mp3');
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(name: 'deleted.mp3', uri: Uri.file(missingPath)),
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile(name: 'deleted.mp3', uri: Uri.file(missingPath)),
       ]);
       await expectLater(
         nonAndroidService.importSelectedFiles(),
@@ -978,8 +944,8 @@ void main() {
       // 5. Unsupported extension throws MusicLibraryException.
       final badExtFile = File(p.join(tempDir.path, 'notes.txt'));
       await badExtFile.writeAsString('not audio');
-      FilePickerPlatform.instance = _FakeFilePickerPlatform([
-        _FakePlatformFile(name: 'notes.txt', uri: Uri.file(badExtFile.path)),
+      FilePickerPlatform.instance = FakeFilePickerPlatform([
+        FakePlatformFile(name: 'notes.txt', uri: Uri.file(badExtFile.path)),
       ]);
       await expectLater(
         nonAndroidService.importSelectedFiles(),
