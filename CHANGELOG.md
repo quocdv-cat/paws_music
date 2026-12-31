@@ -10,6 +10,29 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.8+4029] — 2026-12-31
+
+**Verified Pre-Release CI Baseline (`ea7da3e`):** `Android CI` [`#52940251877`](https://github.com/quocdv-cat/paws_music/actions/runs/52940251877) (`936` Flutter tests, `72.47%` coverage, `112` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52940251704`](https://github.com/quocdv-cat/paws_music/actions/runs/52940251704) (`9/9`), `Production Docs Policy` [`#52940251595`](https://github.com/quocdv-cat/paws_music/actions/runs/52940251595) | **CI Release APK & Ed25519 OTA Manifest:** Metadata (`fileSize`, `SHA-256`, and signed `update/manifest.json`) will be synchronized in Phase B after `Android Release` publishes tag `v2.0.8`.
+
+### Added
+- **Public Spotify Playlist Link Import ([PR #34](https://github.com/quocdv-cat/paws_music/pull/34)):**
+  - Added no-login public Spotify playlist link import (no OAuth, no `sp_dc` cookie): resolves playlist tracks via Pathfinder GraphQL (`limit=343`, bypassing the 100-track limit) with automatic Embed fallback, runs 2-pass YouTube Music matching with variant guards and 2-tier deduplication, and executes via a background Riverpod engine supporting Pause, Resume, and Cancel.
+  - Added a bilingual VI/EN 4-stage mobile import workflow supporting Paws local WAL playlists and private YouTube Music playlist destinations, plus persistent `Keep synced` state via `SharedPreferences`.
+
+### Fixed
+- **Uniform `FloatingPillNavBar` Active Indicator ([PR #32](https://github.com/quocdv-cat/paws_music/pull/32)):**
+  - Fixed active-tab pill sizing inconsistency on `FloatingPillNavBar` using a concentric sliding capsule dividing `slotWidth` evenly across all 5 tabs with `0` extra `BackdropFilter` layers (verified on `BAB00016546` with `<= 1 px` / `0.33 dp` delta).
+
+### Changed & Toolchain
+- **Toolchain PR A — `drift` 2.36 & Minor/Patch Package Updates ([PR #33](https://github.com/quocdv-cat/paws_music/pull/33)):**
+  - Upgraded `drift` and `drift_dev` to `2.36.0` alongside 8 minor/patch packages (`flutter_riverpod 3.5.0`, `go_router 18.2.1`, `http 1.7.0`, `permission_handler 13.1.1`, `crypto 3.0.8`, `share_plus 13.3.1`, `shared_preferences 2.5.6`, `uuid 4.7.0`).
+- **Toolchain PR B — Federated `file_picker 13.6.3` ([PR #35](https://github.com/quocdv-cat/paws_music/pull/35)):**
+  - Upgraded `file_picker` from `12.2.0` to `13.6.3` (`android_file_picker 2.4.1` for AGP 9 compatibility and Android deadlock fixes) and unified test mocking in `test/helpers/fake_file_picker.dart`.
+- **Toolchain PR C — AGP `androidComponents` Unified `versionCode` ([PR #36](https://github.com/quocdv-cat/paws_music/pull/36), `PROD-10`):**
+  - Migrated unified `versionCode` assignment in `android/app/build.gradle.kts` from the Legacy Variant API to AGP 9/10 `androidComponents.onVariants` + `VariantOutput.versionCode`, eliminating `:app` deprecation warnings (`0` warnings).
+
+---
+
 ## [2.0.7+4028] — 2026-12-31
 
 **Git Tag:** [`v2.0.7`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.7) (`3765dd4`, `Android Release` [`#52893672125`](https://github.com/quocdv-cat/paws_music/actions/runs/52893672125)) | **Verified CI Baseline (`3765dd4`):** `Android CI` [`#52893657581`](https://github.com/quocdv-cat/paws_music/actions/runs/52893657581) (`865` Flutter tests, `71.92%` coverage, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52893657620`](https://github.com/quocdv-cat/paws_music/actions/runs/52893657620) (`9/9`), `Production Docs Policy` [`#52893657590`](https://github.com/quocdv-cat/paws_music/actions/runs/52893657590) | **CI Release APK (`app-release.apk`):** `84,520,087` bytes (`~80.6 MiB`, `versionCode=4028`, `sha256: 6fe1cab2fcd33b17ef0040a79be5faaef3afda800780b8e62d87b58c43845f8c`, OTA `paws-ota-2026-01`, `expiresAt: 2027-03-31T00:00:00Z`)
