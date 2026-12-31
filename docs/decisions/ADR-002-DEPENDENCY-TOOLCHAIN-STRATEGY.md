@@ -1,8 +1,8 @@
 # ADR-002: Dependency & Android Toolchain Strategy
 
-- **Date:** 2026-12-12 *(Reconciled 2026-12-31 for `v2.0.8+4029`)*
+- **Date:** 2026-12-12 *(Reconciled 2026-12-31 for `v2.0.9+4030`)*
 - **Status:** Accepted (Active Dependency & Toolchain Strategy)
-- **Current Release:** `2.0.8+4029` (`main` @ `8685547`, tag `v2.0.8`)
+- **Current Release:** `2.0.9+4030` (`main` @ `29538a0`, tag `v2.0.9`, GitHub Release **`Pawse v2.0.9`**, `Android Release` `#52962182050`)
 
 ---
 
@@ -48,7 +48,7 @@ Major dependency upgrades or native build-system overhauls must be evaluated in 
 - **Completed in `v2.0.8+4029` (Toolchain PR A–C):**
   - **PR #33 (Toolchain PR A):** Upgraded `drift` / `drift_dev` to `2.36.0` alongside 8 minor/patch packages (`flutter_riverpod 3.5.0`, `go_router 18.2.1`, `http 1.7.0`, `permission_handler 13.1.1`, `crypto 3.0.8`, `share_plus 13.3.1`, `shared_preferences 2.5.6`, `uuid 4.7.0`).
   - **PR #35 (Toolchain PR B):** Upgraded federated `file_picker` from `12.2.0` to `13.6.3` (`android_file_picker 2.4.1` for AGP 9 compatibility and Android file-picker deadlock fixes) and unified test mocking in `test/helpers/fake_file_picker.dart`.
-  - **PR #36 (Toolchain PR C / `PROD-10`):** Migrated the app-owned unified `versionCode` override in `android/app/build.gradle.kts:150` from Legacy Variant API (`AbstractAppExtension`) to AGP 9/10 `androidComponents.onVariants` + `VariantOutput.versionCode`, achieving `0` `:app` deprecation warnings and preserving unified `versionCode=4029` across all 4 APKs (verified in `Android Release` `#52943987818`).
+  - **PR #36 (Toolchain PR C / `PROD-10`):** Migrated the app-owned unified `versionCode` override in `android/app/build.gradle.kts:150` from Legacy Variant API (`AbstractAppExtension`) to AGP 9/10 `androidComponents.onVariants` + `VariantOutput.versionCode`, achieving `0` `:app` deprecation warnings and preserving unified `versionCode` across all 4 APKs (`versionCode=4029` in `#52943987818`, and `versionCode=4030` in `Pawse v2.0.9+4030` `Android Release` `#52962182050` alongside `938` Flutter tests / `72.48%` CI (`72.50%` Release) coverage, `112` Kotlin JUnit, `22` Python CI, and `9/9` API 34 integration).
 - **Remaining AGP 9/10 Flag Blockers (Audited in `v2.0.8+4029`):**
   - `android.newDsl=false` remains blocked on Flutter `3.44.8` `FlutterPlugin.kt` (`AbstractAppExtension`).
   - `android.builtInKotlin=false` remains blocked upstream: audit of all 12 Android plugins confirmed `0/12` have moved off unconditionally applying `org.jetbrains.kotlin.android` (KGP) on AGP 9.

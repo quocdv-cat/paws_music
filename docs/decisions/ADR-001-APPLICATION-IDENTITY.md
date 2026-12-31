@@ -1,7 +1,7 @@
 # ADR-001: Application Identity Strategy (`applicationId`)
 
 - **Status:** **ACCEPTED** *(Maintainer Approved on 2026-12-06)*
-- **Current Release:** `2.0.8+4029` (`main` @ `8685547`, tag `v2.0.8`)
+- **Current Release:** `2.0.9+4030` (`main` @ `29538a0`, tag `v2.0.9`, GitHub Release **`Pawse v2.0.9`**, `Android Release` `#52962182050`, `app-release.apk` `85,667,627` bytes, `sha256: 31d30f325bdc4f0e58c681f070dff06239d40d6594d5641d1af98b08d0af676f`)
 - **Current Application ID:** `com.example.paws_music` (`android/app/build.gradle.kts:104`)
 
 ---

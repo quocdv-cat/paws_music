@@ -1,20 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4029,
-  "versionName": "2.0.8",
+  "versionCode": 4030,
+  "versionName": "2.0.9",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.8/app-release.apk",
-  "sha256": "A346D648DA2A5249CE7DFAF4049818C6E4459562FD524CCC9D43C673C793A81B",
+  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.9/app-release.apk",
+  "sha256": "31D30F325BDC4F0E58C681F070DFF06239D40D6594D5641D1AF98B08D0AF676F",
   "fileSize": 85667627,
   "releaseDate": "2026-12-31",
   "expiresAt": "2027-03-31T00:00:00Z",
   "changelog": [
-    "Thêm tính năng nhập danh sách phát từ liên kết Spotify công khai không cần đăng nhập (vượt giới hạn 100 bài qua Pathfinder GraphQL, đối khớp YouTube Music 2 lượt, chạy nền Tạm dừng/Tiếp tục/Hủy và giữ đồng bộ cho Paws cục bộ hoặc playlist YTM riêng tư)",
-    "Đồng bộ kích thước vòng mờ thanh điều hướng FloatingPillNavBar đều nhau trên cả 5 tab mà không thêm lớp mờ BackdropFilter mới",
-    "Nâng cấp bộ thư viện lõi drift 2.36.0, file_picker 13.6.3 (android_file_picker 2.4.1 vá lỗi treo chọn tệp Android) cùng 8 gói phụ thuộc minor/patch ổn định hơn",
-    "Chuẩn hóa gán versionCode hợp nhất trên Android sang API AGP androidComponents (PROD-10), loại bỏ hoàn toàn cảnh báo lỗi thời ở module :app"
+    "Đồng bộ nhận diện thương hiệu Pawse trên giao diện danh sách phát và tài liệu phát hành (giữ nguyên mã gói và chứng chỉ ký để cập nhật trực tiếp không mất dữ liệu)",
+    "Làm gọn kho mã nguồn bằng cách dọn dẹp các tệp cấu hình dư thừa và siết chặt quy tắc .gitignore",
+    "Bổ sung cơ chế OTA song song cho phép cả hai kho lưu trữ quocdv-cat/paws_music và quocdv-cat/pawse với fallback an toàn chỉ khi HTTP 404, chuẩn bị chuyển tên kho lưu trữ không gián đoạn cập nhật"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "YriLHEibE5WVvbkXnOk9TuY6Q7TSY1c3S9QOzLka9/T3Y2QqiefAhvDNMhKC6QJCzeoknnDJzh7TiyuQ5fpwAQ=="
+  "manifestSignature": "dwz6ZFDLPftL2XfBwD03cR/aNkOVFEzq96iR2/sZIaepgOOZmubPgUBPhxWrYtyJ/eoKBvkT3Miq7YhJHNB6Aw=="
 }
