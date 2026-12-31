@@ -1,8 +1,8 @@
 # ADR-002: Dependency & Android Toolchain Strategy
 
-- **Date:** 2026-12-12 *(Reconciled 2026-12-30 for `v2.0.6+4027`)*
+- **Date:** 2026-12-12 *(Reconciled 2026-12-31 for `v2.0.7+4028`)*
 - **Status:** Accepted (Active Dependency & Toolchain Strategy)
-- **Current Release:** `2.0.6+4027` (`main` @ `16e290d`, tag `v2.0.6`)
+- **Current Release:** `2.0.7+4028` (`main` @ `3765dd4`, tag `v2.0.7`)
 
 ---
 
@@ -46,7 +46,7 @@ Major dependency upgrades or native build-system overhauls must be evaluated in 
 ### 2.4 `compileSdk = 37` & Flutter AGP Flags (`android/gradle.properties`)
 - **Decision:** Keep `compileSdk = 37` aligned with `permission_handler_android` (`14.1.0` in lockfile) and Flutter 3.44.8 Gradle tooling (`android.newDsl=false`, `android.builtInKotlin=false`) until an explicit Flutter SDK upgrade updates Flutter's Gradle templates cleanly, rather than overriding Flutter plugin DSL flags prematurely.
 - **Action Taken:** Cleaned all app-owned Kotlin deprecations (`Virtualizer` scoped API compatibility wrapper, `OnBackInvokedCallback` for API 33+, JUnit unit tests, APK v3 signing) so zero app-source warnings remain outside third-party pub dependencies and Flutter Gradle plugin internals.
-- **Tracked Technical Debt (`PROD-10`):** The `@Suppress("DEPRECATION") AbstractAppExtension` unified `versionCode` override in `android/app/build.gradle.kts:146-156` and AGP 9/10 flag migration (`android.newDsl=false`, `android.builtInKotlin=false`) are deferred until Flutter upgrades its Gradle DSL templates.
+- **Tracked Technical Debt (`PROD-10`):** Audited in Phase 2.3 (`v2.0.7+4028`): the app-owned `@Suppress("DEPRECATION") AbstractAppExtension` unified `versionCode` override in `android/app/build.gradle.kts:143-155` can be migrated to `androidComponents.onVariants` on a dedicated PR, while `android.newDsl=false` remains blocked on Flutter `3.44.8` `FlutterPlugin.kt` (`AbstractAppExtension`) and `android.builtInKotlin=false` remains blocked on 12 upstream Android plugins still applying `org.jetbrains.kotlin.android`.
 
 ### 2.5 `androidx.javascriptengine:javascriptengine:1.1.1` & `minSdk = 26`
 - **Decision:** Adopt `minSdk = maxOf(flutter.minSdkVersion, 26)` (`android/app/build.gradle.kts:107`) in `v1.8.7+19` as required by `androidx.javascriptengine:javascriptengine:1.1.1`. Keep `-keep class androidx.javascriptengine.** { *; }` in `android/app/proguard-rules.pro` so R8 shrinking preserves the JS sandbox bridge in release APKs.
