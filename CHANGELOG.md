@@ -10,6 +10,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.0.9+4030] — 2026-12-31
+
+**Bridge Release (Phase A):** Prepares in-place repository migration to `quocdv-cat/pawse` | **Verified CI Baseline (`ceb48c9`):** `Android CI` [`#52959078597`](https://github.com/quocdv-cat/paws_music/actions/runs/52959078597) (`938` Flutter tests, `72.49%` coverage, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52959078504`](https://github.com/quocdv-cat/paws_music/actions/runs/52959078504) (`9/9`), `Production Docs Policy` [`#52959078443`](https://github.com/quocdv-cat/paws_music/actions/runs/52959078443) | **CI Release APK & Ed25519 OTA Manifest:** Synchronized in Phase B after the `Android Release` pipeline publishes signed `v2.0.9` artifacts.
+
+### Changed & Hardened
+- **Repo Cleanup, Pawse Rebrand & Dual-Repo OTA Bridge ([PR #39](https://github.com/quocdv-cat/paws_music/pull/39)):**
+  - Removed verified orphan repository files (`.gitattributes`, `.vscode/settings.json`), tightened `.gitignore`, refreshed `README.md` under the **Pawse** brand, and aligned the final 2 UI playlist strings (`Pawse playlist` / `Danh sách phát Pawse`).
+  - Updated the GitHub Release title format to **`Pawse vX.Y.Z`** while preserving the immutable `applicationId` (`com.example.paws_music`), APK/AAB asset filenames, and Android release signing certificate for seamless in-place upgrades.
+  - Added a dual-repo OTA manifest allowlist (`quocdv-cat/pawse` + `quocdv-cat/paws_music`) with fail-closed HTTP-`404`-only fallback (`30/30` tests in `test/ota_manifest_security_test.dart`) so existing `v2.0.8+4029` devices upgrade seamlessly across the upcoming repository rename.
+
+---
+
 ## [2.0.8+4029] — 2026-12-31
 
 **Git Tag:** [`v2.0.8`](https://github.com/quocdv-cat/paws_music/releases/tag/v2.0.8) (`8685547`, `Android Release` [`#52943987818`](https://github.com/quocdv-cat/paws_music/actions/runs/52943987818)) | **Verified CI Baseline (`8685547`):** `Android CI` [`#52943942888`](https://github.com/quocdv-cat/paws_music/actions/runs/52943942888) (`936` Flutter tests, `72.47%` coverage, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#52943943077`](https://github.com/quocdv-cat/paws_music/actions/runs/52943943077) (`9/9`), `Production Docs Policy` [`#52943942843`](https://github.com/quocdv-cat/paws_music/actions/runs/52943942843) | **CI Release APK (`app-release.apk`):** `85,667,627` bytes (`~81.7 MiB`, `versionCode=4029`, `sha256: a346d648da2a5249ce7dfaf4049818c6e4459562fd524ccc9d43c673c793a81b`, OTA `paws-ota-2026-01`, `expiresAt: 2027-03-31T00:00:00Z`)
