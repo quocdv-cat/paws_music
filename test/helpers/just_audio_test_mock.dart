@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,44 @@ Future<void> waitUntil(
     await pumpEventQueue(times: 5);
     if (predicate()) break;
     await Future<void>.delayed(poll);
+  }
+}
+
+/// Async variant of [waitUntil] for conditions that query Drift / SQLite or
+/// other asynchronous state.
+Future<void> waitUntilAsync(
+  Future<bool> Function() predicate, {
+  Duration timeout = const Duration(seconds: 3),
+  Duration poll = const Duration(milliseconds: 5),
+  String? reason,
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!await predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail(
+        reason ?? 'Timed out waiting for async test condition after $timeout',
+      );
+    }
+    await pumpEventQueue(times: 5);
+    if (await predicate()) break;
+    await Future<void>.delayed(poll);
+  }
+}
+
+/// Safely deletes a temporary test directory, retrying briefly on Windows
+/// `PathAccessException` (`errno = 32`) when background async file writes are
+/// still releasing their OS handle during teardown.
+Future<void> deleteTempDirSafely(Directory dir) async {
+  for (var attempt = 0; attempt < 10; attempt++) {
+    if (!await dir.exists()) return;
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      if (attempt == 9) rethrow;
+      await pumpEventQueue(times: 10);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
   }
 }
 

@@ -125,8 +125,7 @@ void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     justAudioMock.install();
-    AudioPlayerService.instance;
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await AudioPlayerService.instance.ensureInitialized();
   });
 
   setUp(() {
@@ -368,7 +367,7 @@ void main() {
         position: Duration.zero,
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue(times: 10);
       expect(tracker.currentListenedMs, 0);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 0);
 
@@ -380,7 +379,7 @@ void main() {
         position: const Duration(seconds: 10),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitUntil(() => tracker.currentListenedMs == 10000);
       expect(tracker.currentListenedMs, 10000);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 0);
 
@@ -399,7 +398,7 @@ void main() {
         position: const Duration(seconds: 10),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue(times: 10);
       expect(tracker.currentListenedMs, 10000);
 
       // Manual seek jump +40s in 50ms -> must NOT count toward listenedMs
@@ -410,7 +409,7 @@ void main() {
         position: const Duration(seconds: 50),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue(times: 10);
       expect(tracker.currentListenedMs, 10000);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 0);
 
@@ -422,7 +421,7 @@ void main() {
         position: const Duration(seconds: 65),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitUntil(() => tracker.currentListenedMs == 25000);
       expect(tracker.currentListenedMs, 25000);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 0);
 
@@ -434,7 +433,12 @@ void main() {
         position: const Duration(seconds: 71),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await waitUntilAsync(
+        () async =>
+            tracker.currentListenedMs == 31000 &&
+            (await songRepo.getSongById('pt_1'))?.playCount == 1 &&
+            await historyRepo.getHistoryCount() == 1,
+      );
       expect(tracker.currentListenedMs, 31000);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 1);
       expect(await historyRepo.getHistoryCount(), 1);
@@ -447,7 +451,7 @@ void main() {
         position: const Duration(seconds: 81),
         duration: const Duration(minutes: 3),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pumpEventQueue(times: 10);
       expect((await songRepo.getSongById('pt_1'))!.playCount, 1);
     });
 

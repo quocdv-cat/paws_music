@@ -98,8 +98,7 @@ void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     justAudioMock.install();
-    AudioPlayerService.instance;
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await AudioPlayerService.instance.ensureInitialized();
   });
 
   group('eligibility rule', () {
@@ -186,7 +185,7 @@ void main() {
         position: Duration(seconds: posSec),
         duration: Duration(milliseconds: song.duration),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await pumpEventQueue(times: 10);
     }
 
     test('fires Now Playing on start and scrobbles exactly once at 50%, '

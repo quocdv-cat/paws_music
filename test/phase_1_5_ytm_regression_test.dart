@@ -2082,9 +2082,10 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
         gateRecovery = true;
         player.simulatePlaybackStreamErrorForTest('HTTP 403 expired stream');
         // Wait for recovery resolve to enter recoveryGate
-        for (var i = 0; i < 20 && recoveryGate == null; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
+        await waitUntil(
+          () => recoveryGate != null,
+          reason: 'Expected expired stream recovery to reach gate',
+        );
         expect(recoveryGate, isNotNull);
         final recoveryToken = player.activeYtmResolveTokenForTest;
         expect(recoveryToken, isNotNull);
@@ -2111,7 +2112,7 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
             contentLength: 1000,
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await pumpEventQueue(times: 20);
 
         expect(player.currentState.currentIndex, 1);
         expect(player.currentState.currentSong?.id, track1.id);
@@ -2131,8 +2132,11 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
           (videoId, {quality = StreamQuality.high}) => slowLoadGate.future;
 
       final loadFuture = player.setQueue([_ytmSong('slow_clear_vid')]);
-      // Yield so _loadIndex attaches _activeYtmResolveToken
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Wait deterministically for _loadIndex to attach _activeYtmResolveToken
+      await waitUntil(
+        () => player.activeYtmResolveTokenForTest != null,
+        reason: 'Expected active YTM resolve token to be attached',
+      );
       final activeToken = player.activeYtmResolveTokenForTest;
       expect(activeToken, isNotNull);
       expect(activeToken!.isCancelled, isFalse);
@@ -2181,7 +2185,7 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
       final tokenA = YouTubeCancelToken();
       final futureA = backend.resolveStream('coalesce_iso_1', cancelToken: tokenA);
       final futureB = backend.resolveStream('coalesce_iso_1'); // prefetch
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await waitUntil(() => upstreamCalls == 1);
       expect(upstreamCalls, 1);
 
       tokenA.cancel();
@@ -2202,7 +2206,7 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
       // Case 2: Non-cancellable prefetch starts first, cancellable caller joins -> 0 duplicate calls
       gate = Completer<http.Response>();
       final prefetchFirst = backend.resolveStream('coalesce_iso_2');
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await waitUntil(() => upstreamCalls == 2);
       final tokenC = YouTubeCancelToken();
       final cancellableSecond = backend.resolveStream(
         'coalesce_iso_2',
@@ -2241,9 +2245,7 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
       addTearDown(() async {
         await handler.dispose();
         await player.clearQueue();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        await deleteTempDirSafely(tempDir);
       });
 
       YouTubeBackend.instance.streamResolverOverride =
@@ -2258,7 +2260,12 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
       final validLocal = _localSong('valid_sync_local');
 
       await player.playQueue([failingYtm, validLocal], startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntil(
+        () =>
+            player.currentState.lastError != null &&
+            !player.currentState.isPlaying &&
+            !handler.playbackState.value.playing,
+      );
 
       expect(player.currentState.lastError, contains('Track unavailable'));
       expect(player.currentState.isPlaying, isFalse);
@@ -2271,7 +2278,13 @@ Path params: https://rr1.googlevideo.com/videoplayback/sig/fake_path_sig/lsig/fa
       // Skip to next valid track via MediaSession handler
       await handler.skipToNext();
       await player.play();
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntil(
+        () =>
+            player.currentState.currentIndex == 1 &&
+            player.currentState.isPlaying &&
+            handler.playbackState.value.playing &&
+            handler.playbackState.value.queueIndex == 1,
+      );
 
       expect(player.currentState.currentIndex, 1);
       expect(player.currentState.currentSong?.id, validLocal.id);

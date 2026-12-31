@@ -368,8 +368,12 @@ void main() {
         expect(spyPlayer.appliedStates.last.reverb, 0.35);
         expect(countingService.saveCalls, 0);
 
-        // After 350ms, all 6 drags coalesce into a single persisted write
-        await Future<void>.delayed(const Duration(milliseconds: 350));
+        // After debounce (~300ms), all 6 drags coalesce into a single persisted write
+        await waitUntil(
+          () => countingService.saveCalls == 1,
+          timeout: const Duration(seconds: 3),
+          reason: 'Expected debounced equalizer save to complete',
+        );
         expect(countingService.saveCalls, 1);
         expect(countingService.savedStates.single.bands[0], 4.0);
         expect(countingService.savedStates.single.bassBoost, 0.5);
