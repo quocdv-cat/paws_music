@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'helpers/just_audio_test_mock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paws_music/core/animation/smooth_playback_position.dart';
@@ -77,21 +77,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          return {'id': 'test_lyrics_engine_player'};
-        }
-        return {};
-      },
-    );
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
+    JustAudioTestMock().install();
   });
 
   group('SmoothPlaybackPositionController', () {

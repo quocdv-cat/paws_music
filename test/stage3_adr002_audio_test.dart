@@ -11,6 +11,8 @@ import 'package:paws_music/core/services/music/music_library_service.dart';
 import 'package:paws_music/repositories/song_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'helpers/just_audio_test_mock.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -267,13 +269,27 @@ void main() {
       expect(service.duckEnvelopeForTest, greaterThan(0.9));
 
       // Mid-ramp check
-      await Future<void>.delayed(const Duration(milliseconds: 110));
+      await waitUntil(
+        () =>
+            service.duckEnvelopeForTest < 0.99 &&
+            service.duckEnvelopeForTest >
+                AudioPlayerService.duckedEnvelopeTarget,
+        reason: 'Duck ramp-down did not enter intermediate envelope range',
+      );
       final midDown = service.duckEnvelopeForTest;
       expect(midDown, lessThan(0.99));
       expect(midDown, greaterThan(AudioPlayerService.duckedEnvelopeTarget));
 
-      // Wait for ramp to finish (250ms total + slack)
-      await Future<void>.delayed(const Duration(milliseconds: 260));
+      // Wait for ramp to finish
+      await waitUntil(
+        () =>
+            !service.hasActiveDuckTimerForTest &&
+            (service.duckEnvelopeForTest -
+                        AudioPlayerService.duckedEnvelopeTarget)
+                    .abs() <
+                0.001,
+        reason: 'Duck ramp-down did not converge to duckedEnvelopeTarget',
+      );
       expect(service.isDuckingForTest, isTrue);
       expect(
         service.duckEnvelopeForTest,
@@ -292,12 +308,23 @@ void main() {
       expect(service.hasActiveDuckTimerForTest, isTrue);
       expect(service.duckEnvelopeForTest, lessThan(0.4));
 
-      await Future<void>.delayed(const Duration(milliseconds: 110));
+      await waitUntil(
+        () =>
+            service.duckEnvelopeForTest >
+                AudioPlayerService.duckedEnvelopeTarget &&
+            service.duckEnvelopeForTest < 0.99,
+        reason: 'Duck ramp-up did not enter intermediate envelope range',
+      );
       final midUp = service.duckEnvelopeForTest;
       expect(midUp, greaterThan(AudioPlayerService.duckedEnvelopeTarget));
       expect(midUp, lessThan(0.99));
 
-      await Future<void>.delayed(const Duration(milliseconds: 260));
+      await waitUntil(
+        () =>
+            !service.hasActiveDuckTimerForTest &&
+            (service.duckEnvelopeForTest - 1.0).abs() < 0.001,
+        reason: 'Duck ramp-up did not converge to 1.0',
+      );
       expect(service.duckEnvelopeForTest, closeTo(1.0, 0.001));
       expect(service.currentAppliedVolumeForTest, closeTo(1.0, 0.001));
       expect(service.hasActiveDuckTimerForTest, isFalse);
@@ -307,17 +334,32 @@ void main() {
       service.handleAudioInterruptionForTest(
         AudioInterruptionEvent(true, AudioInterruptionType.duck),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await waitUntil(
+        () => service.duckEnvelopeForTest < 0.95,
+        reason: 'Initial duck ramp-down did not start',
+      );
+      final afterFirstDown = service.duckEnvelopeForTest;
       // Overlap: end duck mid-ramp down
       service.handleAudioInterruptionForTest(
         AudioInterruptionEvent(false, AudioInterruptionType.duck),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await waitUntil(
+        () => service.duckEnvelopeForTest > afterFirstDown,
+        reason: 'Overlapping duck ramp-up did not start',
+      );
       // Overlap again: start duck mid-ramp up
       service.handleAudioInterruptionForTest(
         AudioInterruptionEvent(true, AudioInterruptionType.duck),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 360));
+      await waitUntil(
+        () =>
+            !service.hasActiveDuckTimerForTest &&
+            (service.duckEnvelopeForTest -
+                        AudioPlayerService.duckedEnvelopeTarget)
+                    .abs() <
+                0.001,
+        reason: 'Overlapping duck interruptions did not converge cleanly',
+      );
       expect(service.isDuckingForTest, isTrue);
       expect(service.hasActiveDuckTimerForTest, isFalse);
       expect(
@@ -351,7 +393,12 @@ void main() {
       service.handleAudioInterruptionForTest(
         AudioInterruptionEvent(true, AudioInterruptionType.duck),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await waitUntil(
+        () =>
+            service.hasActiveDuckTimerForTest &&
+            service.duckEnvelopeForTest < 1.0,
+        reason: 'Duck ramp did not begin before stop()',
+      );
       expect(service.hasActiveDuckTimerForTest, isTrue);
 
       await service.stop();

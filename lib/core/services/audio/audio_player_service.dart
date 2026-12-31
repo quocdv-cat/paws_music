@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -11,20 +10,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../models/song.dart';
 import '../diagnostics/app_logger.dart';
-import '../diagnostics/crash_reporter.dart';
 import '../youtube/sponsorblock_service.dart';
 import '../youtube/youtube_backend.dart';
 import '../youtube/youtube_music_service.dart';
 import '../youtube/youtube_stream_proxy.dart';
+import 'audio_playback_helpers.dart';
+import 'audio_player_models.dart';
 import 'equalizer_service.dart';
 import 'native_audio_effects_service.dart';
 import 'notification_artwork_resolver.dart';
 import 'replay_gain_parser.dart';
 import 'sleep_timer_service.dart';
 
-enum RepeatMode { off, all, one }
-
-enum ShuffleMode { off, on }
+export 'audio_player_models.dart';
 
 class _MissingLocalAudioFileException implements Exception {
   const _MissingLocalAudioFileException(this.filePath);
@@ -33,183 +31,6 @@ class _MissingLocalAudioFileException implements Exception {
 
   @override
   String toString() => 'FileNotFoundException: Audio file not found ($filePath)';
-}
-
-/// Immutable state for A-B section looping on the current track.
-@immutable
-class ABLoopState {
-  const ABLoopState({this.start, this.end});
-
-  final Duration? start;
-  final Duration? end;
-
-  bool get hasStart => start != null;
-  bool get isActive => start != null && end != null && end! > start!;
-
-  ABLoopState copyWith({
-    Duration? start,
-    Duration? end,
-    bool clearEnd = false,
-  }) {
-    return ABLoopState(
-      start: start ?? this.start,
-      end: clearEnd ? null : (end ?? this.end),
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ABLoopState &&
-          runtimeType == other.runtimeType &&
-          start == other.start &&
-          end == other.end;
-
-  @override
-  int get hashCode => Object.hash(start, end);
-}
-
-/// Opt-in configuration for gentle volume fade-out / fade-in transitions
-/// across track switches. Disabled by default to preserve deterministic
-/// instant track switches unless explicitly enabled by the user.
-@immutable
-class AudioCrossfadeConfig {
-  const AudioCrossfadeConfig({
-    this.enabled = false,
-    this.fadeOutDuration = const Duration(milliseconds: 450),
-    this.fadeInDuration = const Duration(milliseconds: 600),
-    this.steps = 8,
-  });
-
-  final bool enabled;
-  final Duration fadeOutDuration;
-  final Duration fadeInDuration;
-  final int steps;
-
-  Duration get clampedFadeOut =>
-      Duration(milliseconds: fadeOutDuration.inMilliseconds.clamp(0, 6000));
-
-  Duration get clampedFadeIn =>
-      Duration(milliseconds: fadeInDuration.inMilliseconds.clamp(0, 6000));
-
-  Duration get totalDuration =>
-      enabled ? clampedFadeOut + clampedFadeIn : Duration.zero;
-
-  int get clampedSteps => steps.clamp(1, 30);
-
-  factory AudioCrossfadeConfig.fromSeconds(int seconds) {
-    final clamped = seconds.clamp(0, 12);
-    if (clamped <= 0) {
-      return const AudioCrossfadeConfig(enabled: false);
-    }
-    return AudioCrossfadeConfig(
-      enabled: true,
-      fadeOutDuration: Duration(milliseconds: (clamped * 500).clamp(200, 6000)),
-      fadeInDuration: Duration(milliseconds: (clamped * 500).clamp(200, 6000)),
-      steps: (clamped * 3).clamp(6, 24),
-    );
-  }
-
-  AudioCrossfadeConfig copyWith({
-    bool? enabled,
-    Duration? fadeOutDuration,
-    Duration? fadeInDuration,
-    int? steps,
-  }) {
-    return AudioCrossfadeConfig(
-      enabled: enabled ?? this.enabled,
-      fadeOutDuration: fadeOutDuration ?? this.fadeOutDuration,
-      fadeInDuration: fadeInDuration ?? this.fadeInDuration,
-      steps: steps ?? this.steps,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) {
-    return other is AudioCrossfadeConfig &&
-        other.enabled == enabled &&
-        other.fadeOutDuration == fadeOutDuration &&
-        other.fadeInDuration == fadeInDuration &&
-        other.steps == steps;
-  }
-
-  @override
-  int get hashCode =>
-      Object.hash(enabled, fadeOutDuration, fadeInDuration, steps);
-}
-
-class PlayerStateModel {
-  const PlayerStateModel({
-    this.currentSong,
-    this.isPlaying = false,
-    this.position = Duration.zero,
-    this.duration = Duration.zero,
-    this.bufferedPosition = Duration.zero,
-    this.queue = const [],
-    this.currentIndex = 0,
-    this.shuffleMode = ShuffleMode.off,
-    this.repeatMode = RepeatMode.off,
-    this.volume = 1.0,
-    this.speed = 1.0,
-    this.pitch = 1.0,
-    this.processingState = ProcessingState.idle,
-    this.isTransitioningTrack = false,
-    this.lastError,
-  });
-
-  final Song? currentSong;
-  final bool isPlaying;
-  final Duration position;
-  final Duration duration;
-  final Duration bufferedPosition;
-  final List<Song> queue;
-  final int currentIndex;
-  final ShuffleMode shuffleMode;
-  final RepeatMode repeatMode;
-  final double volume;
-  final double speed;
-  final double pitch;
-  final ProcessingState processingState;
-  final bool isTransitioningTrack;
-  final String? lastError;
-
-  PlayerStateModel copyWith({
-    Song? currentSong,
-    bool clearCurrentSong = false,
-    bool? isPlaying,
-    Duration? position,
-    Duration? duration,
-    Duration? bufferedPosition,
-    List<Song>? queue,
-    int? currentIndex,
-    ShuffleMode? shuffleMode,
-    RepeatMode? repeatMode,
-    double? volume,
-    double? speed,
-    double? pitch,
-    ProcessingState? processingState,
-    bool? isTransitioningTrack,
-    String? lastError,
-    bool clearError = false,
-  }) {
-    return PlayerStateModel(
-      currentSong: clearCurrentSong ? null : (currentSong ?? this.currentSong),
-      isPlaying: isPlaying ?? this.isPlaying,
-      position: position ?? this.position,
-      duration: duration ?? this.duration,
-      bufferedPosition: bufferedPosition ?? this.bufferedPosition,
-      queue: queue ?? this.queue,
-      currentIndex: currentIndex ?? this.currentIndex,
-      shuffleMode: shuffleMode ?? this.shuffleMode,
-      repeatMode: repeatMode ?? this.repeatMode,
-      volume: volume ?? this.volume,
-      speed: speed ?? this.speed,
-      pitch: pitch ?? this.pitch,
-      processingState: processingState ?? this.processingState,
-      isTransitioningTrack: isTransitioningTrack ?? this.isTransitioningTrack,
-      lastError: clearError ? null : (lastError ?? this.lastError),
-    );
-  }
 }
 
 class AudioPlayerService {
@@ -745,17 +566,8 @@ class AudioPlayerService {
 
   Future<void> ensureInitialized() => _initCompleter.future;
 
-  static String _sanitizeError(Object error) {
-    final text = error.toString();
-    final scrubbed = CrashReporter.scrubSensitiveData(text);
-    return scrubbed.replaceAllMapped(
-      RegExp(
-        r'([?&](?:sig|lsig|ip|expire|token|sapisid|key|auth)=)[^&\s]+',
-        caseSensitive: false,
-      ),
-      (m) => '${m.group(1)}[REDACTED]',
-    );
-  }
+  static String _sanitizeError(Object error) =>
+      AudioPlaybackHelpers.sanitizeError(error);
 
   void setCrossfadeConfig(AudioCrossfadeConfig config) {
     _crossfadeConfig = config;
@@ -3164,48 +2976,18 @@ class AudioPlayerService {
   }
 
   ({int? prevIndex, int? nextIndex}) _resolveNeighborIndices(int activeIndex) {
-    if (_queue.length <= 1) {
-      return (prevIndex: null, nextIndex: null);
-    }
     final s = _stateController.value;
-    final isRepeatAll = s.repeatMode == RepeatMode.all;
-
-    if (s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty) {
-      final pos = _shuffledIndices.indexOf(activeIndex);
-      if (pos != -1) {
-        final prevIdx = pos > 0
-            ? _shuffledIndices[pos - 1]
-            : (isRepeatAll ? _shuffledIndices.last : null);
-        final nextIdx = pos + 1 < _shuffledIndices.length
-            ? _shuffledIndices[pos + 1]
-            : (isRepeatAll ? _shuffledIndices.first : null);
-        return (
-          prevIndex: prevIdx == activeIndex ? null : prevIdx,
-          nextIndex: nextIdx == activeIndex ? null : nextIdx,
-        );
-      }
-    }
-
-    final prevIdx = activeIndex > 0
-        ? activeIndex - 1
-        : (isRepeatAll ? _queue.length - 1 : null);
-    final nextIdx = activeIndex + 1 < _queue.length
-        ? activeIndex + 1
-        : (isRepeatAll ? 0 : null);
-    return (
-      prevIndex: prevIdx == activeIndex ? null : prevIdx,
-      nextIndex: nextIdx == activeIndex ? null : nextIdx,
+    return AudioPlaybackHelpers.resolveNeighborIndices(
+      queueLength: _queue.length,
+      activeIndex: activeIndex,
+      repeatMode: s.repeatMode,
+      shuffleMode: s.shuffleMode,
+      shuffledIndices: _shuffledIndices,
     );
   }
 
-  Uri _resolveLocalOrDirectUri(Song song) {
-    if (song.filePath.startsWith('content://') ||
-        song.filePath.startsWith('http://') ||
-        song.filePath.startsWith('https://')) {
-      return Uri.parse(song.filePath);
-    }
-    return Uri.file(song.filePath);
-  }
+  Uri _resolveLocalOrDirectUri(Song song) =>
+      AudioPlaybackHelpers.resolveLocalOrDirectUri(song);
 
   AudioSource _buildNeighborAudioSource(Song neighbor) {
     if (neighbor.filePath.startsWith('ytm://')) {
@@ -3222,97 +3004,16 @@ class AudioPlayerService {
   ({List<int> windowQueueIndices, int activeSlot, bool isContiguousLocal})
   _computeGaplessWindowPlan(int index) {
     final s = _stateController.value;
-    final useShuffleOrder =
-        s.shuffleMode == ShuffleMode.on && _shuffledIndices.isNotEmpty;
-    final order = useShuffleOrder
-        ? _shuffledIndices
-        : List<int>.generate(_queue.length, (i) => i);
-    final orderPos = useShuffleOrder ? _shuffledIndices.indexOf(index) : index;
-
-    final canCheckContiguous =
-        _gaplessPlayback &&
-        !_crossfadeConfig.enabled &&
-        _queue.length > 1 &&
-        index >= 0 &&
-        index < _queue.length &&
-        _isGaplessEligibleLocalSong(_queue[index]) &&
-        orderPos >= 0 &&
-        orderPos < order.length;
-
-    var hasAdjacentIneligible = false;
-    if (canCheckContiguous) {
-      final hasPrevIneligible =
-          orderPos > 0 &&
-          !_isGaplessEligibleLocalSong(_queue[order[orderPos - 1]]);
-      final hasNextIneligible =
-          orderPos + 1 < order.length &&
-          !_isGaplessEligibleLocalSong(_queue[order[orderPos + 1]]);
-      hasAdjacentIneligible = hasPrevIneligible || hasNextIneligible;
-    }
-
-    if (canCheckContiguous && !hasAdjacentIneligible) {
-      var runStart = orderPos;
-      while (runStart > 0 &&
-          _isGaplessEligibleLocalSong(_queue[order[runStart - 1]])) {
-        runStart--;
-      }
-      var runEnd = orderPos;
-      while (runEnd + 1 < order.length &&
-          _isGaplessEligibleLocalSong(_queue[order[runEnd + 1]])) {
-        runEnd++;
-      }
-
-      final runLength = runEnd - runStart + 1;
-      int winStart;
-      int winEnd;
-      if (runLength <= _maxGaplessWindowLength) {
-        winStart = runStart;
-        winEnd = runEnd;
-      } else {
-        winStart = orderPos - (_maxGaplessWindowLength ~/ 2);
-        winEnd = winStart + _maxGaplessWindowLength - 1;
-        if (winStart < runStart) {
-          winStart = runStart;
-          winEnd = winStart + _maxGaplessWindowLength - 1;
-        } else if (winEnd > runEnd) {
-          winEnd = runEnd;
-          winStart = winEnd - _maxGaplessWindowLength + 1;
-        }
-      }
-
-      final indices = <int>[];
-      var activeSlot = 0;
-      for (var k = winStart; k <= winEnd; k++) {
-        if (k == orderPos) {
-          activeSlot = indices.length;
-        }
-        indices.add(order[k]);
-      }
-      return (
-        windowQueueIndices: indices,
-        activeSlot: activeSlot,
-        isContiguousLocal: true,
-      );
-    }
-
-    final neighbors = _resolveNeighborIndices(index);
-    final slotIndices = <int>[];
-    if (neighbors.prevIndex != null &&
-        neighbors.prevIndex! >= 0 &&
-        neighbors.prevIndex! < _queue.length) {
-      slotIndices.add(neighbors.prevIndex!);
-    }
-    final activeSlot = slotIndices.length;
-    slotIndices.add(index);
-    if (neighbors.nextIndex != null &&
-        neighbors.nextIndex! >= 0 &&
-        neighbors.nextIndex! < _queue.length) {
-      slotIndices.add(neighbors.nextIndex!);
-    }
-    return (
-      windowQueueIndices: slotIndices,
-      activeSlot: activeSlot,
-      isContiguousLocal: false,
+    return AudioPlaybackHelpers.computeGaplessWindowPlan(
+      queue: _queue,
+      index: index,
+      repeatMode: s.repeatMode,
+      shuffleMode: s.shuffleMode,
+      shuffledIndices: _shuffledIndices,
+      gaplessPlayback: _gaplessPlayback,
+      crossfadeEnabled: _crossfadeConfig.enabled,
+      isGaplessEligible: _isGaplessEligibleLocalSong,
+      maxWindowLength: _maxGaplessWindowLength,
     );
   }
 
@@ -3904,21 +3605,19 @@ class AudioPlayerService {
   double get _activeDspHeadroomDb =>
       _pendingEqualizerState?.computeAutoHeadroomDb() ?? 0.0;
 
-  double get _activeDspHeadroomLinear {
-    final db = _activeDspHeadroomDb;
-    if (db >= 0.0 || !db.isFinite) return 1.0;
-    return math.pow(10.0, db / 20.0).toDouble().clamp(0.1, 1.0);
-  }
+  double get _activeDspHeadroomLinear =>
+      AudioPlaybackHelpers.headroomDbToLinear(_activeDspHeadroomDb);
 
-  double get _effectiveTargetPlayerVolume {
-    final rgMultiplier = _effectiveReplayGainMode == ReplayGainMode.off
-        ? 1.0
-        : _currentReplayGainMultiplier;
-    final rawCombined = _baseVolume * rgMultiplier * _activeDspHeadroomLinear;
-    final envelope = (_crossfadeEnvelope * _sleepFadeEnvelope * _duckEnvelope)
-        .clamp(0.0, 1.0);
-    return (rawCombined * envelope).clamp(0.0, 1.0);
-  }
+  double get _effectiveTargetPlayerVolume =>
+      AudioPlaybackHelpers.computeEffectivePlayerVolume(
+        baseVolume: _baseVolume,
+        replayGainMode: _effectiveReplayGainMode,
+        replayGainMultiplier: _currentReplayGainMultiplier,
+        dspHeadroomLinear: _activeDspHeadroomLinear,
+        crossfadeEnvelope: _crossfadeEnvelope,
+        sleepFadeEnvelope: _sleepFadeEnvelope,
+        duckEnvelope: _duckEnvelope,
+      );
 
   Future<void> _applyEffectiveVolumeAndLoudness() async {
     if (_isDisposed) return;
@@ -3928,23 +3627,17 @@ class AudioPlayerService {
 
   Future<void> _syncLoudnessEnhancer() async {
     if (_isDisposed) return;
-    final mode = _effectiveReplayGainMode;
-    final rawCombined =
-        _baseVolume *
-        (mode == ReplayGainMode.off ? 1.0 : _currentReplayGainMultiplier) *
-        _activeDspHeadroomLinear;
-    final baseExcessDb = (mode != ReplayGainMode.off && rawCombined > 1.005)
-        ? (20.0 * math.log(rawCombined) / math.ln10)
-              .clamp(0.0, ReplayGainParser.maxGainDb)
-              .toDouble()
-        : 0.0;
-    final fadeFactor = (_crossfadeEnvelope * _sleepFadeEnvelope * _duckEnvelope)
-        .clamp(0.0, 1.0);
-    final effectiveExcessDb = (baseExcessDb * fadeFactor)
-        .clamp(0.0, ReplayGainParser.maxGainDb)
-        .toDouble();
-    final shouldBoost = effectiveExcessDb > 0.05;
-    _lastLoudnessEnhancerDb = shouldBoost ? effectiveExcessDb : 0.0;
+    final gain = AudioPlaybackHelpers.computeLoudnessEnhancerGain(
+      baseVolume: _baseVolume,
+      replayGainMode: _effectiveReplayGainMode,
+      replayGainMultiplier: _currentReplayGainMultiplier,
+      dspHeadroomLinear: _activeDspHeadroomLinear,
+      crossfadeEnvelope: _crossfadeEnvelope,
+      sleepFadeEnvelope: _sleepFadeEnvelope,
+      duckEnvelope: _duckEnvelope,
+    );
+    final shouldBoost = gain.shouldBoost;
+    _lastLoudnessEnhancerDb = gain.targetGainDb;
     final enhancer = _androidLoudnessEnhancer;
     if (enhancer != null) {
       try {
@@ -4765,18 +4458,10 @@ class AudioPlayerService {
         await prefs.remove(_keySavedPositionMs);
         await prefs.remove(_keySavedWasPlaying);
       } else {
-        final songIds = _queue.map((s) => s.id).toList(growable: false);
-        final inlineSongs = <String, Map<String, dynamic>>{};
-        for (final song in _queue) {
-          if (_requiresInlineQueueEntry(song)) {
-            inlineSongs[song.id] = song.toJson();
-          }
-        }
-        final encoded = jsonEncode(<String, dynamic>{
-          'version': 2,
-          'songIds': songIds,
-          if (inlineSongs.isNotEmpty) 'inlineSongs': inlineSongs,
-        });
+        final encoded = AudioPlaybackHelpers.encodeQueuePayload(
+          _queue,
+          requiresInlineEntry: _requiresInlineQueueEntry,
+        );
         await prefs.setString(_keySavedQueue, encoded);
         await prefs.setInt(_keySavedIndex, _stateController.value.currentIndex);
         if (_resumePlayback) {
@@ -4805,62 +4490,15 @@ class AudioPlayerService {
       if (_hasUserInteraction || _isDisposed || _queue.isNotEmpty) return;
       final raw = prefs.getString(_keySavedQueue);
       if (raw == null || raw.isEmpty) return;
-      final decoded = jsonDecode(raw);
       final rawSavedIdx = prefs.getInt(_keySavedIndex) ?? 0;
-      var resolvedSavedIdx = rawSavedIdx;
-      final List<Song> list;
-      if (decoded is List<dynamic>) {
-        list = decoded
-            .map((e) => Song.fromJson(e as Map<String, dynamic>))
-            .toList();
-      } else if (decoded is Map<String, dynamic>) {
-        final songIds = (decoded['songIds'] as List<dynamic>? ?? const [])
-            .whereType<String>()
-            .toList(growable: false);
-        if (songIds.isEmpty) return;
-        final inlineMap = <String, Song>{};
-        final rawInline = decoded['inlineSongs'];
-        if (rawInline is Map<String, dynamic>) {
-          for (final entry in rawInline.entries) {
-            final value = entry.value;
-            if (value is Map<String, dynamic>) {
-              try {
-                inlineMap[entry.key] = Song.fromJson(value);
-              } catch (_) {}
-            }
-          }
-        }
-        final missingIds = songIds
-            .where((id) => !inlineMap.containsKey(id))
-            .toSet()
-            .toList(growable: false);
-        if (missingIds.isNotEmpty && queueSongHydrator == null) {
-          // Defer compact v2 hydration until App._runStartupTasks wires
-          // queueSongHydrator so cold launches never silently drop the queue.
-          return;
-        }
-        var hydratedMap = const <String, Song>{};
-        if (missingIds.isNotEmpty && queueSongHydrator != null) {
-          try {
-            hydratedMap = await queueSongHydrator!(missingIds);
-          } catch (_) {}
-        }
-        list = <Song>[];
-        var mappedIdx = 0;
-        for (var i = 0; i < songIds.length; i++) {
-          final id = songIds[i];
-          final song = inlineMap[id] ?? hydratedMap[id];
-          if (song != null) {
-            if (i <= rawSavedIdx) {
-              mappedIdx = list.length;
-            }
-            list.add(song);
-          }
-        }
-        resolvedSavedIdx = mappedIdx;
-      } else {
-        return;
-      }
+      final payload = await AudioPlaybackHelpers.decodeQueuePayload(
+        raw,
+        rawSavedIndex: rawSavedIdx,
+        hydrator: queueSongHydrator,
+      );
+      if (payload == null) return;
+      final list = payload.songs;
+      final resolvedSavedIdx = payload.savedIndex;
       if (list.isEmpty ||
           _hasUserInteraction ||
           _isDisposed ||

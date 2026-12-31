@@ -1,6 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'helpers/just_audio_test_mock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -67,18 +67,7 @@ void main() {
   }
 
   setUpAll(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.just_audio.methods'), (call) async {
-      if (call.method == 'init') {
-        return {'id': 'test_player'};
-      }
-      return {};
-    });
-
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('com.ryanheise.audio_session'), (call) async {
-      return null;
-    });
+    JustAudioTestMock().install();
   });
 
   setUp(() {

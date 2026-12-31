@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart' hide RepeatMode;
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -20,6 +19,8 @@ import 'package:paws_music/providers/advanced_features_provider.dart';
 import 'package:paws_music/providers/database_provider.dart';
 import 'package:paws_music/screens/settings/settings_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'helpers/just_audio_test_mock.dart';
 
 Song _makeLocalSong(int idx, {String? filePath, int durationMs = 180000}) {
   final path = filePath ?? '/storage/emulated/0/Music/p2_track_$idx.flac';
@@ -224,149 +225,13 @@ Uint8List _buildM4aWithFreeformTags(
   return out.toBytes();
 }
 
-class _P2JustAudioMock {
-  final List<({String playerId, String method, dynamic args})> calls = [];
-  final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
-  final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
-  final List<String> playerIds = [];
-  final List<double> volumeHistory = [];
-  int currentPlayerIndex = 0;
-
-  void install() {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final playerId = args['id'] as String;
-          playerIds.add(playerId);
-          _registerPlayer(playerId);
-          return null;
-        }
-        return {};
-      },
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
-  }
-
-  void _registerPlayer(String playerId) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.just_audio.methods.$playerId'),
-      (call) async {
-        calls.add((playerId: playerId, method: call.method, args: call.arguments));
-        switch (call.method) {
-          case 'load':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            currentPlayerIndex = (args?['initialIndex'] as int?) ?? 0;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              durationMicros: const Duration(seconds: 10).inMicroseconds,
-              currentIndex: currentPlayerIndex,
-            );
-            return {'duration': const Duration(seconds: 10).inMicroseconds};
-          case 'play':
-            try {
-              _dataSinks[playerId]?.success({'playing': true});
-            } catch (_) {}
-            return {};
-          case 'pause':
-            try {
-              _dataSinks[playerId]?.success({'playing': false});
-            } catch (_) {}
-            return {};
-          case 'stop':
-            try {
-              _dataSinks[playerId]?.success({'playing': false});
-            } catch (_) {}
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 0,
-              updatePositionMicros: 0,
-              currentIndex: currentPlayerIndex,
-            );
-            return {};
-          case 'setVolume':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final vol = (args?['volume'] as num?)?.toDouble();
-            if (vol != null) volumeHistory.add(vol);
-            return {};
-          case 'seek':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final posMicros = (args?['position'] as int?) ?? 0;
-            final idx = (args?['index'] as int?) ?? currentPlayerIndex;
-            currentPlayerIndex = idx;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              updatePositionMicros: posMicros,
-              durationMicros: const Duration(seconds: 10).inMicroseconds,
-              currentIndex: idx,
-            );
-            return {};
-          default:
-            return {};
-        }
-      },
-    );
-
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.events.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _eventSinks[playerId] = events,
-        onCancel: (_) => _eventSinks.remove(playerId),
-      ),
-    );
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.data.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _dataSinks[playerId] = events,
-        onCancel: (_) => _dataSinks.remove(playerId),
-      ),
-    );
-  }
-
-  void emitPlaybackEvent(
-    String playerId, {
-    int processingStateIndex = 3,
-    int updatePositionMicros = 0,
-    int? durationMicros,
-    int? currentIndex,
-  }) {
-    if (currentIndex != null) {
-      currentPlayerIndex = currentIndex;
-    }
-    try {
-      _eventSinks[playerId]?.success({
-        'processingState': processingStateIndex,
-        'updateTime': DateTime.now().millisecondsSinceEpoch,
-        'updatePosition': updatePositionMicros,
-        'bufferedPosition': 0,
-        'duration': durationMicros,
-        'icyMetadata': null,
-        'currentIndex': currentIndex,
-        'androidAudioSessionId': 1,
-      });
-    } catch (_) {}
-  }
-
-  void clear() {
-    calls.clear();
-    volumeHistory.clear();
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  final mockJustAudio = _P2JustAudioMock();
+  final mockJustAudio = JustAudioTestMock(
+    defaultLoadDuration: const Duration(seconds: 10),
+    respectInitialIndex: true,
+  );
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -550,7 +415,7 @@ void main() {
       await service.setVolume(1.0);
       service.clearReplayGainCachesForTest();
       await service.clearQueue();
-      mockJustAudio.clear();
+      mockJustAudio.clearCalls();
     });
 
     test('applies ReplayGain track/album gain from local FLAC and YTM loudnessDb', () async {
@@ -613,7 +478,7 @@ void main() {
     });
 
     test('triggers true end-of-track crossfade near duration end and resets cleanly on pause/seek', () async {
-      final songs = [_makeLocalSong(0), _makeLocalSong(1)];
+      final songs = [_makeLocalSong(0), _makeLocalSong(1), _makeLocalSong(2)];
       service.setCrossfadeConfig(
         const AudioCrossfadeConfig(
           enabled: true,
@@ -624,10 +489,13 @@ void main() {
       );
 
       await service.playQueueForced(songs, startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await waitUntil(
+        () => service.currentState.isPlaying,
+        reason: 'Crossfade initial playback did not start',
+      );
 
       final playerId = mockJustAudio.playerIds.last;
-      mockJustAudio.clear();
+      mockJustAudio.clearCalls();
 
       // Emit position 40ms before end of 10s track (within 60ms fadeOutDuration)
       mockJustAudio.emitPlaybackEvent(
@@ -637,7 +505,14 @@ void main() {
         updatePositionMicros: const Duration(milliseconds: 9955).inMicroseconds,
       );
 
-      await Future<void>.delayed(const Duration(milliseconds: 220));
+      await waitUntil(
+        () =>
+            service.currentState.currentIndex == 1 &&
+            service.currentState.currentSong?.id == 'p2_local_1' &&
+            !service.isEndOfTrackCrossfading &&
+            (service.crossfadeEnvelopeForTest - 1.0).abs() <= 0.01,
+        reason: 'Crossfade transition to p2_local_1 did not finish',
+      );
 
       expect(service.currentState.currentIndex, 1);
       expect(service.currentState.currentSong?.id, 'p2_local_1');
@@ -647,14 +522,29 @@ void main() {
       expect(mockJustAudio.volumeHistory.any((v) => v < 0.8), isTrue);
 
       // Now verify seek/pause cancels active crossfade cleanly and restores envelope
+      service.setCrossfadeConfig(
+        const AudioCrossfadeConfig(
+          enabled: true,
+          fadeOutDuration: Duration(milliseconds: 300),
+          fadeInDuration: Duration(milliseconds: 150),
+          steps: 6,
+        ),
+      );
       final activePlayerId = mockJustAudio.playerIds.last;
       mockJustAudio.emitPlaybackEvent(
         activePlayerId,
         processingStateIndex: 3,
         durationMicros: const Duration(seconds: 10).inMicroseconds,
-        updatePositionMicros: const Duration(milliseconds: 9955).inMicroseconds,
+        updatePositionMicros: const Duration(milliseconds: 9800).inMicroseconds,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      service.triggerEndOfTrackCrossfadeCheckForTest(
+        const Duration(milliseconds: 9800),
+        const Duration(seconds: 10),
+      );
+      await waitUntil(
+        () => service.isEndOfTrackCrossfading,
+        reason: 'Second crossfade did not start before pause()',
+      );
       await service.pause();
       expect(service.isEndOfTrackCrossfading, isFalse);
       expect(service.crossfadeEnvelopeForTest, 1.0);
@@ -672,7 +562,10 @@ void main() {
       );
       await service.setRepeatMode(RepeatMode.one);
       await service.playQueueForced(songs, startIndex: 0);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await waitUntil(
+        () => service.currentState.isPlaying,
+        reason: 'RepeatMode.one playback did not start',
+      );
 
       final playerId = mockJustAudio.playerIds.last;
       mockJustAudio.emitPlaybackEvent(
@@ -714,12 +607,17 @@ void main() {
         processingStateIndex: 4, // ProcessingState.completed
       );
       unawaited(service.next());
-      await Future<void>.delayed(Duration.zero);
+      await pumpEventQueue(times: 10);
 
       expect(resolverCalls, 1);
 
       resolverCompleter.complete([dupSeed, rec1, rec1Dup, rec2]);
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await waitUntil(
+        () =>
+            service.currentState.queue.length == 3 &&
+            service.currentState.currentSong?.id == rec1.id,
+        reason: 'Smart Queue results did not apply to player queue',
+      );
 
       expect(service.currentState.queue.map((s) => s.id).toList(), [
         seed.id,
@@ -754,13 +652,16 @@ void main() {
       expect(updated.crossfadeSeconds, 6);
       expect(updated.smartQueueEnabled, isTrue);
 
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue(times: 10);
 
       // Verify restored in a fresh ProviderContainer
       final container2 = ProviderContainer();
       addTearDown(container2.dispose);
       container2.read(advancedPlaybackSettingsProvider);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await waitUntil(
+        () => container2.read(advancedPlaybackSettingsProvider).smartQueueEnabled,
+        reason: 'AdvancedPlaybackNotifier did not restore persisted settings',
+      );
 
       final restored = container2.read(advancedPlaybackSettingsProvider);
       expect(restored.replayGainMode, ReplayGainMode.album);

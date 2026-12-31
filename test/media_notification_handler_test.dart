@@ -17,6 +17,8 @@ import 'package:paws_music/core/services/youtube/youtube_music_service.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'helpers/just_audio_test_mock.dart';
+
 Song _makeLocalSong(
   int idx, {
   String? artworkPath,
@@ -79,165 +81,21 @@ Song _makeYtmSong(
   );
 }
 
-class _MediaJustAudioMock {
-  final Map<String, MockStreamHandlerEventSink> _eventSinks = {};
-  final Map<String, MockStreamHandlerEventSink> _dataSinks = {};
-  final List<String> playerIds = [];
-  int currentPlayerIndex = 0;
-  Completer<void>? pendingLoadCompleter;
-  bool emitLoadingOnLoad = false;
-
-  void install() {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.just_audio.methods'),
-      (call) async {
-        if (call.method == 'init') {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final playerId = args['id'] as String;
-          playerIds.add(playerId);
-          _registerPlayer(playerId);
-          return null;
-        }
-        return {};
-      },
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('com.ryanheise.audio_session'),
-      (call) async => null,
-    );
-  }
-
-  void _registerPlayer(String playerId) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      MethodChannel('com.ryanheise.just_audio.methods.$playerId'),
-      (call) async {
-        switch (call.method) {
-          case 'load':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            currentPlayerIndex = (args?['initialIndex'] as int?) ?? 0;
-            if (emitLoadingOnLoad) {
-              emitPlaybackEvent(
-                playerId,
-                processingStateIndex: 1, // ProcessingState.loading
-                currentIndex: currentPlayerIndex,
-              );
-            }
-            final loadGate = pendingLoadCompleter;
-            if (loadGate != null) {
-              await loadGate.future;
-            }
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              durationMicros: const Duration(minutes: 3).inMicroseconds,
-              currentIndex: currentPlayerIndex,
-            );
-            return {'duration': const Duration(minutes: 3).inMicroseconds};
-          case 'play':
-            _dataSinks[playerId]?.success({'playing': true});
-            return {};
-          case 'pause':
-            _dataSinks[playerId]?.success({'playing': false});
-            return {};
-          case 'stop':
-            _dataSinks[playerId]?.success({'playing': false});
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 0,
-              updatePositionMicros: 0,
-              currentIndex: currentPlayerIndex,
-            );
-            return {};
-          case 'seek':
-            final args = call.arguments as Map<dynamic, dynamic>?;
-            final posMicros = (args?['position'] as int?) ?? 0;
-            final idx = (args?['index'] as int?) ?? currentPlayerIndex;
-            currentPlayerIndex = idx;
-            emitPlaybackEvent(
-              playerId,
-              processingStateIndex: 3,
-              updatePositionMicros: posMicros,
-              durationMicros: const Duration(minutes: 3).inMicroseconds,
-              currentIndex: idx,
-            );
-            return {};
-          default:
-            return {};
-        }
-      },
-    );
-
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.events.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _eventSinks[playerId] = events,
-        onCancel: (_) => _eventSinks.remove(playerId),
-      ),
-    );
-    messenger.setMockStreamHandler(
-      EventChannel('com.ryanheise.just_audio.data.$playerId'),
-      MockStreamHandler.inline(
-        onListen: (_, events) => _dataSinks[playerId] = events,
-        onCancel: (_) => _dataSinks.remove(playerId),
-      ),
-    );
-  }
-
-  void emitPosition(Duration pos) {
-    if (playerIds.isEmpty) return;
-    emitPlaybackEvent(
-      playerIds.last,
-      processingStateIndex: 3,
-      updatePositionMicros: pos.inMicroseconds,
-      durationMicros: const Duration(minutes: 3).inMicroseconds,
-      currentIndex: currentPlayerIndex,
-    );
-  }
-
-  void emitPlaybackEvent(
-    String playerId, {
-    required int processingStateIndex,
-    int updatePositionMicros = 0,
-    int bufferedPositionMicros = 30000000,
-    int? durationMicros,
-    int? currentIndex,
-  }) {
-    _eventSinks[playerId]?.success({
-      'processingState': processingStateIndex,
-      'updatePosition': updatePositionMicros,
-      'updateTime': DateTime.now().millisecondsSinceEpoch,
-      'bufferedPosition': bufferedPositionMicros,
-      'duration': durationMicros,
-      'currentIndex': currentIndex,
-    });
-  }
-}
-
 Future<void> _waitUntil(
   bool Function() predicate, {
   Duration timeout = const Duration(seconds: 3),
   Duration poll = const Duration(milliseconds: 10),
   String? reason,
-}) async {
-  final deadline = DateTime.now().add(timeout);
-  while (!predicate()) {
-    if (DateTime.now().isAfter(deadline)) {
-      fail(reason ?? 'Timed out waiting for async test condition after $timeout');
-    }
-    await pumpEventQueue(times: 5);
-    if (predicate()) break;
-    await Future<void>.delayed(poll);
-  }
-}
+}) =>
+    waitUntil(predicate, timeout: timeout, poll: poll, reason: reason);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  final mockJustAudio = _MediaJustAudioMock();
+  final mockJustAudio = JustAudioTestMock(
+    respectInitialIndex: true,
+    defaultBufferedPositionMicros: 30000000,
+  );
   late Directory tempDir;
 
   setUpAll(() {
