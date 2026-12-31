@@ -143,17 +143,35 @@ android {
 // Unify versionCode across universal and split-ABI APKs so users can upgrade
 // seamlessly between split-ABI and universal/OTA APKs without hitting
 // INSTALL_FAILED_VERSION_DOWNGRADE (ADR-001: GitHub Releases + OTA only).
-@Suppress("DEPRECATION")
-(extensions.findByName("android") as? com.android.build.gradle.AbstractAppExtension)
-    ?.applicationVariants
-    ?.configureEach {
-        val unifiedVersionCode = mergedFlavor.versionCode ?: flutter.versionCode
-        outputs.forEach { output ->
-            (output as? com.android.build.gradle.api.ApkVariantOutput)?.let { apkOutput ->
-                apkOutput.versionCodeOverride = unifiedVersionCode
+var variantPropertiesLocked = false
+gradle.projectsEvaluated {
+    variantPropertiesLocked = true
+}
+androidComponents {
+    onVariants { variant ->
+        val unifiedVersionCode = android.defaultConfig.versionCode ?: flutter.versionCode
+        variant.outputs.forEach { output ->
+            output.versionCode.set(unifiedVersionCode)
+        }
+        // Flutter's Gradle plugin (FlutterPlugin.kt) still runs a legacy
+        // variant API callback AFTER AGP's `androidComponents.onVariants`,
+        // applying per-ABI versionCode offsets (+1000/+2000/+4000) under
+        // `--split-per-abi` and then realizing `compileFlutterBuild<Variant>`
+        // before AGP calls `finalizeAllVariants()`. Re-applying
+        // `output.versionCode` inside that task's `configureEach` runs strictly
+        // between Flutter's legacy override and AGP's property lock using only
+        // AGP's VariantOutput.versionCode Property API (zero deprecated AGP APIs).
+        val flutterCompileTaskName =
+            "compileFlutterBuild${variant.name.replaceFirstChar { it.uppercaseChar() }}"
+        tasks.matching { it.name == flutterCompileTaskName }.configureEach {
+            if (!variantPropertiesLocked) {
+                variant.outputs.forEach { output ->
+                    output.versionCode.set(unifiedVersionCode)
+                }
             }
         }
     }
+}
 
 if (!hasReleaseSigningConfig) {
     val appProjectPath = path
