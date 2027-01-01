@@ -1,9 +1,9 @@
 # In-App OTA Update & Signing Key Governance Guide — Pawse
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))<br />
-**Brand / Repository:** **Pawse** (formerly *Paws Music*; transitioning `quocdv-cat/paws_music` -> `quocdv-cat/pawse`)<br />
-**Current Version:** `2.0.9+4030` (`OTA Stage 2 Active`, GitHub Release **`Pawse v2.0.9`**, tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050))<br />
-**Distribution Channel:** GitHub Releases (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
+**Brand / Repository:** **Pawse** ([`quocdv-cat/pawse`](https://github.com/quocdv-cat/pawse), formerly *Paws Music* / `quocdv-cat/paws_music`)<br />
+**Current Version:** `2.1.0+4031` (Phase A repo cutover; latest published OTA baseline **`Pawse v2.0.9+4030`**, tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/pawse/actions/runs/52962182050))<br />
+**Distribution Channel:** [GitHub Releases](https://github.com/quocdv-cat/pawse/releases) (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
 
@@ -24,11 +24,12 @@ flowchart LR
 1. **Fail-Closed Dual-Repo HTTPS Allowlist & Redirect Checks (`UpdateManifest.isValidUpdateUrl`):**
    - Only `HTTPS` on default port (`443`) without `userInfo`, blocked URL shorteners, path traversal (`..`, `%2e`, `%2f`, `\`), or control characters.
    - Allowed hosts: `github.com` and `raw.githubusercontent.com` strictly scoped to `UpdateManifest.allowedRepoPathPrefixes` (`/quocdv-cat/pawse/` and `/quocdv-cat/paws_music/`), `api.github.com` strictly scoped to `UpdateManifest.allowedApiRepoPathPrefixes` (`/repos/quocdv-cat/pawse/` and `/repos/quocdv-cat/paws_music/`), `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
-   - Trailing slashes on every repository prefix prevent prefix-confusion attacks (`pawse-evil`, `paws_music_evil`), and every HTTP redirect (`301`/`302`/`303`/`307`/`308`, up to `maxRedirects = 5`, loop-checked) is re-validated against the same allowlist before following—enabling `quocdv-cat/paws_music` -> `301 quocdv-cat/pawse` -> `302 release-assets.githubusercontent.com` seamlessly once the repository is renamed.
-2. **Release-Mode Hardening & 404-Only Repo Migration Fallback (`kReleaseMode == true`):**
+   - Trailing slashes on every repository prefix prevent prefix-confusion attacks (`pawse-evil`, `paws_music_evil`), and every HTTP redirect (`301`/`302`/`303`/`307`/`308`, up to `maxRedirects = 5`, loop-checked) is re-validated against the same allowlist before following—enabling legacy `v2.0.9+4030` clients to follow `quocdv-cat/paws_music` -> `301 quocdv-cat/pawse` -> `302 release-assets.githubusercontent.com` seamlessly after the repository rename.
+2. **Release-Mode Hardening (`kReleaseMode == true`):**
    - Manifest URL is locked to `AppUpdateService.defaultManifestUrl`:
-     `https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json`
-   - Strictly when fetching the default manifest URL without an override and the server returns **HTTP 404 (`UpdateErrorType.manifestNotFound`)**, `AppUpdateService.fetchManifest()` retries `AppUpdateService.migratedManifestUrl` (`https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json`) with full redirect, schema, expiry, and Ed25519 verification. It **never** falls back on `invalidManifest` (tampered/unsigned/expired), `invalidDownloadUrl`, `noInternet`, `timeout`, HTTP `5xx`, or custom `urlOverride`/debug URLs.
+     `https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json`
+   - As of `v2.1.0+4031` (post-rename cutover), `AppUpdateService.fetchManifest()` queries `quocdv-cat/pawse` directly and **fails closed** on HTTP 404 (`UpdateErrorType.manifestNotFound`), invalid/expired/tampered signatures, network errors, and disallowed redirects—with **no fallback** to the retired `quocdv-cat/paws_music` slug.
+   - Both `/quocdv-cat/pawse/` and `/quocdv-cat/paws_music/` remain in `UpdateManifest.allowedRepoPathPrefixes` (and `/repos/...` in `allowedApiRepoPathPrefixes`) for backward compatibility with Bridge Release `v2.0.9+4030` and historical release redirects.
    - `requireManifestSignature` is forced `true`.
    - `appUpdateServiceProvider` (`lib/providers/update_provider.dart`) sets `requireExpiresAt: true`.
    - `OtaKeyRing.production()` ignores `--dart-define` override keys when `bool.fromEnvironment('dart.vm.product')` is `true`, trusting only compiled `OtaKeyRing.pinnedProductionKeys`.
@@ -38,7 +39,7 @@ flowchart LR
    - Manifests expire at `expiresAt` (`<= releaseDate + 90 days`).
 
 > [!IMPORTANT]
-> **Bridge Release Requirement Before `gh repo rename pawse`:** Installed `<= v2.0.8+4029` binaries only allowlist `/quocdv-cat/paws_music/`. Renaming the GitHub repository immediately would cause `github.com/quocdv-cat/paws_music/releases/download/...` to respond with `301 -> github.com/quocdv-cat/pawse/...`, which `v2.0.8+4029` rejects fail-closed with `invalidDownloadUrl`. Bridge Release **`Pawse v2.0.9+4030`** (tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/paws_music/actions/runs/52962182050)) ships this dual-repo allowlist while the repo remains `quocdv-cat/paws_music`; run `gh repo rename pawse` only after devices have upgraded (never recreate `quocdv-cat/paws_music` afterward), and then flip `defaultManifestUrl` to `quocdv-cat/pawse` in the subsequent post-rename release (`v2.1.0+4031`).
+> **Repository Rename Completed (`quocdv-cat/paws_music` -> `quocdv-cat/pawse`):** Bridge Release **`Pawse v2.0.9+4030`** (tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/pawse/actions/runs/52962182050)) shipped the dual-repo allowlist and 404-only migration fallback prior to the rename so `v2.0.9+4030` clients seamlessly follow `quocdv-cat/paws_music` -> `quocdv-cat/pawse` (`301`) and upgrade to `v2.1.0+4031`. Starting with **`v2.1.0+4031`**, `AppUpdateService.defaultManifestUrl` points directly to `quocdv-cat/pawse` while retaining the dual-repo allowlist. Do **not** recreate `quocdv-cat/paws_music` so GitHub's built-in redirect remains active for older installs; devices still on `<= v2.0.8+4029` must install a `Pawse v2.0.9+` APK directly from [GitHub Releases](https://github.com/quocdv-cat/pawse/releases) once to adopt the `quocdv-cat/pawse` allowlist.
 
 ---
 
@@ -57,7 +58,7 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Pawse is 
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `Pawse v2.0.9+4030` structure, `Android Release` `#52962182050`; values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (live `Pawse v2.0.9+4030` baseline, `Android Release` `#52962182050`; Phase B of `v2.1.0+4031` will update `downloadUrl` directly to `https://github.com/quocdv-cat/pawse/releases/download/...`, and values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
