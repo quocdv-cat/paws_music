@@ -87,8 +87,8 @@ void main() {
 
     test('AppRoutes defines ytmPlaylist and AppConstants defines appVersion', () {
       expect(AppRoutes.ytmPlaylist, '/ytm-playlist');
-      expect(AppConstants.appVersion, '2.0.9');
-      expect(AppConstants.appBuildNumber, 4030);
+      expect(AppConstants.appVersion, '2.1.0');
+      expect(AppConstants.appBuildNumber, 4031);
     });
 
     testWidgets('AppRouter ytmPlaylist route handles null extra safely',

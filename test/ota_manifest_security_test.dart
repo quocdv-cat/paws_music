@@ -1004,8 +1004,7 @@ void main() {
       }
 
       // Redirect loop A -> B -> A across allowed URLs -> downloadFailed
-      const urlA =
-          'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json';
+      const urlA = AppUpdateService.defaultManifestUrl;
       const urlB =
           'https://objects.githubusercontent.com/github-production-release-asset/manifest-b.json';
 
@@ -1701,10 +1700,6 @@ void main() {
       );
       expect(
         AppUpdateService.defaultManifestUrl,
-        'https://raw.githubusercontent.com/quocdv-cat/paws_music/main/update/manifest.json',
-      );
-      expect(
-        AppUpdateService.migratedManifestUrl,
         'https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json',
       );
       for (final validUrl in const [
@@ -1744,27 +1739,24 @@ void main() {
       }
     });
 
-    test('fetchManifest falls back to migratedManifestUrl strictly on HTTP 404 for default URL only', () async {
+    test('fetchManifest targets quocdv-cat/pawse directly and fails closed on HTTP 404 and non-404 errors without falling back to retired paws_music slug', () async {
       final pawseBundle = await signManifest(
         unsignedJson: baseUnsignedManifest(
-          versionCode: 4030,
-          versionName: '2.0.9',
+          versionCode: 4031,
+          versionName: '2.1.0',
           downloadUrl:
-              'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+              'https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk',
         ),
-        keyId: 'pawse-fallback-key',
+        keyId: 'pawse-direct-key',
       );
 
-      // 1) Default paws_music returns 404 -> falls back to pawse (200 signed) -> succeeds
-      final fallbackRequests = <String>[];
-      final fallbackSvc = AppUpdateService(
+      // 1) Default fetchManifest hits quocdv-cat/pawse directly and succeeds
+      final directRequests = <String>[];
+      final directSvc = AppUpdateService(
         clientFactory: () => MockClient((request) async {
           final url = request.url.toString();
-          fallbackRequests.add(url);
+          directRequests.add(url);
           if (url == AppUpdateService.defaultManifestUrl) {
-            return http.Response('Not Found', 404);
-          }
-          if (url == AppUpdateService.migratedManifestUrl) {
             return http.Response(jsonEncode(pawseBundle.signedMap), 200);
           }
           return http.Response('Unexpected URL', 500);
@@ -1775,18 +1767,44 @@ void main() {
         clock: () => fixedNow,
       );
 
-      final fallbackManifest = await fallbackSvc.fetchManifest();
-      expect(fallbackManifest.versionCode, 4030);
+      final directManifest = await directSvc.fetchManifest();
+      expect(directManifest.versionCode, 4031);
       expect(
-        fallbackManifest.downloadUrl,
-        'https://github.com/quocdv-cat/pawse/releases/download/v2.0.9/app-release.apk',
+        directManifest.downloadUrl,
+        'https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk',
       );
-      expect(fallbackRequests, [
-        AppUpdateService.defaultManifestUrl,
-        AppUpdateService.migratedManifestUrl,
-      ]);
+      expect(directRequests, [AppUpdateService.defaultManifestUrl]);
 
-      // 2) Default paws_music returns 200 with invalid signature -> fails closed with 0 requests to pawse
+      // 2) HTTP 404 on default quocdv-cat/pawse URL fails closed without hitting retired paws_music slug
+      final notFoundRequests = <String>[];
+      final notFoundSvc = AppUpdateService(
+        clientFactory: () => MockClient((request) async {
+          notFoundRequests.add(request.url.toString());
+          return http.Response('Not Found', 404);
+        }),
+        bridge: _SecurityFakeAndroidUpdateBridge(),
+        cacheDirProvider: () async => tempDir,
+        signatureVerifier: pawseBundle.verifier.asVerifier(),
+        clock: () => fixedNow,
+      );
+
+      await expectLater(
+        notFoundSvc.fetchManifest(),
+        throwsA(
+          isA<AppUpdateException>().having(
+            (e) => e.type,
+            'type',
+            UpdateErrorType.manifestNotFound,
+          ),
+        ),
+      );
+      expect(notFoundRequests, [AppUpdateService.defaultManifestUrl]);
+      expect(
+        notFoundRequests.any((url) => url.contains('/quocdv-cat/paws_music/')),
+        isFalse,
+      );
+
+      // 3) Default quocdv-cat/pawse returns 200 with invalid signature -> fails closed with single request
       final tamperedMap = Map<String, dynamic>.from(pawseBundle.signedMap)
         ..['versionName'] = '9.9.9';
       final invalidSigRequests = <String>[];
@@ -1813,7 +1831,7 @@ void main() {
       );
       expect(invalidSigRequests, [AppUpdateService.defaultManifestUrl]);
 
-      // 3) Explicit urlOverride returning 404 must NEVER fall back to migratedManifestUrl
+      // 4) Explicit urlOverride returning 404 fails closed with single request
       final overrideRequests = <String>[];
       final overrideSvc = AppUpdateService(
         clientFactory: () => MockClient((request) async {
@@ -1840,7 +1858,7 @@ void main() {
       );
       expect(overrideRequests, [AppUpdateService.defaultManifestUrl]);
 
-      // 4) Non-404 errors (HTTP 502, SocketException, TimeoutException, disallowed redirect) must NOT fall back to pawse
+      // 5) Non-404 errors (HTTP 502, SocketException, TimeoutException, disallowed redirect) fail closed cleanly
       final errorRequests = <String>[];
       final serverErrSvc = AppUpdateService(
         clientFactory: () => MockClient((request) async {
@@ -1922,7 +1940,7 @@ void main() {
             302,
             headers: {
               'location':
-                  'https://github.com/quocdv-cat/pawse-evil/releases/download/v2.0.9/app-release.apk',
+                  'https://github.com/quocdv-cat/pawse-evil/releases/download/v2.1.0/app-release.apk',
             },
           );
         }),
@@ -1944,9 +1962,9 @@ void main() {
       );
       expect(badRedirectRequests, [AppUpdateService.defaultManifestUrl]);
 
-      // 5) Custom non-default manifest URL saved via setManifestUrl returning 404 must NOT fall back to pawse
+      // 6) Custom non-default manifest URL saved via setManifestUrl returning 404 fails closed cleanly
       const customManifestUrl =
-          'https://raw.githubusercontent.com/quocdv-cat/paws_music/staging/update/manifest.json';
+          'https://raw.githubusercontent.com/quocdv-cat/pawse/staging/update/manifest.json';
       final customPrefRequests = <String>[];
       final customPrefSvc = AppUpdateService(
         clientFactory: () => MockClient((request) async {
