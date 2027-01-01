@@ -10,6 +10,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.1.1+4032] — 2027-01-01
+
+**Release Prep (`Phase A`):** Release preparation for **`Pawse v2.1.1+4032`** (`versionName = 2.1.1`, `versionCode = 4032`) on **`quocdv-cat/pawse`**. **Verified CI Baseline (`0b8eae7`):** `Android CI` [`#53114973009`](https://github.com/quocdv-cat/pawse/actions/runs/53114973009) (`988` Flutter tests, `73.28%` coverage, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#53114972980`](https://github.com/quocdv-cat/pawse/actions/runs/53114972980) (`9/9`), `Production Docs Policy` [`#53114973063`](https://github.com/quocdv-cat/pawse/actions/runs/53114973063). CI Release APK metadata (`app-release.apk` size/SHA-256) and Ed25519-signed [`update/manifest.json`](update/manifest.json) will be synchronized in **Phase B** after `Android Release` publishes **`Pawse v2.1.1`**.
+
+### Added & Fixed
+- **YTM Playlist Pagination (>400 Tracks) & `Low G` RD Mix Fallback ([PR #45](https://github.com/quocdv-cat/pawse/pull/45)):**
+  - Hardened `parsePlaylistTracksPage` with shelf-scoped parsing (`appendContinuationItemsAction`), blocking Suggestions/Related `sectionListContinuation` leaks and removing `musicTwoRowItemRenderer` false positives, raised `maxPages = 50` (~5,000 tracks), upgraded `PlaylistStampCache` (`v2|` + `isComplete` + `forceRefresh` bypass), and added `/youtubei/v1/next` (`maxRadioPages = 2`) fallback for `RD*` mixes and radios.
+- **Delete Playlist (YTM & Local) with Two-Layer Protection ([PR #45](https://github.com/quocdv-cat/pawse/pull/45)):**
+  - Added `isProtectedSystemPlaylistId` / `canDeleteYtmPlaylist` blocking system/auto playlists (`LM`, `SE`, `RD*`, `MPRE*`, `OLAK5uy_*`) in both UI and pre-HTTP `deletePlaylist`, unified post-delete cleanup (`SpotifySyncStore` + `PinnedPlaylistIdsNotifier.unpin`), and wired deletion across 4 bilingual EN/VI UI entry points.
+- **Playlist Detail Info Popup & Liquid Glass Modal Suite ([PR #45](https://github.com/quocdv-cat/pawse/pull/45)):**
+  - Added shared `lib/widgets/playlist_glass_dialogs.dart` powering the Playlist Detail Info popup (Hero Header tap / `...` menu), Options dialog, Track sheet, Rename/Edit/Delete dialogs, and Library long-press sheet, 100% Phase 2.2 `#9` compliant across Light/Dark/OLED (`<= 1` `BackdropFilter`/modal, `0` when Glass OFF or `reduceMotion`).
+- **Spotify YTM Rate-Limit Handling (`QA-V210-P2-01`) ([PR #45](https://github.com/quocdv-cat/pawse/pull/45)):**
+  - Added `YtmRateLimitException` distinguishing HTTP `429`/`503`/`RESOURCE_EXHAUSTED` from genuine `notFound`, preserving throttled tracks as `pending` and auto-pausing import with a bilingual EN/VI banner so users can `Resume` without losing tracks.
+
+### Documentation
+- **README Localization Copy ([PR #44](https://github.com/quocdv-cat/pawse/pull/44)):**
+  - Updated `README.md` localization label (`English / Vietnamese`).
+
+---
+
 ## [2.1.0+4031] — 2027-01-01
 
 **Git Tag:** [`v2.1.0`](https://github.com/quocdv-cat/pawse/releases/tag/v2.1.0) (`aca7477`, GitHub Release **`Pawse v2.1.0`**, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391)) | **Verified CI Baseline (`aca7477`):** `Android CI` [`#53076170667`](https://github.com/quocdv-cat/pawse/actions/runs/53076170667) (`938` Flutter tests, `72.48%` coverage across CI & Release, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#53076170695`](https://github.com/quocdv-cat/pawse/actions/runs/53076170695) (`9/9`), `Production Docs Policy` [`#53076170687`](https://github.com/quocdv-cat/pawse/actions/runs/53076170687) | **CI Release APK (`app-release.apk`):** `85,667,627` bytes (`~81.7 MiB`, `versionCode=4031`, `sha256: 0d2368981f925c5e550a974bd06e91ec43316317cdae4deaaff90a598972be69`, OTA `paws-ota-2026-01`, `expiresAt: 2027-04-01T00:00:00Z`)
