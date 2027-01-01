@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4030,
-  "versionName": "2.0.9",
+  "versionCode": 4031,
+  "versionName": "2.1.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.9/app-release.apk",
-  "sha256": "31D30F325BDC4F0E58C681F070DFF06239D40D6594D5641D1AF98B08D0AF676F",
+  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk",
+  "sha256": "0D2368981F925C5E550A974BD06E91EC43316317CDAE4DEAAFF90A598972BE69",
   "fileSize": 85667627,
-  "releaseDate": "2026-12-31",
-  "expiresAt": "2027-03-31T00:00:00Z",
+  "releaseDate": "2027-01-01",
+  "expiresAt": "2027-04-01T00:00:00Z",
   "changelog": [
-    "Đồng bộ nhận diện thương hiệu Pawse trên giao diện danh sách phát và tài liệu phát hành (giữ nguyên mã gói và chứng chỉ ký để cập nhật trực tiếp không mất dữ liệu)",
-    "Làm gọn kho mã nguồn bằng cách dọn dẹp các tệp cấu hình dư thừa và siết chặt quy tắc .gitignore",
-    "Bổ sung cơ chế OTA song song cho phép cả hai kho lưu trữ quocdv-cat/paws_music và quocdv-cat/pawse với fallback an toàn chỉ khi HTTP 404, chuẩn bị chuyển tên kho lưu trữ không gián đoạn cập nhật"
+    "Hoàn tất chuyển đổi kho lưu trữ chính thức sang quocdv-cat/pawse và đồng bộ đầy đủ thương hiệu, liên kết phát hành cùng tài liệu Pawse",
+    "Chuyển mặc định địa chỉ kiểm tra cập nhật OTA trực tiếp tới quocdv-cat/pawse với cơ chế fail-closed chặt chẽ khi lỗi 404/chữ ký/mạng",
+    "Duy trì danh sách tên miền song song (quocdv-cat/pawse và quocdv-cat/paws_music) để đảm bảo tương thích ngược liền mạch với bản cầu nối Pawse v2.0.9+4030"
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "dwz6ZFDLPftL2XfBwD03cR/aNkOVFEzq96iR2/sZIaepgOOZmubPgUBPhxWrYtyJ/eoKBvkT3Miq7YhJHNB6Aw=="
+  "manifestSignature": "NKvYEipRT1bcf9C3rqfeZH4XY3nW4dRiFUQlsb/bfNisnp4PTxaTaS/VGTOWWzBoY3IxExE1dPvCLkeXTUGKBQ=="
 }

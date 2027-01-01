@@ -2,7 +2,7 @@
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))<br />
 **Brand / Repository:** **Pawse** ([`quocdv-cat/pawse`](https://github.com/quocdv-cat/pawse), formerly *Paws Music* / `quocdv-cat/paws_music`)<br />
-**Current Version:** `2.1.0+4031` (Phase A repo cutover; latest published OTA baseline **`Pawse v2.0.9+4030`**, tag `v2.0.9` @ `29538a0`, `Android Release` [`#52962182050`](https://github.com/quocdv-cat/pawse/actions/runs/52962182050))<br />
+**Current Version:** `2.1.0+4031` (`OTA Stage 2 Active`, GitHub Release **`Pawse v2.1.0`**, tag `v2.1.0` @ `aca7477`, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391))<br />
 **Distribution Channel:** [GitHub Releases](https://github.com/quocdv-cat/pawse/releases) (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -51,26 +51,26 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Pawse is 
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.0.9+4030`, `sha256: 31d30f325bdc4f0e58c681f070dff06239d40d6594d5641d1af98b08d0af676f`, plus split-ABI APKs with unified `versionCode=4030`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.1.0+4031`, `sha256: 0d2368981f925c5e550a974bd06e91ec43316317cdae4deaaff90a598972be69`, plus split-ABI APKs with unified `versionCode=4031`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (live `Pawse v2.0.9+4030` baseline, `Android Release` `#52962182050`; Phase B of `v2.1.0+4031` will update `downloadUrl` directly to `https://github.com/quocdv-cat/pawse/releases/download/...`, and values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `Pawse v2.1.0+4031` structure, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391); values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 4030,
-  "versionName": "2.0.9",
+  "versionCode": 4031,
+  "versionName": "2.1.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/paws_music/releases/download/v2.0.9/app-release.apk",
-  "sha256": "31D30F325BDC4F0E58C681F070DFF06239D40D6594D5641D1AF98B08D0AF676F",
+  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk",
+  "sha256": "0D2368981F925C5E550A974BD06E91EC43316317CDAE4DEAAFF90A598972BE69",
   "fileSize": 85667627,
-  "releaseDate": "2026-12-31",
-  "expiresAt": "2027-03-31T00:00:00Z",
+  "releaseDate": "2027-01-01",
+  "expiresAt": "2027-04-01T00:00:00Z",
   "changelog": [
     "Release summary item 1"
   ],
@@ -129,7 +129,7 @@ dart run tool/sign_ota_manifest.dart sign `
   --manifest update/manifest.json `
   --private-key D:\secure-keys\paws-ota\paws-ota-2026-01.ed25519.key `
   --key-id paws-ota-2026-01 `
-  --expires-at 2027-03-31T00:00:00Z
+  --expires-at 2027-04-01T00:00:00Z
 ```
 
 ### Verify Signed Manifest Locally
