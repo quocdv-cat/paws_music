@@ -291,6 +291,22 @@ class AppStrings {
   final String playlistRemovedFromLiked;
   final String playlistRemovedFromPlaylist;
   final String playlistFailedRemove;
+  final String playlistInfoTitle;
+  final String playlistSourceYtm;
+  final String playlistSourceLocal;
+  final String playlistTotalTracks;
+  final String playlistTotalDuration;
+  final String playlistDownloadedStatus;
+  final String playlistDownloadedRatio;
+  final String playlistEditableStatus;
+  final String playlistReadOnlyStatus;
+  final String playlistDeleteYtmConfirm;
+  final String playlistDeleteLocalConfirmDetail;
+  final String playlistDeleteSpotifySyncNote;
+  final String playlistDeletedYtmToast;
+  final String playlistDeletedLocalToast;
+  final String playlistDeleteFailedToast;
+  final String playlistDeleteProtectedError;
 
   // Settings screen keys
   final String settingsScrobblingTitle;
@@ -514,6 +530,7 @@ class AppStrings {
   final String spotifyStartTransfer;
   final String spotifyEtaHintTemplate;
   final String spotifyEmbedFallbackNotice;
+  final String spotifyTransferRateLimitNotice;
   final String spotifySyncedPlaylistsHeader;
   final String spotifySyncNow;
   final String spotifySyncing;
@@ -891,6 +908,26 @@ class AppStrings {
         playlistRemovedFromLiked = 'Removed "{title}" from Liked Music',
         playlistRemovedFromPlaylist = 'Removed "{title}" from {playlist}',
         playlistFailedRemove = 'Failed to remove "{title}": {error}',
+        playlistInfoTitle = 'Playlist Details',
+        playlistSourceYtm = 'YouTube Music',
+        playlistSourceLocal = 'Pawse Playlist',
+        playlistTotalTracks = 'Tracks',
+        playlistTotalDuration = 'Total duration',
+        playlistDownloadedStatus = 'Downloaded',
+        playlistDownloadedRatio = '{downloaded} / {total}',
+        playlistEditableStatus = 'Editable',
+        playlistReadOnlyStatus = 'Read-only',
+        playlistDeleteYtmConfirm =
+            'Delete "{name}" permanently from your YouTube Music account? This action cannot be undone. Songs already downloaded on this device will be kept.',
+        playlistDeleteLocalConfirmDetail =
+            'Delete "{name}" from this device? Your audio files will not be deleted.',
+        playlistDeleteSpotifySyncNote =
+            'Its Spotify Keep Synced link will also be removed.',
+        playlistDeletedYtmToast = 'Deleted "{name}" from YouTube Music',
+        playlistDeletedLocalToast = 'Deleted playlist "{name}"',
+        playlistDeleteFailedToast = 'Could not delete "{name}": {error}',
+        playlistDeleteProtectedError =
+            'System or auto-generated playlists cannot be deleted.',
         settingsScrobblingTitle = 'Scrobbling',
         settingsScrobblingSub = 'Last.fm & ListenBrainz',
         settingsJamTitle = 'Listen Together',
@@ -1126,6 +1163,8 @@ class AppStrings {
         spotifyStartTransfer = 'Start transfer',
         spotifyEtaHintTemplate = 'Estimated search time for {count} tracks: about {seconds} s. You can keep listening.',
         spotifyEmbedFallbackNotice = 'Showing first 100 tracks only (fallback mode)',
+        spotifyTransferRateLimitNotice =
+            'YouTube Music is temporarily rate-limiting searches. The transfer was paused automatically so tracks aren\'t marked missing — wait a moment and tap Resume (or sign in to YouTube Music for higher limits).',
         spotifySyncedPlaylistsHeader = 'Synced playlists',
         spotifySyncNow = 'Sync now',
         spotifySyncing = 'Syncing...',
@@ -1495,6 +1534,26 @@ class AppStrings {
         playlistRemovedFromLiked = 'Đã xóa "{title}" khỏi Nhạc đã thích',
         playlistRemovedFromPlaylist = 'Đã xóa "{title}" khỏi {playlist}',
         playlistFailedRemove = 'Xóa "{title}" thất bại: {error}',
+        playlistInfoTitle = 'Thông tin danh sách phát',
+        playlistSourceYtm = 'YouTube Music',
+        playlistSourceLocal = 'Danh sách phát Pawse',
+        playlistTotalTracks = 'Bài hát',
+        playlistTotalDuration = 'Tổng thời lượng',
+        playlistDownloadedStatus = 'Đã tải xuống',
+        playlistDownloadedRatio = '{downloaded} / {total}',
+        playlistEditableStatus = 'Có thể chỉnh sửa',
+        playlistReadOnlyStatus = 'Chỉ đọc',
+        playlistDeleteYtmConfirm =
+            'Xóa vĩnh viễn "{name}" khỏi tài khoản YouTube Music của bạn? Hành động này không thể hoàn tác. Các bài hát đã tải về máy vẫn được giữ lại.',
+        playlistDeleteLocalConfirmDetail =
+            'Xóa danh sách phát "{name}" khỏi thiết bị này? Các tệp nhạc trên máy sẽ không bị xóa.',
+        playlistDeleteSpotifySyncNote =
+            'Liên kết tự đồng bộ Spotify của danh sách phát này cũng sẽ được gỡ bỏ.',
+        playlistDeletedYtmToast = 'Đã xóa "{name}" khỏi YouTube Music',
+        playlistDeletedLocalToast = 'Đã xóa danh sách phát "{name}"',
+        playlistDeleteFailedToast = 'Không thể xóa "{name}": {error}',
+        playlistDeleteProtectedError =
+            'Không thể xóa danh sách phát hệ thống hoặc tự động.',
         settingsScrobblingTitle = 'Scrobbling',
         settingsScrobblingSub = 'Last.fm & ListenBrainz',
         settingsJamTitle = 'Nghe cùng nhau',
@@ -1730,6 +1789,8 @@ class AppStrings {
         spotifyStartTransfer = 'Bắt đầu chuyển',
         spotifyEtaHintTemplate = 'Thời gian tìm kiếm các bản nhạc {count}: khoảng {seconds} s. Bạn có thể tiếp tục nghe.',
         spotifyEmbedFallbackNotice = 'Chỉ hiển thị 100 bài đầu (chế độ dự phòng)',
+        spotifyTransferRateLimitNotice =
+            'YouTube Music đang tạm thời giới hạn tần suất tìm kiếm. Quá trình đã được tự động tạm dừng để tránh bỏ sót bài hát — hãy đợi một lát rồi bấm Tiếp tục (hoặc đăng nhập YouTube Music để tăng hạn mức).',
         spotifySyncedPlaylistsHeader = 'Danh sách phát đã đồng bộ',
         spotifySyncNow = 'Đồng bộ ngay',
         spotifySyncing = 'Đang đồng bộ...',

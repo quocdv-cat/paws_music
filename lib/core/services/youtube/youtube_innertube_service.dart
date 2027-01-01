@@ -259,11 +259,30 @@ class YouTubeInnerTubeException implements Exception {
     this.message, {
     this.statusCode,
     this.isAuthExpired = false,
+    this.retryAfter,
+    this.isRateLimited = false,
   });
 
   final String message;
   final int? statusCode;
   final bool isAuthExpired;
+  final Duration? retryAfter;
+  final bool isRateLimited;
+
+  @override
+  String toString() => message;
+}
+
+class YtmRateLimitException implements Exception {
+  const YtmRateLimitException(
+    this.message, {
+    this.retryAfter,
+    this.statusCode,
+  });
+
+  final String message;
+  final Duration? retryAfter;
+  final int? statusCode;
 
   @override
   String toString() => message;
@@ -522,6 +541,82 @@ class YouTubeInnerTubeService {
     return text.contains('permission');
   }
 
+  static Duration? _parseRetryAfterHeader(
+    String? raw, {
+    DateTime? now,
+  }) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final seconds = int.tryParse(trimmed);
+    if (seconds != null) {
+      return seconds <= 0 ? Duration.zero : Duration(seconds: seconds);
+    }
+    try {
+      final target = HttpDate.parse(trimmed);
+      final diff = target.difference((now ?? DateTime.now()).toUtc());
+      return diff.isNegative ? Duration.zero : diff;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _textIndicatesRateLimit(String text) {
+    if (text.isEmpty) return false;
+    final upper = text.toUpperCase();
+    return upper.contains('RESOURCE_EXHAUSTED') ||
+        upper.contains('TOO_MANY_REQUESTS');
+  }
+
+  static bool _bodyIndicatesRateLimit(List<int> bodyBytes) {
+    if (bodyBytes.isEmpty) return false;
+    final text = utf8.decode(bodyBytes, allowMalformed: true);
+    return _textIndicatesRateLimit(text);
+  }
+
+  static YtmRateLimitException? _detectRateLimitPayload(
+    Map<String, dynamic> root,
+  ) {
+    final error = root['error'];
+    if (error is Map<String, dynamic>) {
+      final code = _parseIntValue(error['code']);
+      final status = (error['status'] as String?) ?? '';
+      final message = (error['message'] as String?) ?? '';
+      final rawErrors = error['errors'];
+      var reasonRateLimited = false;
+      if (rawErrors is List) {
+        for (final entry in rawErrors) {
+          if (entry is! Map<String, dynamic>) continue;
+          final reason = (entry['reason'] as String?) ?? '';
+          final msg = (entry['message'] as String?) ?? '';
+          if (_textIndicatesRateLimit(reason) || _textIndicatesRateLimit(msg)) {
+            reasonRateLimited = true;
+            break;
+          }
+        }
+      }
+      if (code == 429 ||
+          code == 503 ||
+          _textIndicatesRateLimit(status) ||
+          _textIndicatesRateLimit(message) ||
+          reasonRateLimited) {
+        return YtmRateLimitException(
+          message.isNotEmpty
+              ? message
+              : 'YouTube Music search rate limited (${status.isNotEmpty ? status : code ?? 429}).',
+          statusCode: code,
+        );
+      }
+    }
+    final topStatus = root['status'];
+    if (topStatus is String && _textIndicatesRateLimit(topStatus)) {
+      return YtmRateLimitException(
+        'YouTube Music search rate limited ($topStatus).',
+        statusCode: 429,
+      );
+    }
+    return null;
+  }
+
   Duration _computeRetryDelay(int attempt, {String? retryAfterHeader}) {
     if (retryAfterHeader != null && retryAfterHeader.trim().isNotEmpty) {
       final seconds = int.tryParse(retryAfterHeader.trim());
@@ -738,6 +833,7 @@ class YouTubeInnerTubeService {
     String hl = 'en',
     String gl = 'US',
     Map<String, String>? queryParams,
+    int? maxRetries,
   }) async {
     final config = await resolveClientConfig();
     final trimmedVisitor = (visitorData?.trim().isNotEmpty == true)
@@ -770,8 +866,12 @@ class YouTubeInnerTubeService {
 
     final uri = _buildEndpointUri(endpoint, queryParams: queryParams);
     final encodedPayload = jsonEncode(payload);
+    final retryBudget = (maxRetries ?? retryBaseDelays.length).clamp(
+      0,
+      retryBaseDelays.length,
+    );
 
-    for (var attempt = 0; attempt <= retryBaseDelays.length; attempt++) {
+    for (var attempt = 0; attempt <= retryBudget; attempt++) {
       final response = await _client
           .post(uri, headers: headers, body: encodedPayload)
           .timeout(const Duration(seconds: 15));
@@ -780,27 +880,45 @@ class YouTubeInnerTubeService {
           response.statusCode == 502 ||
           response.statusCode == 503 ||
           response.statusCode == 504) {
-        if (attempt < retryBaseDelays.length) {
+        if (attempt < retryBudget) {
           final delay = _computeRetryDelay(
             attempt,
             retryAfterHeader:
-                response.statusCode == 429 ? response.headers['retry-after'] : null,
+                (response.statusCode == 429 || response.statusCode == 503)
+                    ? response.headers['retry-after']
+                    : null,
           );
           if (delay > Duration.zero) {
             await _delayFn(delay);
           }
           continue;
         }
+        final retryAfter = _parseRetryAfterHeader(
+          response.headers['retry-after'],
+          now: _nowFn(),
+        );
+        final isThrottle = response.statusCode == 429 ||
+            response.statusCode == 503 ||
+            _bodyIndicatesRateLimit(response.bodyBytes);
         throw YouTubeInnerTubeException(
           'YouTube Music public request failed (${response.statusCode}).',
           statusCode: response.statusCode,
+          retryAfter: retryAfter,
+          isRateLimited: isThrottle,
         );
       }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        final retryAfter = _parseRetryAfterHeader(
+          response.headers['retry-after'],
+          now: _nowFn(),
+        );
+        final isThrottle = _bodyIndicatesRateLimit(response.bodyBytes);
         throw YouTubeInnerTubeException(
           'YouTube Music public request failed (${response.statusCode}).',
           statusCode: response.statusCode,
+          retryAfter: retryAfter,
+          isRateLimited: isThrottle,
         );
       }
 
@@ -892,16 +1010,78 @@ class YouTubeInnerTubeService {
         'query': trimmed,
         'params': params,
       };
+      Map<String, dynamic> response;
       // Prefer anonymous search first (no cookies/session needed); fall back
       // to signed-in session if available and anonymous search fails.
       try {
-        return await _postPublic('search', body, hl: hl, gl: gl);
+        response = await _postPublic(
+          'search',
+          body,
+          hl: hl,
+          gl: gl,
+          maxRetries: 0,
+        );
+      } on YouTubeInnerTubeException catch (e) {
+        if (session != null && session.isValid) {
+          try {
+            response = await _post(
+              'search',
+              body,
+              session,
+              hl: hl,
+              gl: gl,
+              maxRetries: 0,
+            );
+          } on YouTubeInnerTubeException catch (authErr) {
+            if (authErr.isRateLimited) {
+              throw YtmRateLimitException(
+                authErr.message,
+                retryAfter: authErr.retryAfter ?? e.retryAfter,
+                statusCode: authErr.statusCode ?? e.statusCode,
+              );
+            }
+            rethrow;
+          }
+        } else if (e.isRateLimited) {
+          throw YtmRateLimitException(
+            e.message,
+            retryAfter: e.retryAfter,
+            statusCode: e.statusCode,
+          );
+        } else {
+          rethrow;
+        }
       } catch (_) {
         if (session != null && session.isValid) {
-          return _post('search', body, session, hl: hl, gl: gl);
+          try {
+            response = await _post(
+              'search',
+              body,
+              session,
+              hl: hl,
+              gl: gl,
+              maxRetries: 0,
+            );
+          } on YouTubeInnerTubeException catch (authErr) {
+            if (authErr.isRateLimited) {
+              throw YtmRateLimitException(
+                authErr.message,
+                retryAfter: authErr.retryAfter,
+                statusCode: authErr.statusCode,
+              );
+            }
+            rethrow;
+          }
+        } else {
+          rethrow;
         }
-        rethrow;
       }
+
+      final payloadThrottle = _detectRateLimitPayload(response);
+      if (payloadThrottle != null) {
+        throw payloadThrottle;
+      }
+      return response;
     }
 
     final songs = <YtmMatchCandidate>[];
@@ -937,6 +1117,8 @@ class YouTubeInnerTubeService {
           videos.add(candidate);
           if (videos.length >= videoLimit) break;
         }
+      } on YtmRateLimitException {
+        rethrow;
       } catch (_) {
         // Keep song hits if the secondary video lookup fails transiently.
       }
@@ -1192,6 +1374,7 @@ class YouTubeInnerTubeService {
     Map<String, String>? queryParams,
     bool allowAuthRecovery = true,
     bool omitPageId = false,
+    int? maxRetries,
   }) async {
     final cooldownUntil = _signedInCooldownUntil;
     if (cooldownUntil != null && _nowFn().isBefore(cooldownUntil)) {
@@ -1231,8 +1414,12 @@ class YouTubeInnerTubeService {
 
     final uri = _buildEndpointUri(endpoint, queryParams: queryParams);
     final encodedPayload = jsonEncode(payload);
+    final retryBudget = (maxRetries ?? retryBaseDelays.length).clamp(
+      0,
+      retryBaseDelays.length,
+    );
 
-    for (var attempt = 0; attempt <= retryBaseDelays.length; attempt++) {
+    for (var attempt = 0; attempt <= retryBudget; attempt++) {
       final response = await _client
           .post(uri, headers: headers, body: encodedPayload)
           .timeout(const Duration(seconds: 20));
@@ -1252,6 +1439,7 @@ class YouTubeInnerTubeService {
               queryParams: queryParams,
               allowAuthRecovery: false,
               omitPageId: omitPageId,
+              maxRetries: maxRetries,
             );
           }
         }
@@ -1270,7 +1458,7 @@ class YouTubeInnerTubeService {
             isAuthExpired: false,
           );
         }
-        if (attempt < retryBaseDelays.length) {
+        if (attempt < retryBudget) {
           final delay = _computeRetryDelay(attempt);
           if (delay > Duration.zero) {
             await _delayFn(delay);
@@ -1290,27 +1478,45 @@ class YouTubeInnerTubeService {
           response.statusCode == 502 ||
           response.statusCode == 503 ||
           response.statusCode == 504) {
-        if (attempt < retryBaseDelays.length) {
+        if (attempt < retryBudget) {
           final delay = _computeRetryDelay(
             attempt,
             retryAfterHeader:
-                response.statusCode == 429 ? response.headers['retry-after'] : null,
+                (response.statusCode == 429 || response.statusCode == 503)
+                    ? response.headers['retry-after']
+                    : null,
           );
           if (delay > Duration.zero) {
             await _delayFn(delay);
           }
           continue;
         }
+        final retryAfter = _parseRetryAfterHeader(
+          response.headers['retry-after'],
+          now: _nowFn(),
+        );
+        final isThrottle = response.statusCode == 429 ||
+            response.statusCode == 503 ||
+            _bodyIndicatesRateLimit(response.bodyBytes);
         throw YouTubeInnerTubeException(
           'YouTube Music API request failed (${response.statusCode}).',
           statusCode: response.statusCode,
+          retryAfter: retryAfter,
+          isRateLimited: isThrottle,
         );
       }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        final retryAfter = _parseRetryAfterHeader(
+          response.headers['retry-after'],
+          now: _nowFn(),
+        );
+        final isThrottle = _bodyIndicatesRateLimit(response.bodyBytes);
         throw YouTubeInnerTubeException(
           'YouTube Music API request failed (${response.statusCode}).',
           statusCode: response.statusCode,
+          retryAfter: retryAfter,
+          isRateLimited: isThrottle,
         );
       }
 
@@ -1336,6 +1542,7 @@ class YouTubeInnerTubeService {
               queryParams: queryParams,
               allowAuthRecovery: false,
               omitPageId: omitPageId,
+              maxRetries: maxRetries,
             );
           }
         }
@@ -1497,6 +1704,171 @@ class YouTubeInnerTubeService {
     return null;
   }
 
+  /// Extracts a continuation token from a single `continuationItemRenderer`,
+  /// supporting both direct `continuationCommand.token` and nested
+  /// `commandExecutorCommand.commands[].continuationCommand.token`.
+  static String? _extractContinuationFromItemRenderer(
+    Map<String, dynamic> renderer,
+  ) {
+    final endpoint = renderer['continuationEndpoint'];
+    if (endpoint is! Map<String, dynamic>) return null;
+
+    final direct =
+        (endpoint['continuationCommand']?['token'] as String?)?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    final commands =
+        endpoint['commandExecutorCommand']?['commands'] as List<dynamic>?;
+    if (commands != null) {
+      for (final cmd in commands) {
+        if (cmd is! Map<String, dynamic>) continue;
+        final tok =
+            (cmd['continuationCommand']?['token'] as String?)?.trim();
+        if (tok != null && tok.isNotEmpty) return tok;
+      }
+    }
+    return null;
+  }
+
+  static String? _extractContinuationFromItems(List<dynamic> items) {
+    for (final entry in items) {
+      if (entry is! Map<String, dynamic>) continue;
+      final renderer = entry['continuationItemRenderer'];
+      if (renderer is Map<String, dynamic>) {
+        final token = _extractContinuationFromItemRenderer(renderer);
+        if (token != null && token.isNotEmpty) return token;
+      }
+    }
+    return null;
+  }
+
+  /// Extracts a continuation token strictly scoped to [shelf]: checks
+  /// `continuationItemRenderer` inside `shelf['contents']` (or `shelf['items']`)
+  /// FIRST, then local `shelf['continuations']`. Never reads outer
+  /// `sectionListRenderer.continuations`.
+  static String? _extractShelfContinuationToken(Map<String, dynamic> shelf) {
+    final contents = shelf['contents'] as List<dynamic>? ??
+        shelf['items'] as List<dynamic>?;
+    if (contents != null) {
+      final fromItems = _extractContinuationFromItems(contents);
+      if (fromItems != null && fromItems.isNotEmpty) return fromItems;
+    }
+
+    final continuations = shelf['continuations'] as List<dynamic>?;
+    if (continuations != null) {
+      for (final cont in continuations) {
+        if (cont is! Map<String, dynamic>) continue;
+        final token =
+            (cont['nextContinuationData']?['continuation'] as String?)?.trim();
+        if (token != null && token.isNotEmpty) return token;
+      }
+    }
+    return null;
+  }
+
+  static String? _resolveNextRadioPlaylistId(
+    String browseId,
+    Map<String, dynamic> browseJson,
+  ) {
+    final watchPlaylist = _findFirstByKey(browseJson, 'watchPlaylistEndpoint');
+    if (watchPlaylist is Map<String, dynamic>) {
+      final watchPlaylistId = (watchPlaylist['playlistId'] as String?)?.trim();
+      if (watchPlaylistId != null && watchPlaylistId.isNotEmpty) {
+        return normalizeRawPlaylistId(watchPlaylistId);
+      }
+    }
+    final normalizedRawId = normalizeRawPlaylistId(browseId);
+    if (normalizedRawId.toUpperCase().startsWith('RD')) {
+      return normalizedRawId;
+    }
+    return null;
+  }
+
+  Future<List<Song>> _fetchPlaylistPanelTracksViaNext(
+    YouTubeAccountSession? session,
+    String rawPlaylistId, {
+    required String defaultAlbum,
+    String? fallbackArtworkUrl,
+    String hl = 'en',
+    String gl = 'US',
+    int maxRadioPages = 2,
+  }) async {
+    final playlistId = normalizeRawPlaylistId(rawPlaylistId);
+    if (playlistId.isEmpty || maxRadioPages <= 0) return const [];
+
+    final allSongs = <Song>[];
+    final seenSongIds = <String>{};
+    final seenTokens = <String>{};
+
+    var responseJson = (session != null && session.isValid)
+        ? await _post(
+            'next',
+            {
+              'playlistId': playlistId,
+              'enablePersistentPlaylistPanel': true,
+              'isAudioOnly': true,
+            },
+            session,
+            hl: hl,
+            gl: gl,
+          )
+        : await _postPublic(
+            'next',
+            {
+              'playlistId': playlistId,
+              'enablePersistentPlaylistPanel': true,
+              'isAudioOnly': true,
+            },
+            hl: hl,
+            gl: gl,
+          );
+    var visitorData =
+        (responseJson['responseContext'] as Map<String, dynamic>?)?['visitorData']
+            as String?;
+
+    for (var page = 0; page < maxRadioPages; page++) {
+      final parsed = _parsePlaylistPanelDetailed(
+        responseJson,
+        defaultAlbum: defaultAlbum,
+        fallbackArtworkUrl: fallbackArtworkUrl,
+      );
+      var addedOnPage = 0;
+      for (final song in parsed.tracks) {
+        if (seenSongIds.add(song.id)) {
+          allSongs.add(song);
+          addedOnPage++;
+        }
+      }
+      if (page > 0 && addedOnPage == 0) break;
+      if (page + 1 >= maxRadioPages) break;
+
+      final nextToken = parsed.continuationToken;
+      if (nextToken == null || !seenTokens.add(nextToken)) break;
+
+      responseJson = (session != null && session.isValid)
+          ? await _post(
+              'next',
+              {'continuation': nextToken},
+              session,
+              hl: hl,
+              gl: gl,
+              visitorDataOverride: visitorData,
+            )
+          : await _postPublic(
+              'next',
+              {'continuation': nextToken},
+              visitorData: visitorData,
+              hl: hl,
+              gl: gl,
+            );
+      visitorData ??=
+          (responseJson['responseContext'] as Map<String, dynamic>?)
+              ?['visitorData'] as String?;
+    }
+
+    return List<Song>.unmodifiable(allSongs);
+  }
+
   Future<List<Song>> _fetchBrowseSongsPaginated(
     YouTubeAccountSession? session,
     Map<String, dynamic> initialBody, {
@@ -1504,11 +1876,14 @@ class YouTubeInnerTubeService {
     String? fallbackArtworkUrl,
     String hl = 'en',
     String gl = 'US',
-    int maxPages = 10,
+    int maxPages = 50,
+    bool enableNextRadioFallback = false,
+    String? rawBrowseId,
   }) async {
     final allSongs = <Song>[];
     final seenSongIds = <String>{};
     final seenTokens = <String>{};
+    var consecutiveZeroNewTracks = 0;
 
     var responseJson = (session != null && session.isValid)
         ? await _post('browse', initialBody, session, hl: hl, gl: gl)
@@ -1520,13 +1895,30 @@ class YouTubeInnerTubeService {
             as String?;
 
     for (var page = 0; page < maxPages; page++) {
-      final pageSongs = parseSongsFromBrowse(
+      final parsedPage = parsePlaylistTracksPage(
         responseJson,
         defaultAlbum: defaultAlbum,
         fallbackArtworkUrl: resolvedArtwork,
       );
+      if (page == 0 && parsedPage.tracks.isEmpty && enableNextRadioFallback) {
+        final nextPlaylistId = _resolveNextRadioPlaylistId(
+          rawBrowseId ?? (initialBody['browseId'] as String? ?? ''),
+          responseJson,
+        );
+        if (nextPlaylistId != null && nextPlaylistId.isNotEmpty) {
+          return _fetchPlaylistPanelTracksViaNext(
+            session,
+            nextPlaylistId,
+            defaultAlbum: defaultAlbum,
+            fallbackArtworkUrl: resolvedArtwork,
+            hl: hl,
+            gl: gl,
+            maxRadioPages: 2,
+          );
+        }
+      }
       if (page == 0 &&
-          pageSongs.isEmpty &&
+          parsedPage.tracks.isEmpty &&
           (responseJson.containsKey('contents') ||
               responseJson.containsKey('continuationContents'))) {
         unawaited(
@@ -1536,22 +1928,28 @@ class YouTubeInnerTubeService {
           ),
         );
       }
-      for (final song in pageSongs) {
+
+      var addedOnPage = 0;
+      for (final song in parsedPage.tracks) {
         if (seenSongIds.add(song.id)) {
           allSongs.add(song);
+          addedOnPage++;
+        }
+      }
+      if (page > 0) {
+        if (addedOnPage == 0) {
+          consecutiveZeroNewTracks++;
+          if (consecutiveZeroNewTracks >= 2) break;
+        } else {
+          consecutiveZeroNewTracks = 0;
         }
       }
 
       if (page + 1 >= maxPages) break;
-      final token = extractContinuationToken(responseJson);
+      final token = parsedPage.continuationToken;
       if (token == null || !seenTokens.add(token)) break;
 
       final contBody = <String, dynamic>{'continuation': token};
-      final contQuery = <String, String>{
-        'ctoken': token,
-        'continuation': token,
-        'type': 'next',
-      };
       responseJson = (session != null && session.isValid)
           ? await _post(
               'browse',
@@ -1560,7 +1958,6 @@ class YouTubeInnerTubeService {
               hl: hl,
               gl: gl,
               visitorDataOverride: visitorData,
-              queryParams: contQuery,
             )
           : await _postPublic(
               'browse',
@@ -1568,7 +1965,6 @@ class YouTubeInnerTubeService {
               visitorData: visitorData,
               hl: hl,
               gl: gl,
-              queryParams: contQuery,
             );
       resolvedArtwork ??= _extractBrowseHeaderThumbnail(responseJson);
       visitorData ??=
@@ -1580,7 +1976,7 @@ class YouTubeInnerTubeService {
 
   Future<List<Song>> getLikedSongs(
     YouTubeAccountSession session, {
-    int maxPages = 10,
+    int maxPages = 50,
   }) async {
     final songs = await _fetchBrowseSongsPaginated(
       session,
@@ -1616,6 +2012,42 @@ class YouTubeInnerTubeService {
     return trimmed.startsWith('VL') ? trimmed.substring(2) : trimmed;
   }
 
+  /// Returns `true` for empty, system, auto-mix, radio, or album IDs that
+  /// must never be deleted via `playlist/delete`.
+  static bool isProtectedSystemPlaylistId(String idOrBrowseId) {
+    final trimmed = idOrBrowseId.trim();
+    if (trimmed.isEmpty) return true;
+    final upper = trimmed.toUpperCase();
+    final normalized = upper.startsWith('VL') ? upper.substring(2) : upper;
+    if (normalized.isEmpty) return true;
+    if (normalized == 'LM' ||
+        normalized == 'SE' ||
+        normalized == 'LL' ||
+        normalized == 'WL') {
+      return true;
+    }
+    if (normalized.startsWith('FE') ||
+        normalized.startsWith('RD') ||
+        normalized.startsWith('MPRE') ||
+        normalized.startsWith('OLAK5UY_')) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns `true` only when [session] is valid, [playlist] is user-editable,
+  /// and neither `playlist.id` nor `playlist.browseId` is a protected system ID.
+  static bool canDeleteYtmPlaylist(
+    YtmPlaylistInfo playlist,
+    YouTubeAccountSession? session,
+  ) {
+    return session != null &&
+        session.isValid &&
+        playlist.isEditable &&
+        !isProtectedSystemPlaylistId(playlist.id) &&
+        !isProtectedSystemPlaylistId(playlist.browseId);
+  }
+
   /// Deterministic playlist stamp computed from page-1 metadata and track keys
   /// (`setVideoId` when present, falling back to `videoId`).
   static String computePlaylistStamp({
@@ -1624,7 +2056,7 @@ class YouTubeInnerTubeService {
     required int pageItemCount,
   }) {
     final normalizedCount = (songCountText ?? '').trim();
-    final payload = '$normalizedCount|$pageItemCount|${trackKeys.join(',')}';
+    final payload = 'v2|$normalizedCount|$pageItemCount|${trackKeys.join(',')}';
     return sha1.convert(utf8.encode(payload)).toString();
   }
 
@@ -1655,15 +2087,16 @@ class YouTubeInnerTubeService {
 
   /// Fetches playlist tracks with page-1 Playlist Stamp validation.
   ///
-  /// When [cachedStamp] and [cachedTracks] are supplied and page 1 produces an
-  /// identical stamp, returns immediately after the single page-1 request
-  /// without fetching continuation pages.
+  /// When [cachedStamp] and [cachedTracks] are supplied (with [cachedIsComplete]
+  /// true) and page 1 produces an identical stamp, returns immediately after
+  /// the single page-1 request without fetching continuation pages.
   Future<({
     List<Song> tracks,
     Map<String, String> setVideoIds,
     String? songCountText,
     String? stamp,
     bool stampMatched,
+    bool isComplete,
     Set<String> musicVideoIds,
   })> fetchPlaylistTracksWithStamp(
     YouTubeAccountSession? session,
@@ -1674,9 +2107,10 @@ class YouTubeInnerTubeService {
     List<Song>? cachedTracks,
     Map<String, String>? cachedSetVideoIds,
     Set<String>? cachedMusicVideoIds,
+    bool cachedIsComplete = true,
     String hl = 'en',
     String gl = 'US',
-    int maxPages = 10,
+    int maxPages = 50,
   }) async {
     final trimmed = browseId.trim();
     if (trimmed.isEmpty) {
@@ -1686,6 +2120,7 @@ class YouTubeInnerTubeService {
         songCountText: null,
         stamp: null,
         stampMatched: false,
+        isComplete: true,
         musicVideoIds: const <String>{},
       );
     }
@@ -1710,21 +2145,47 @@ class YouTubeInnerTubeService {
       fallbackArtworkUrl: resolvedArtwork,
     );
 
-    if (page1.tracks.isEmpty &&
-        (responseJson.containsKey('contents') ||
-            responseJson.containsKey('continuationContents'))) {
-      unawaited(
-        AppLogger.w(
-          'InnerTube browse returned 0 playable tracks despite non-empty payload for "$defaultAlbum"',
-          tag: 'YTM-InnerTube',
-        ),
-      );
+    if (page1.tracks.isEmpty) {
+      final nextPlaylistId = _resolveNextRadioPlaylistId(trimmed, responseJson);
+      if (nextPlaylistId != null && nextPlaylistId.isNotEmpty) {
+        final nextTracks = await _fetchPlaylistPanelTracksViaNext(
+          session,
+          nextPlaylistId,
+          defaultAlbum: defaultAlbum,
+          fallbackArtworkUrl: resolvedArtwork,
+          hl: hl,
+          gl: gl,
+          maxRadioPages: 2,
+        );
+        return (
+          tracks: List<Song>.unmodifiable(nextTracks),
+          setVideoIds: const <String, String>{},
+          songCountText: page1.songCountText,
+          stamp: null,
+          stampMatched: false,
+          isComplete: nextTracks.isNotEmpty,
+          musicVideoIds: const <String>{},
+        );
+      }
+      if (responseJson.containsKey('contents') ||
+          responseJson.containsKey('continuationContents')) {
+        unawaited(
+          AppLogger.w(
+            'InnerTube browse returned 0 playable tracks despite non-empty payload for "$defaultAlbum"',
+            tag: 'YTM-InnerTube',
+          ),
+        );
+      }
     }
 
     if (cachedStamp != null &&
         cachedStamp.isNotEmpty &&
         cachedTracks != null &&
-        page1.stamp == cachedStamp) {
+        cachedIsComplete &&
+        page1.tracks.isNotEmpty &&
+        page1.stamp == cachedStamp &&
+        (page1.continuationToken == null ||
+            cachedTracks.length > page1.tracks.length)) {
       final mergedIds = <String, String>{
         ...?cachedSetVideoIds,
         ...page1.setVideoIds,
@@ -1735,6 +2196,7 @@ class YouTubeInnerTubeService {
         songCountText: page1.songCountText,
         stamp: page1.stamp,
         stampMatched: true,
+        isComplete: true,
         musicVideoIds: Set<String>.unmodifiable(<String>{
           ...?cachedMusicVideoIds,
           ...page1.musicVideoIds,
@@ -1747,15 +2209,19 @@ class YouTubeInnerTubeService {
     final allSetVideoIds = <String, String>{};
     final allMusicVideoIds = <String>{};
     final seenTokens = <String>{};
+    var consecutiveZeroNewTracks = 0;
 
-    void absorbPage(YtmPlaylistTracksPage page) {
+    int absorbPage(YtmPlaylistTracksPage page) {
       allMusicVideoIds.addAll(page.musicVideoIds);
+      var added = 0;
       for (final song in page.tracks) {
         if (seenSongIds.add(song.id)) {
           allSongs.add(song);
+          added++;
         }
       }
       allSetVideoIds.addAll(page.setVideoIds);
+      return added;
     }
 
     absorbPage(page1);
@@ -1764,11 +2230,6 @@ class YouTubeInnerTubeService {
     for (var page = 1; page < maxPages; page++) {
       if (nextToken == null || !seenTokens.add(nextToken)) break;
       final contBody = <String, dynamic>{'continuation': nextToken};
-      final contQuery = <String, String>{
-        'ctoken': nextToken,
-        'continuation': nextToken,
-        'type': 'next',
-      };
       responseJson = (session != null && session.isValid)
           ? await _post(
               'browse',
@@ -1777,7 +2238,6 @@ class YouTubeInnerTubeService {
               hl: hl,
               gl: gl,
               visitorDataOverride: visitorData,
-              queryParams: contQuery,
             )
           : await _postPublic(
               'browse',
@@ -1785,7 +2245,6 @@ class YouTubeInnerTubeService {
               visitorData: visitorData,
               hl: hl,
               gl: gl,
-              queryParams: contQuery,
             );
       resolvedArtwork ??= _extractBrowseHeaderThumbnail(responseJson);
       visitorData ??=
@@ -1797,8 +2256,14 @@ class YouTubeInnerTubeService {
         defaultAlbum: defaultAlbum,
         fallbackArtworkUrl: resolvedArtwork,
       );
-      absorbPage(parsedPage);
+      final added = absorbPage(parsedPage);
       nextToken = parsedPage.continuationToken;
+      if (added == 0) {
+        consecutiveZeroNewTracks++;
+        if (consecutiveZeroNewTracks >= 2) break;
+      } else {
+        consecutiveZeroNewTracks = 0;
+      }
     }
 
     return (
@@ -1807,6 +2272,7 @@ class YouTubeInnerTubeService {
       songCountText: page1.songCountText,
       stamp: page1.stamp,
       stampMatched: false,
+      isComplete: nextToken == null,
       musicVideoIds: Set<String>.unmodifiable(allMusicVideoIds),
     );
   }
@@ -1878,6 +2344,11 @@ class YouTubeInnerTubeService {
     final normalized = normalizeRawPlaylistId(playlistId);
     if (normalized.isEmpty) {
       throw const YouTubeInnerTubeException('Playlist ID cannot be empty.');
+    }
+    if (isProtectedSystemPlaylistId(normalized)) {
+      throw YouTubeInnerTubeException(
+        'Protected system or auto-generated playlist "$normalized" cannot be deleted.',
+      );
     }
     final response = await _post(
       'playlist/delete',
@@ -2277,7 +2748,7 @@ class YouTubeInnerTubeService {
     String? fallbackArtworkUrl,
     String hl = 'en',
     String gl = 'US',
-    int maxPages = 10,
+    int maxPages = 50,
   }) async {
     final trimmed = browseId.trim();
     if (trimmed.isEmpty) return const [];
@@ -2290,6 +2761,8 @@ class YouTubeInnerTubeService {
       hl: hl,
       gl: gl,
       maxPages: maxPages,
+      enableNextRadioFallback: true,
+      rawBrowseId: trimmed,
     );
   }
 
@@ -2299,7 +2772,7 @@ class YouTubeInnerTubeService {
     String? fallbackArtworkUrl,
     String hl = 'en',
     String gl = 'US',
-    int maxPages = 6,
+    int maxPages = 50,
   }) async {
     final trimmed = browseId.trim();
     if (trimmed.isEmpty) return const [];
@@ -2312,6 +2785,8 @@ class YouTubeInnerTubeService {
       hl: hl,
       gl: gl,
       maxPages: maxPages,
+      enableNextRadioFallback: true,
+      rawBrowseId: trimmed,
     );
   }
 
@@ -2953,10 +3428,46 @@ class YouTubeInnerTubeService {
     return null;
   }
 
-  static YtmPlaylistTracksPage parsePlaylistTracksPage(
-    Map<String, dynamic> root, {
-    String defaultAlbum = 'YouTube Music Playlist',
-    String? fallbackArtworkUrl,
+  static List<dynamic>? _findPrimarySectionListContents(
+    Map<String, dynamic> contents,
+  ) {
+    final twoCol = contents['twoColumnBrowseResultsRenderer'];
+    if (twoCol is Map<String, dynamic>) {
+      final secContents = twoCol['secondaryContents']?['sectionListRenderer']
+          ?['contents'];
+      if (secContents is List<dynamic>) return secContents;
+    }
+
+    final singleCol = contents['singleColumnBrowseResultsRenderer'];
+    if (singleCol is Map<String, dynamic>) {
+      final tabs = singleCol['tabs'];
+      if (tabs is List<dynamic>) {
+        List<dynamic>? firstSectionList;
+        for (final tab in tabs) {
+          if (tab is! Map<String, dynamic>) continue;
+          final secContents =
+              tab['tabRenderer']?['content']?['sectionListRenderer']?['contents'];
+          if (secContents is List<dynamic>) {
+            firstSectionList ??= secContents;
+            if (secContents.isNotEmpty) return secContents;
+          }
+        }
+        if (firstSectionList != null) return firstSectionList;
+      }
+    }
+
+    final directSec = contents['sectionListRenderer']?['contents'];
+    if (directSec is List<dynamic>) return directSec;
+
+    return null;
+  }
+
+  static YtmPlaylistTracksPage _buildPlaylistTracksPageFromItems({
+    required List<dynamic> rawItems,
+    required String defaultAlbum,
+    required String? effectiveArtwork,
+    required String? songCountText,
+    required String? continuationToken,
   }) {
     final songs = <Song>[];
     final seenSongIds = <String>{};
@@ -2964,47 +3475,29 @@ class YouTubeInnerTubeService {
     final musicVideoIds = <String>{};
     final musicVideoTypes = <String, String>{};
     final trackKeys = <String>[];
-    final effectiveArtwork =
-        fallbackArtworkUrl ?? _extractBrowseHeaderThumbnail(root);
-    final songCountText = _extractBrowseSongCountText(root);
 
-    final responsiveItems =
-        _findAllByKey(root, 'musicResponsiveListItemRenderer');
-    for (final item in responsiveItems) {
-      if (item is! Map<String, dynamic>) continue;
+    for (final entry in rawItems) {
+      if (entry is! Map<String, dynamic>) continue;
+      final dynamic rawRenderer = entry['musicResponsiveListItemRenderer'];
+      if (rawRenderer is! Map<String, dynamic>) continue;
       final song = _parseResponsiveSong(
-        item,
+        rawRenderer,
         defaultAlbum: defaultAlbum,
         fallbackArtworkUrl: effectiveArtwork,
       );
       if (song == null || !seenSongIds.add(song.id)) continue;
-      final videoId = _extractVideoIdFromResponsive(item) ??
+      final videoId = _extractVideoIdFromResponsive(rawRenderer) ??
           (song.id.startsWith('ytm_') ? song.id.substring(4) : song.id);
-      final setVideoId = extractSetVideoIdFromResponsive(item);
-      final videoType = extractMusicVideoType(item);
+      final setVideoId = extractSetVideoIdFromResponsive(rawRenderer);
+      final videoType = extractMusicVideoType(rawRenderer);
       if (videoType != null) musicVideoTypes[videoId] = videoType;
-      if (isMusicVideoResponsiveItem(item)) musicVideoIds.add(videoId);
+      if (isMusicVideoResponsiveItem(rawRenderer)) musicVideoIds.add(videoId);
       if (setVideoId != null && setVideoId.isNotEmpty) {
         setVideoIds[videoId] = setVideoId;
         trackKeys.add(setVideoId);
       } else {
         trackKeys.add(videoId);
       }
-      songs.add(song);
-    }
-
-    final twoRowItems = _findAllByKey(root, 'musicTwoRowItemRenderer');
-    for (final item in twoRowItems) {
-      if (item is! Map<String, dynamic>) continue;
-      final song = _parseTwoRowSong(
-        item,
-        defaultAlbum: defaultAlbum,
-        fallbackArtworkUrl: effectiveArtwork,
-      );
-      if (song == null || !seenSongIds.add(song.id)) continue;
-      final videoId =
-          song.id.startsWith('ytm_') ? song.id.substring(4) : song.id;
-      trackKeys.add(videoId);
       songs.add(song);
     }
 
@@ -3019,9 +3512,195 @@ class YouTubeInnerTubeService {
       setVideoIds: Map<String, String>.unmodifiable(setVideoIds),
       songCountText: songCountText,
       stamp: stamp,
-      continuationToken: extractContinuationToken(root),
+      continuationToken: continuationToken,
       musicVideoIds: Set<String>.unmodifiable(musicVideoIds),
       musicVideoTypes: Map<String, String>.unmodifiable(musicVideoTypes),
+    );
+  }
+
+  static YtmPlaylistTracksPage parsePlaylistTracksPage(
+    Map<String, dynamic> root, {
+    String defaultAlbum = 'YouTube Music Playlist',
+    String? fallbackArtworkUrl,
+  }) {
+    final effectiveArtwork =
+        fallbackArtworkUrl ?? _extractBrowseHeaderThumbnail(root);
+    final songCountText = _extractBrowseSongCountText(root);
+
+    // Branch 1: Continuation Append (`onResponseReceivedActions`).
+    final actions = root['onResponseReceivedActions'];
+    if (actions is List<dynamic>) {
+      final appendedItems = <dynamic>[];
+      var foundAppendAction = false;
+      for (final action in actions) {
+        if (action is! Map<String, dynamic>) continue;
+        final appendAction = action['appendContinuationItemsAction'];
+        if (appendAction is! Map<String, dynamic>) continue;
+        final contItems = appendAction['continuationItems'];
+        if (contItems is List<dynamic>) {
+          foundAppendAction = true;
+          appendedItems.addAll(contItems);
+        }
+      }
+      if (foundAppendAction) {
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: appendedItems,
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: _extractContinuationFromItems(appendedItems),
+        );
+      }
+    }
+
+    final rawContents = root['contents'];
+    final rawContContents = root['continuationContents'];
+
+    // Branch 2: Continuation Shelf (`continuationContents`, without initial `contents`).
+    if (rawContents is! Map<String, dynamic> &&
+        rawContContents is Map<String, dynamic>) {
+      final dynamic shelf = rawContContents['musicPlaylistShelfContinuation'] ??
+          rawContContents['musicShelfContinuation'];
+      if (shelf is Map<String, dynamic>) {
+        final shelfItems = (shelf['contents'] as List<dynamic>?) ??
+            (shelf['items'] as List<dynamic>?) ??
+            const <dynamic>[];
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: shelfItems,
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: _extractShelfContinuationToken(shelf),
+        );
+      }
+
+      // Suggestions / Related playlists footer arrives inside `sectionListContinuation`:
+      // strictly discard it so Suggestions never leak into the playlist tracks.
+      if (rawContContents.containsKey('sectionListContinuation')) {
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: const <dynamic>[],
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: null,
+        );
+      }
+
+      // Legacy minimal unit-test fixture (`continuationContents.items`).
+      final legacyItems = rawContContents['items'];
+      if (legacyItems is List<dynamic>) {
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: legacyItems,
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: _extractShelfContinuationToken(rawContContents),
+        );
+      }
+
+      return _buildPlaylistTracksPageFromItems(
+        rawItems: const <dynamic>[],
+        defaultAlbum: defaultAlbum,
+        effectiveArtwork: effectiveArtwork,
+        songCountText: songCountText,
+        continuationToken: null,
+      );
+    }
+
+    // Branch 3: Initial `/browse` (`contents`).
+    if (rawContents is Map<String, dynamic>) {
+      final sectionContents = _findPrimarySectionListContents(rawContents);
+      if (sectionContents != null) {
+        // Priority 3.1: First `musicPlaylistShelfRenderer` inside primary sectionList.
+        for (final entry in sectionContents) {
+          if (entry is! Map<String, dynamic>) continue;
+          final shelf = entry['musicPlaylistShelfRenderer'];
+          if (shelf is Map<String, dynamic>) {
+            final shelfItems =
+                (shelf['contents'] as List<dynamic>?) ?? const <dynamic>[];
+            return _buildPlaylistTracksPageFromItems(
+              rawItems: shelfItems,
+              defaultAlbum: defaultAlbum,
+              effectiveArtwork: effectiveArtwork,
+              songCountText: songCountText,
+              continuationToken: _extractShelfContinuationToken(shelf),
+            );
+          }
+        }
+        // Priority 3.2: First `musicShelfRenderer` inside primary sectionList
+        // (Albums / Liked Songs), strictly ignoring `musicCarouselShelfRenderer`
+        // and any 2nd+ `musicShelfRenderer` (Suggestions).
+        for (final entry in sectionContents) {
+          if (entry is! Map<String, dynamic>) continue;
+          final shelf = entry['musicShelfRenderer'];
+          if (shelf is Map<String, dynamic>) {
+            final shelfItems =
+                (shelf['contents'] as List<dynamic>?) ?? const <dynamic>[];
+            return _buildPlaylistTracksPageFromItems(
+              rawItems: shelfItems,
+              defaultAlbum: defaultAlbum,
+              effectiveArtwork: effectiveArtwork,
+              songCountText: songCountText,
+              continuationToken: _extractShelfContinuationToken(shelf),
+            );
+          }
+        }
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: const <dynamic>[],
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: null,
+        );
+      }
+
+      // Direct shelf without a sectionListRenderer wrapper.
+      final directShelf = rawContents['musicPlaylistShelfRenderer'] ??
+          rawContents['musicShelfRenderer'];
+      if (directShelf is Map<String, dynamic>) {
+        final shelfItems =
+            (directShelf['contents'] as List<dynamic>?) ?? const <dynamic>[];
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: shelfItems,
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: _extractShelfContinuationToken(directShelf),
+        );
+      }
+
+      // Priority 3.3: Minimal legacy unit-test fixture (`contents.items`) ONLY when
+      // no shelf, carousel, or sectionListContinuation exists in the payload.
+      final hasStructuredNonTrackContainer =
+          _findFirstByKey(root, 'musicCarouselShelfRenderer') != null ||
+              _findFirstByKey(root, 'sectionListContinuation') != null;
+      final legacyItems = rawContents['items'];
+      if (!hasStructuredNonTrackContainer && legacyItems is List<dynamic>) {
+        String? token = _extractShelfContinuationToken(rawContents);
+        if (token == null && rawContContents is Map<String, dynamic>) {
+          final dynamic contShelf =
+              rawContContents['musicPlaylistShelfContinuation'] ??
+                  rawContContents['musicShelfContinuation'];
+          if (contShelf is Map<String, dynamic>) {
+            token = _extractShelfContinuationToken(contShelf);
+          }
+        }
+        return _buildPlaylistTracksPageFromItems(
+          rawItems: legacyItems,
+          defaultAlbum: defaultAlbum,
+          effectiveArtwork: effectiveArtwork,
+          songCountText: songCountText,
+          continuationToken: token,
+        );
+      }
+    }
+
+    return _buildPlaylistTracksPageFromItems(
+      rawItems: const <dynamic>[],
+      defaultAlbum: defaultAlbum,
+      effectiveArtwork: effectiveArtwork,
+      songCountText: songCountText,
+      continuationToken: null,
     );
   }
 
@@ -3480,14 +4159,59 @@ class YouTubeInnerTubeService {
     );
   }
 
-  static YtmServerQueue? parseServerQueue(Map<String, dynamic> root) {
-    final queueRenderer = _findFirstByKey(root, 'musicQueueRenderer');
-    final panelRenderer = (queueRenderer is Map<String, dynamic>)
-        ? (queueRenderer['content']?['playlistPanelRenderer'] ??
-            _findFirstByKey(queueRenderer, 'playlistPanelRenderer'))
-        : _findFirstByKey(root, 'playlistPanelRenderer');
-    if (panelRenderer is! Map<String, dynamic>) return null;
+  static String? _extractPlaylistPanelContinuationToken(
+    Map<String, dynamic> panelNode,
+  ) {
+    final continuations = panelNode['continuations'];
+    if (continuations is List<dynamic>) {
+      for (final entry in continuations) {
+        if (entry is! Map<String, dynamic>) continue;
+        final radioToken =
+            (entry['nextRadioContinuationData']?['continuation'] as String?)
+                ?.trim();
+        if (radioToken != null && radioToken.isNotEmpty) return radioToken;
+        final nextToken =
+            (entry['nextContinuationData']?['continuation'] as String?)?.trim();
+        if (nextToken != null && nextToken.isNotEmpty) return nextToken;
+      }
+    }
+    final contents = panelNode['contents'];
+    if (contents is List<dynamic>) {
+      return _extractContinuationFromItems(contents);
+    }
+    return null;
+  }
 
+  static ({
+    List<Song> tracks,
+    int? selectedIndex,
+    String? continuationToken,
+    Map<String, dynamic>? queueRenderer,
+  }) _parsePlaylistPanelDetailed(
+    Map<String, dynamic> root, {
+    String defaultAlbum = '',
+    String? fallbackArtworkUrl,
+  }) {
+    final queueRenderer = _findFirstByKey(root, 'musicQueueRenderer');
+    final Map<String, dynamic>? queueMap =
+        queueRenderer is Map<String, dynamic> ? queueRenderer : null;
+    final dynamic panelRenderer = (queueMap != null
+            ? (queueMap['content']?['playlistPanelRenderer'] ??
+                _findFirstByKey(queueMap, 'playlistPanelRenderer'))
+            : null) ??
+        _findFirstByKey(root, 'playlistPanelRenderer') ??
+        root['continuationContents']?['playlistPanelContinuation'];
+    if (panelRenderer is! Map<String, dynamic>) {
+      return (
+        tracks: const <Song>[],
+        selectedIndex: null,
+        continuationToken: null,
+        queueRenderer: queueMap,
+      );
+    }
+
+    final resolvedDefaultAlbum =
+        defaultAlbum.trim().isNotEmpty ? defaultAlbum.trim() : 'YouTube Music';
     final contents = panelRenderer['contents'] as List<dynamic>? ?? const [];
     final tracks = <Song>[];
     int? selectedIndex;
@@ -3515,7 +4239,7 @@ class YouTubeInnerTubeService {
           : const <dynamic>[];
 
       String artist = '';
-      String album = 'YouTube Music';
+      String album = resolvedDefaultAlbum;
       final candidateArtists = <String>[];
       for (final run in bylineRuns) {
         if (run is! Map<String, dynamic>) continue;
@@ -3541,7 +4265,8 @@ class YouTubeInnerTubeService {
       final durationMs = parseDurationMs(
         _extractRunsText(rawVideo['lengthText']),
       );
-      final artworkUrl = _extractThumbnailUrl(rawVideo['thumbnail']);
+      final artworkUrl =
+          _extractThumbnailUrl(rawVideo['thumbnail']) ?? fallbackArtworkUrl;
 
       if (rawVideo['selected'] == true && selectedIndex == null) {
         selectedIndex = tracks.length;
@@ -3559,11 +4284,39 @@ class YouTubeInnerTubeService {
       );
     }
 
-    if (tracks.isEmpty) return null;
+    return (
+      tracks: List<Song>.unmodifiable(tracks),
+      selectedIndex: selectedIndex,
+      continuationToken: _extractPlaylistPanelContinuationToken(panelRenderer),
+      queueRenderer: queueMap,
+    );
+  }
+
+  /// Parses tracks from a `/next` `playlistPanelRenderer` or
+  /// `playlistPanelContinuation` payload (shared by `parseServerQueue` and
+  /// `RD*` Mix/Radio playlist fallback).
+  static List<Song> parsePlaylistPanelTracks(
+    Map<String, dynamic> root, {
+    String defaultAlbum = '',
+    String? fallbackArtworkUrl,
+  }) {
+    return _parsePlaylistPanelDetailed(
+      root,
+      defaultAlbum: defaultAlbum,
+      fallbackArtworkUrl: fallbackArtworkUrl,
+    ).tracks;
+  }
+
+  static YtmServerQueue? parseServerQueue(Map<String, dynamic> root) {
+    final parsed = _parsePlaylistPanelDetailed(
+      root,
+      defaultAlbum: 'YouTube Music',
+    );
+    if (parsed.tracks.isEmpty) return null;
 
     DateTime? watchedAt;
     final rawTs = _findFirstByKey(
-          queueRenderer ?? root,
+          parsed.queueRenderer ?? root,
           'lastWatchTimestamp',
         ) ??
         _findFirstByKey(root, 'lastWatchTimestamp');
@@ -3586,8 +4339,8 @@ class YouTubeInnerTubeService {
     }
 
     return YtmServerQueue(
-      tracks: List<Song>.unmodifiable(tracks),
-      selectedIndex: selectedIndex ?? 0,
+      tracks: parsed.tracks,
+      selectedIndex: parsed.selectedIndex ?? 0,
       watchedAt: watchedAt,
     );
   }
@@ -3675,9 +4428,18 @@ class YouTubeInnerTubeService {
       final songCountText =
           _extractPlaylistSongCountFromSubtitle(item['subtitle']);
       final thumbnailUrl = _extractThumbnailUrl(
-        item['thumbnailRenderer']?['musicThumbnailRenderer']?['thumbnail'] ??
-            item['thumbnailRenderer'],
-      );
+            item['thumbnailRenderer']?['musicThumbnailRenderer']?['thumbnail'],
+          ) ??
+          _extractThumbnailUrl(
+            item['thumbnailRenderer']?['musicAnimatedThumbnailRenderer']
+                ?['backupRenderer']?['musicThumbnailRenderer']?['thumbnail'],
+          ) ??
+          _extractThumbnailUrl(
+            item['thumbnailRenderer']?['musicAnimatedThumbnailRenderer']
+                ?['animatedThumbnail'],
+          ) ??
+          _extractThumbnailUrl(item['thumbnailRenderer']) ??
+          _extractThumbnailUrl(item['thumbnail']);
       final id = browseId.startsWith('VL') ? browseId.substring(2) : browseId;
 
       playlists.add(

@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/services/music/music_library_service.dart';
+import '../../core/services/youtube/youtube_auth_service.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/user_friendly_error.dart';
@@ -21,6 +22,7 @@ import '../../providers/music_library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/spotify_transfer_provider.dart';
 import '../../repositories/album_repository.dart';
 import '../../repositories/artist_repository.dart';
 import '../../repositories/playlist_repository.dart' show PlaylistData;
@@ -28,6 +30,7 @@ import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
+import '../../widgets/playlist_glass_dialogs.dart';
 import '../../widgets/song_list_tile.dart';
 
 enum _LibraryFilter { all, playlists, artists, albums, songs }
@@ -35,7 +38,15 @@ enum _LibraryFilter { all, playlists, artists, albums, songs }
 enum _LibrarySort { recentlyAdded, titleAZ, mostPlayed }
 
 class LibraryScreen extends ConsumerStatefulWidget {
-  const LibraryScreen({super.key});
+  const LibraryScreen({
+    super.key,
+    this.enableYtmInTests = false,
+  });
+
+  /// Allows widget tests to opt into watching YTM providers when explicitly
+  /// overridden, while keeping default test harnesses free of YTM lookups.
+  @visibleForTesting
+  final bool enableYtmInTests;
 
   @override
   ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
@@ -375,6 +386,112 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
+  Future<void> _confirmDeleteLocalPlaylist(
+    PlaylistData playlist,
+    AppStrings strings,
+  ) async {
+    final trackCount = await ref
+        .read(playlistRepositoryProvider)
+        .getPlaylistSongCount(playlist.id);
+    final syncRecord = await ref
+        .read(spotifySyncStoreProvider)
+        .getByLocalPlaylistId(playlist.id);
+    if (!mounted) return;
+
+    final deleted = await showDeletePlaylistGlassDialog(
+      context: context,
+      strings: strings,
+      playlistName: playlist.name,
+      isYtm: false,
+      trackCount: trackCount,
+      hasSpotifySync: syncRecord != null,
+      onConfirmDelete: () async {
+        await ref.read(playlistRepositoryProvider).deletePlaylist(playlist.id);
+        await ref
+            .read(spotifySyncStoreProvider)
+            .removeByLocalPlaylistId(playlist.id);
+        await ref
+            .read(pinnedPlaylistIdsProvider.notifier)
+            .unpin(PinnedPlaylistIdsNotifier.localKey(playlist.id));
+        ref.invalidate(playlistsProvider);
+        ref.invalidate(playlistWithSongsProvider(playlist.id));
+        ref.invalidate(playlistSongCountProvider(playlist.id));
+        ref.invalidate(spotifySyncedPlaylistsProvider);
+        ref.invalidate(spotifySyncRecordProvider(playlist.id));
+      },
+    );
+
+    if (deleted && mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedLocalToast
+                  .replaceFirst('{name}', playlist.name),
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _confirmDeleteYtmPlaylist(
+    YtmPlaylistInfo playlist,
+    AppStrings strings,
+  ) async {
+    final session = ref.read(ytmAccountProvider).asData?.value;
+    if (!YouTubeInnerTubeService.canDeleteYtmPlaylist(playlist, session)) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(strings.playlistDeleteProtectedError),
+            ),
+          );
+      }
+      return;
+    }
+
+    final syncStore = ref.read(spotifySyncStoreProvider);
+    final rawId = YouTubeInnerTubeService.normalizeRawPlaylistId(playlist.id);
+    final syncRecord = await syncStore.getByLocalPlaylistId(playlist.id) ??
+        (rawId.isNotEmpty
+            ? await syncStore.getByLocalPlaylistId(rawId)
+            : null) ??
+        (playlist.browseId != playlist.id
+            ? await syncStore.getByLocalPlaylistId(playlist.browseId)
+            : null);
+    if (!mounted) return;
+
+    final deleted = await showDeletePlaylistGlassDialog(
+      context: context,
+      strings: strings,
+      playlistName: playlist.title,
+      isYtm: true,
+      hasSpotifySync: syncRecord != null,
+      onConfirmDelete: () => ref
+          .read(ytmLibraryActionsProvider)
+          .deleteYtmPlaylist(playlist.id),
+    );
+
+    if (deleted && mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedYtmToast
+                  .replaceFirst('{name}', playlist.title),
+            ),
+          ),
+        );
+    }
+  }
+
   Future<void> _showPlaylistQuickActionsSheet({
     required AppStrings strings,
     required String pinKey,
@@ -382,43 +499,63 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required bool isPinned,
     required List<YtmPlaylistInfo> ytmPlaylists,
     required List<PlaylistData> localPlaylists,
+    YtmPlaylistInfo? ytmPlaylist,
+    PlaylistData? localPlaylist,
+    YouTubeAccountSession? ytmSession,
   }) async {
     final isVi = strings.language == AppLanguage.vi;
     final hasPinned =
         (ref.read(pinnedPlaylistIdsProvider).asData?.value ?? const <String>[])
             .isNotEmpty;
+    final canDelete = localPlaylist != null ||
+        (ytmPlaylist != null &&
+            YouTubeInnerTubeService.canDeleteYtmPlaylist(
+              ytmPlaylist,
+              ytmSession,
+            ));
+
     HapticFeedback.mediumImpact();
-    await showModalBottomSheet<void>(
+    await showLiquidGlassBottomSheet<void>(
       context: context,
+      glassKey: const ValueKey('library_playlist_actions_glass_sheet'),
       useRootNavigator: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final semantic = AppSemanticColors.of(ctx);
+        return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
                 child: Text(
                   title,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: semantic.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
-              const Divider(height: 1),
+              Divider(
+                height: 1,
+                color: semantic.textPrimary.withValues(alpha: 0.12),
+              ),
               ListTile(
                 key: const ValueKey('library_playlist_pin_action'),
+                minTileHeight: kMinInteractiveDimension,
                 leading: Icon(
                   isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  color: semantic.textPrimary,
                 ),
                 title: Text(
                   isPinned
                       ? (isVi ? 'Bỏ ghim' : 'Unpin')
                       : (isVi ? 'Ghim' : 'Pin'),
+                  style: TextStyle(color: semantic.textPrimary),
                 ),
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -430,9 +567,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               if (hasPinned || !isPinned)
                 ListTile(
                   key: const ValueKey('library_playlist_reorder_action'),
-                  leading: const Icon(Icons.drag_handle_rounded),
+                  minTileHeight: kMinInteractiveDimension,
+                  leading: Icon(
+                    Icons.drag_handle_rounded,
+                    color: hasPinned ? semantic.textPrimary : semantic.textMuted,
+                  ),
                   title: Text(
                     isVi ? 'Sắp xếp mục đã ghim' : 'Reorder pinned',
+                    style: TextStyle(
+                      color:
+                          hasPinned ? semantic.textPrimary : semantic.textMuted,
+                    ),
                   ),
                   enabled: hasPinned,
                   onTap: hasPinned
@@ -446,10 +591,39 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         }
                       : null,
                 ),
+              if (canDelete) ...[
+                Divider(
+                  height: 1,
+                  color: semantic.textPrimary.withValues(alpha: 0.10),
+                ),
+                ListTile(
+                  key: const ValueKey('library_playlist_delete_action'),
+                  minTileHeight: kMinInteractiveDimension,
+                  leading: Icon(
+                    Icons.delete_outline_rounded,
+                    color: theme.colorScheme.error,
+                  ),
+                  title: Text(
+                    strings.playlistDeleteTitle,
+                    style: TextStyle(
+                      color: theme.colorScheme.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (localPlaylist != null) {
+                      _confirmDeleteLocalPlaylist(localPlaylist, strings);
+                    } else if (ytmPlaylist != null) {
+                      _confirmDeleteYtmPlaylist(ytmPlaylist, strings);
+                    }
+                  },
+                ),
+              ],
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -937,17 +1111,21 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final artistsAsync = ref.watch(artistsListProvider);
     final favoritesAsync = ref.watch(favoriteSongsProvider);
 
-    final ytmPlaylists = _isTestEnv
-        ? const <YtmPlaylistInfo>[]
-        : (ref.watch(ytmUserPlaylistsProvider).asData?.value ??
-            const <YtmPlaylistInfo>[]);
-    final ytmLikedSongs = _isTestEnv
-        ? const <Song>[]
-        : (ref.watch(ytmLikedSongsProvider).asData?.value ?? const <Song>[]);
-    final ytmHomeSongs = _isTestEnv
-        ? const <Song>[]
-        : (ref.watch(ytmPersonalizedHomeProvider).asData?.value ??
-            const <Song>[]);
+    final loadYtm = !_isTestEnv || widget.enableYtmInTests;
+    final ytmSession = loadYtm
+        ? ref.watch(ytmAccountProvider).asData?.value
+        : null;
+    final ytmPlaylists = loadYtm
+        ? (ref.watch(ytmUserPlaylistsProvider).asData?.value ??
+            const <YtmPlaylistInfo>[])
+        : const <YtmPlaylistInfo>[];
+    final ytmLikedSongs = loadYtm
+        ? (ref.watch(ytmLikedSongsProvider).asData?.value ?? const <Song>[])
+        : const <Song>[];
+    final ytmHomeSongs = loadYtm
+        ? (ref.watch(ytmPersonalizedHomeProvider).asData?.value ??
+            const <Song>[])
+        : const <Song>[];
 
     final localSongCount = localSongCountAsync.asData?.value ?? 0;
     final hasMediaPermission = mediaPermissionAsync.asData?.value['audio'];
@@ -1213,6 +1391,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 hasPermissionStatusError: mediaPermissionAsync.hasError,
                 downloadedCount: downloadedCount,
                 ytmPlaylists: ytmPlaylists,
+                ytmSession: ytmSession,
                 localPlaylists: localPlaylists,
                 pinnedIds: pinnedIds,
                 favoritesCount: favSongs.length,
@@ -1376,6 +1555,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required bool hasPermissionStatusError,
     required int downloadedCount,
     required List<YtmPlaylistInfo> ytmPlaylists,
+    required YouTubeAccountSession? ytmSession,
     required List<PlaylistData> localPlaylists,
     required List<String> pinnedIds,
     required int favoritesCount,
@@ -1464,6 +1644,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           isPinned: isPinned,
           ytmPlaylists: ytmPlaylists,
           localPlaylists: localPlaylists,
+          ytmPlaylist: pl,
+          ytmSession: ytmSession,
         ),
       );
       if (isPinned) {
@@ -1499,6 +1681,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           isPinned: isPinned,
           ytmPlaylists: ytmPlaylists,
           localPlaylists: localPlaylists,
+          localPlaylist: pl,
+          ytmSession: ytmSession,
         ),
       );
       if (isPinned) {

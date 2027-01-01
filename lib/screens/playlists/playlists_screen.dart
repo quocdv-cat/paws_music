@@ -11,15 +11,18 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
+import '../../providers/discovery_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/online_music_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../providers/spotify_transfer_provider.dart';
 import '../../repositories/smart_playlist_repository.dart';
 import '../../widgets/artwork_image.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/loading_skeletons.dart';
+import '../../widgets/playlist_glass_dialogs.dart';
 
 String _playlistsFriendlyError(Object error, bool isVi) {
   if (error is SocketException) {
@@ -46,6 +49,7 @@ class PlaylistsScreen extends ConsumerStatefulWidget {
 
 class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   void _showCreatePlaylistDialog() {
+    final strings = ref.read(appStringsProvider);
     final nameController = TextEditingController();
     final descriptionController = TextEditingController();
     final formKey = GlobalKey<FormState>();
@@ -54,7 +58,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('New Playlist'),
+          title: Text(strings.newPlaylist),
           content: Form(
             key: formKey,
             child: Column(
@@ -62,10 +66,10 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
               children: [
                 TextFormField(
                   controller: nameController,
-                  decoration: const InputDecoration(labelText: 'Name'),
+                  decoration: InputDecoration(labelText: strings.nameLabel),
                   validator: (value) {
                     if (value == null || value.trim().isEmpty) {
-                      return 'Please enter a name';
+                      return strings.nameRequiredError;
                     }
                     return null;
                   },
@@ -73,8 +77,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: descriptionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Description (Optional)',
+                  decoration: InputDecoration(
+                    labelText: strings.playlistDescriptionOptional,
                   ),
                 ),
               ],
@@ -83,7 +87,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             FilledButton(
               onPressed: () async {
@@ -99,7 +103,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                   }
                 }
               },
-              child: const Text('Create'),
+              child: Text(strings.create),
             ),
           ],
         );
@@ -108,6 +112,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   }
 
   void _showRenameDialog(dynamic playlist) {
+    final strings = ref.read(appStringsProvider);
     final nameController = TextEditingController(text: playlist.name);
     final formKey = GlobalKey<FormState>();
 
@@ -115,15 +120,15 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Rename Playlist'),
+          title: Text(strings.playlistRenameTitle),
           content: Form(
             key: formKey,
             child: TextFormField(
               controller: nameController,
-              decoration: const InputDecoration(labelText: 'Name'),
+              decoration: InputDecoration(labelText: strings.nameLabel),
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
-                  return 'Please enter a name';
+                  return strings.nameRequiredError;
                 }
                 return null;
               },
@@ -132,7 +137,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+              child: Text(strings.cancel),
             ),
             FilledButton(
               onPressed: () async {
@@ -148,7 +153,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                   }
                 }
               },
-              child: const Text('Save'),
+              child: Text(strings.save),
             ),
           ],
         );
@@ -156,39 +161,55 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     );
   }
 
-  void _showDeleteDialog(dynamic playlist, bool isVi) {
-    final errorColor = Theme.of(context).colorScheme.error;
-    showDialog(
+  Future<void> _showDeleteDialog(dynamic playlist) async {
+    final strings = ref.read(appStringsProvider);
+    final playlistId = playlist.id as String;
+    final playlistName = playlist.name as String;
+    final trackCount = await ref
+        .read(playlistRepositoryProvider)
+        .getPlaylistSongCount(playlistId);
+    final syncRecord = await ref
+        .read(spotifySyncStoreProvider)
+        .getByLocalPlaylistId(playlistId);
+    if (!mounted) return;
+
+    final deleted = await showDeletePlaylistGlassDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text(isVi ? 'Xóa playlist' : 'Delete Playlist'),
-          content: Text(
-            isVi
-                ? 'Bạn có chắc muốn xóa "${playlist.name}"?'
-                : 'Are you sure you want to delete "${playlist.name}"?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(isVi ? 'Hủy' : 'Cancel'),
-            ),
-            TextButton(
-              onPressed: () async {
-                final repo = ref.read(playlistRepositoryProvider);
-                await repo.deletePlaylist(playlist.id);
-                ref.invalidate(playlistsProvider);
-                if (context.mounted) {
-                  Navigator.pop(context);
-                }
-              },
-              style: TextButton.styleFrom(foregroundColor: errorColor),
-              child: Text(isVi ? 'Xóa' : 'Delete'),
-            ),
-          ],
-        );
+      strings: strings,
+      playlistName: playlistName,
+      isYtm: false,
+      trackCount: trackCount,
+      hasSpotifySync: syncRecord != null,
+      onConfirmDelete: () async {
+        final repo = ref.read(playlistRepositoryProvider);
+        await repo.deletePlaylist(playlistId);
+        await ref
+            .read(spotifySyncStoreProvider)
+            .removeByLocalPlaylistId(playlistId);
+        await ref
+            .read(pinnedPlaylistIdsProvider.notifier)
+            .unpin(PinnedPlaylistIdsNotifier.localKey(playlistId));
+        ref.invalidate(playlistsProvider);
+        ref.invalidate(playlistWithSongsProvider(playlistId));
+        ref.invalidate(playlistSongCountProvider(playlistId));
+        ref.invalidate(spotifySyncedPlaylistsProvider);
+        ref.invalidate(spotifySyncRecordProvider(playlistId));
       },
     );
+
+    if (deleted && mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedLocalToast
+                  .replaceFirst('{name}', playlistName),
+            ),
+          ),
+        );
+    }
   }
 
   Future<void> _showCreateYtmPlaylistDialog() async {
@@ -341,82 +362,57 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   }
 
   Future<void> _showDeleteYtmPlaylistDialog(YtmPlaylistInfo playlist) async {
-    var isDeleting = false;
-    await showDialog<void>(
+    final strings = ref.read(appStringsProvider);
+    final session = ref.read(ytmAccountProvider).asData?.value;
+    if (!YouTubeInnerTubeService.canDeleteYtmPlaylist(playlist, session)) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(strings.playlistDeleteProtectedError),
+            ),
+          );
+      }
+      return;
+    }
+
+    final syncStore = ref.read(spotifySyncStoreProvider);
+    final rawId = YouTubeInnerTubeService.normalizeRawPlaylistId(playlist.id);
+    final syncRecord = await syncStore.getByLocalPlaylistId(playlist.id) ??
+        (rawId.isNotEmpty
+            ? await syncStore.getByLocalPlaylistId(rawId)
+            : null) ??
+        (playlist.browseId != playlist.id
+            ? await syncStore.getByLocalPlaylistId(playlist.browseId)
+            : null);
+    if (!mounted) return;
+
+    final deleted = await showDeletePlaylistGlassDialog(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            return AlertDialog(
-              title: const Text('Delete YouTube Music Playlist'),
-              content: Text(
-                'Are you sure you want to delete "${playlist.title}" from YouTube Music?',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: isDeleting
-                      ? null
-                      : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Cancel'),
-                ),
-                TextButton(
-                  onPressed: isDeleting
-                      ? null
-                      : () async {
-                          setDialogState(() => isDeleting = true);
-                          try {
-                            await ref
-                                .read(ytmLibraryActionsProvider)
-                                .deleteYtmPlaylist(playlist.id);
-                            if (dialogContext.mounted) {
-                              Navigator.of(dialogContext).pop();
-                            }
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Deleted "${playlist.title}" from YouTube Music',
-                                  ),
-                                ),
-                              );
-                            }
-                          } catch (e) {
-                            if (dialogContext.mounted) {
-                              setDialogState(() => isDeleting = false);
-                            }
-                            if (mounted) {
-                              final isVi =
-                                  ref.read(appStringsProvider).language ==
-                                      AppLanguage.vi;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    isVi
-                                        ? 'Không thể xóa "${playlist.title}". ${_playlistsFriendlyError(e, true)}'
-                                        : 'Could not delete "${playlist.title}". ${_playlistsFriendlyError(e, false)}',
-                                  ),
-                                ),
-                              );
-                            }
-                          }
-                        },
-                  style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(dialogContext).colorScheme.error,
-                  ),
-                  child: isDeleting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('Delete'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      strings: strings,
+      playlistName: playlist.title,
+      isYtm: true,
+      hasSpotifySync: syncRecord != null,
+      onConfirmDelete: () => ref
+          .read(ytmLibraryActionsProvider)
+          .deleteYtmPlaylist(playlist.id),
     );
+
+    if (deleted && mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedYtmToast
+                  .replaceFirst('{name}', playlist.title),
+            ),
+          ),
+        );
+    }
   }
 
   @override
@@ -567,8 +563,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                                 '${AppRoutes.playlistDetail}?playlistId=${playlists[i].id}',
                               ),
                               onRename: () => _showRenameDialog(playlists[i]),
-                              onDelete: () =>
-                                  _showDeleteDialog(playlists[i], isVi),
+                              onDelete: () => _showDeleteDialog(playlists[i]),
                             ),
                           ),
                           const SizedBox(width: 14),
@@ -581,10 +576,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                                     ),
                                     onRename: () =>
                                         _showRenameDialog(playlists[i + 1]),
-                                    onDelete: () => _showDeleteDialog(
-                                      playlists[i + 1],
-                                      isVi,
-                                    ),
+                                    onDelete: () =>
+                                        _showDeleteDialog(playlists[i + 1]),
                                   )
                                 : const SizedBox.shrink(),
                           ),
@@ -622,7 +615,9 @@ class _YtmPlaylistsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ytmPlaylistsAsync = ref.watch(ytmUserPlaylistsProvider);
-    final isVi = ref.watch(appStringsProvider).language == AppLanguage.vi;
+    final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
+    final strings = ref.watch(appStringsProvider);
+    final isVi = strings.language == AppLanguage.vi;
     final theme = Theme.of(context);
 
     return Column(
@@ -672,7 +667,7 @@ class _YtmPlaylistsSection extends ConsumerWidget {
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          'No YouTube Music playlists yet.',
+                          strings.emptyPlaylistsTitle,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -685,47 +680,57 @@ class _YtmPlaylistsSection extends ConsumerWidget {
             }
             return Column(
               children: [
-                for (final playlist in ytmPlaylists)
-                  Card(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    child: ListTile(
-                      leading: ArtworkImage(
-                        artworkPath: playlist.thumbnailUrl,
-                        size: 48,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      title: Text(
-                        playlist.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: (playlist.songCountText ?? playlist.subtitle)
-                              .isNotEmpty
-                          ? Text(
-                              playlist.songCountText ?? playlist.subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : null,
-                      trailing: playlist.isEditable
-                          ? IconButton(
-                              tooltip: 'Delete YouTube Music playlist',
-                              icon: Icon(
-                                Icons.delete_outline_rounded,
-                                color: theme.colorScheme.error,
-                              ),
-                              onPressed: () => onDeletePlaylist(playlist),
-                            )
-                          : const Icon(Icons.chevron_right_rounded),
-                      onTap: () {
-                        context.push(AppRoutes.ytmPlaylist, extra: playlist);
-                      },
-                      onLongPress: playlist.isEditable
-                          ? () => onDeletePlaylist(playlist)
-                          : null,
-                    ),
+                for (final playlist in ytmPlaylists) ...[
+                  Builder(
+                    builder: (_) {
+                      final canDelete =
+                          YouTubeInnerTubeService.canDeleteYtmPlaylist(
+                        playlist,
+                        ytmSession,
+                      );
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          leading: ArtworkImage(
+                            artworkPath: playlist.thumbnailUrl,
+                            size: 48,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          title: Text(
+                            playlist.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: (playlist.songCountText ?? playlist.subtitle)
+                                  .isNotEmpty
+                              ? Text(
+                                  playlist.songCountText ?? playlist.subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                )
+                              : null,
+                          trailing: canDelete
+                              ? IconButton(
+                                  tooltip: strings.playlistDeleteTitle,
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: theme.colorScheme.error,
+                                  ),
+                                  onPressed: () => onDeletePlaylist(playlist),
+                                )
+                              : const Icon(Icons.chevron_right_rounded),
+                          onTap: () {
+                            context.push(AppRoutes.ytmPlaylist, extra: playlist);
+                          },
+                          onLongPress: canDelete
+                              ? () => onDeletePlaylist(playlist)
+                              : null,
+                        ),
+                      );
+                    },
                   ),
+                ],
               ],
             );
           },
@@ -751,10 +756,11 @@ class _PlaylistSquareCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final strings = ref.watch(appStringsProvider);
     final isDark = theme.brightness == Brightness.dark;
     final songCountAsync = ref.watch(playlistSongCountProvider(playlist.id));
     final countText = songCountAsync.when(
-      data: (c) => '$c tracks',
+      data: (c) => strings.songsCountTemplate.replaceFirst('{count}', '$c'),
       loading: () => '...',
       error: (_, _) => '',
     );
@@ -763,34 +769,53 @@ class _PlaylistSquareCard extends ConsumerWidget {
       borderRadius: BorderRadius.circular(24),
       onTap: onTap,
       onLongPress: () {
-        showModalBottomSheet<void>(
+        showLiquidGlassBottomSheet<void>(
           context: context,
-          builder: (ctx) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.edit_rounded),
-                  title: const Text('Rename'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    onRename();
-                  },
-                ),
-                ListTile(
-                  leading: Icon(Icons.delete_outline, color: theme.colorScheme.error),
-                  title: Text(
-                    'Delete',
-                    style: TextStyle(color: theme.colorScheme.error),
+          glassKey: const ValueKey('playlists_card_actions_glass_sheet'),
+          builder: (ctx) {
+            final semantic = AppSemanticColors.of(ctx);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    minTileHeight: kMinInteractiveDimension,
+                    leading: Icon(
+                      Icons.edit_rounded,
+                      color: semantic.textPrimary,
+                    ),
+                    title: Text(
+                      strings.rename,
+                      style: TextStyle(color: semantic.textPrimary),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      onRename();
+                    },
                   ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    onDelete();
-                  },
-                ),
-              ],
-            ),
-          ),
+                  ListTile(
+                    minTileHeight: kMinInteractiveDimension,
+                    leading: Icon(
+                      Icons.delete_outline_rounded,
+                      color: theme.colorScheme.error,
+                    ),
+                    title: Text(
+                      strings.delete,
+                      style: TextStyle(
+                        color: theme.colorScheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      onDelete();
+                    },
+                  ),
+                ],
+              ),
+            );
+          },
         );
       },
       child: Column(

@@ -11,8 +11,10 @@ import '../core/services/youtube/youtube_innertube_service.dart';
 import '../core/services/youtube/youtube_music_service.dart';
 import '../models/song.dart';
 import 'database_provider.dart';
+import 'discovery_provider.dart';
 import 'player_provider.dart';
 import 'settings_provider.dart';
+import 'spotify_transfer_provider.dart';
 
 final youtubeMusicServiceProvider = Provider<YouTubeMusicService>((ref) {
   return YouTubeMusicService.instance;
@@ -590,11 +592,44 @@ class YtmLibraryActions {
   }
 
   Future<void> deleteYtmPlaylist(String playlistId) async {
+    final trimmed = playlistId.trim();
+    final rawId = YouTubeInnerTubeService.normalizeRawPlaylistId(trimmed);
+    final vlId = rawId.isNotEmpty ? 'VL$rawId' : '';
+
     await _ref.read(youtubeBackendProvider).deletePlaylist(
           playlistId,
           session: _session,
         );
+
+    final idsToClean = <String>{
+      if (trimmed.isNotEmpty) trimmed,
+      if (rawId.isNotEmpty) rawId,
+      if (vlId.isNotEmpty) vlId,
+    };
+
+    try {
+      final syncStore = _ref.read(spotifySyncStoreProvider);
+      for (final id in idsToClean) {
+        await syncStore.removeByLocalPlaylistId(id);
+      }
+    } catch (_) {
+      // Best-effort cleanup when SharedPreferences is unavailable in headless tests.
+    }
+
+    try {
+      final pinnedNotifier = _ref.read(pinnedPlaylistIdsProvider.notifier);
+      for (final id in idsToClean) {
+        await pinnedNotifier.unpin(PinnedPlaylistIdsNotifier.ytmKey(id));
+      }
+    } catch (_) {
+      // Best-effort cleanup when SharedPreferences is unavailable in headless tests.
+    }
+
     _invalidatePlaylistProviders(playlistId);
+    _ref.invalidate(spotifySyncedPlaylistsProvider);
+    for (final id in idsToClean) {
+      _ref.invalidate(spotifySyncRecordProvider(id));
+    }
   }
 
   Future<void> addTracksToYtmPlaylist({

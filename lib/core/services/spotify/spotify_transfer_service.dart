@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import '../../../models/song.dart';
@@ -15,10 +16,13 @@ import 'spotify_transfer_models.dart';
 class SpotifyTransferGate {
   bool _paused = false;
   bool _cancelled = false;
+  int _resumeEpoch = 0;
   Completer<void>? _resumeCompleter;
+  final Completer<void> _cancelCompleter = Completer<void>();
 
   bool get isPaused => _paused;
   bool get isCancelled => _cancelled;
+  int get resumeEpoch => _resumeEpoch;
 
   void pause() {
     if (_cancelled || _paused) return;
@@ -29,6 +33,7 @@ class SpotifyTransferGate {
   void resume() {
     if (!_paused) return;
     _paused = false;
+    _resumeEpoch++;
     final completer = _resumeCompleter;
     _resumeCompleter = null;
     if (completer != null && !completer.isCompleted) {
@@ -39,6 +44,9 @@ class SpotifyTransferGate {
   void cancel() {
     _cancelled = true;
     _paused = false;
+    if (!_cancelCompleter.isCompleted) {
+      _cancelCompleter.complete();
+    }
     final completer = _resumeCompleter;
     _resumeCompleter = null;
     if (completer != null && !completer.isCompleted) {
@@ -54,6 +62,20 @@ class SpotifyTransferGate {
       if (completer == null) break;
       await completer.future;
     }
+    return !_cancelled;
+  }
+
+  /// Waits for [duration] unless cancelled early; returns `false` if cancelled.
+  Future<bool> waitCancellable(
+    Duration duration,
+    Future<void> Function(Duration) delayFn,
+  ) async {
+    if (_cancelled) return false;
+    if (duration <= Duration.zero) return !_cancelled;
+    await Future.any<void>([
+      delayFn(duration),
+      _cancelCompleter.future,
+    ]);
     return !_cancelled;
   }
 }
@@ -90,9 +112,19 @@ class SpotifyTransferService {
     required this.playlistRepository,
     required this.syncStore,
     DateTime Function()? nowFn,
+    Future<void> Function(Duration)? delayFn,
     this.pass1Concurrency = 4,
     this.pass2Concurrency = 3,
-  }) : _nowFn = nowFn ?? DateTime.now;
+  })  : _nowFn = nowFn ?? DateTime.now,
+        _delayFn = delayFn ?? Future<void>.delayed;
+
+  static const int rateLimitPauseThreshold = 3;
+  static const int maxRateLimitRetriesPerTrack = 2;
+  static const Duration maxRateLimitBackoff = Duration(seconds: 8);
+  static const List<Duration> rateLimitBackoffDelays = [
+    Duration(milliseconds: 1200),
+    Duration(milliseconds: 2800),
+  ];
 
   final SpotifyPublicPlaylistService spotifyService;
   final YouTubeInnerTubeService innerTubeService;
@@ -100,8 +132,23 @@ class SpotifyTransferService {
   final PlaylistRepository playlistRepository;
   final SpotifySyncStore syncStore;
   final DateTime Function() _nowFn;
+  final Future<void> Function(Duration) _delayFn;
   final int pass1Concurrency;
   final int pass2Concurrency;
+
+  static Duration _computeRateLimitBackoff({
+    required int attempt,
+    Duration? retryAfter,
+  }) {
+    if (retryAfter != null) {
+      if (retryAfter <= Duration.zero) return Duration.zero;
+      return retryAfter > maxRateLimitBackoff
+          ? maxRateLimitBackoff
+          : retryAfter;
+    }
+    final idx = attempt.clamp(0, rateLimitBackoffDelays.length - 1);
+    return rateLimitBackoffDelays[idx];
+  }
 
   /// Builds a playable Paws Music [Song] from a [SpotifyMatchCandidate].
   /// Plays anonymously via `ytm://<videoId>` without requiring YTM sign-in.
@@ -158,92 +205,224 @@ class SpotifyTransferService {
     required void Function(SpotifyTransferTrackItem updatedItem) onItemUpdated,
     void Function(int completedCount)? onPass1Progress,
     void Function()? onPass2Started,
+    void Function(YtmRateLimitException error)? onRateLimited,
+    bool pauseOnRateLimit = true,
   }) async {
     final results = List<SpotifyTransferTrackItem>.from(initialItems);
     if (results.isEmpty) return const [];
 
+    var consecutiveRateLimits = 0;
+    var lastResumeEpoch = gate.resumeEpoch;
+    YtmRateLimitException? fatalRateLimit;
+
     // -------------------- Pass 1: Songs-only --------------------
-    var pass1Cursor = 0;
-    var pass1Completed = 0;
-    final p1Workers = math.min(pass1Concurrency.clamp(1, 6), results.length);
+    final pass1Queue = Queue<int>.from([
+      for (var i = 0; i < results.length; i++)
+        if (!results[i].isResolved) i,
+    ]);
+    var pass1Completed = results.where((i) => i.isResolved).length;
 
     Future<void> pass1Worker() async {
-      while (true) {
-        if (!await gate.waitIfPaused()) return;
-        if (pass1Cursor >= results.length) return;
-        final idx = pass1Cursor++;
+      while (!gate.isCancelled && !gate.isPaused && fatalRateLimit == null) {
+        if (pass1Queue.isEmpty) return;
+        final idx = pass1Queue.removeFirst();
         final item = results[idx];
+        var rateLimitAttempts = 0;
 
-        final searching = item.copyWith(status: SpotifyMatchStatus.searching);
-        results[idx] = searching;
-        onItemUpdated(searching);
+        while (!gate.isCancelled && fatalRateLimit == null) {
+          if (gate.isPaused) {
+            pass1Queue.addFirst(idx);
+            if (results[idx].status != SpotifyMatchStatus.pending) {
+              final reverted = item.copyWith(status: SpotifyMatchStatus.pending);
+              results[idx] = reverted;
+              onItemUpdated(reverted);
+            }
+            return;
+          }
 
-        if (!await gate.waitIfPaused()) return;
+          final searching = item.copyWith(status: SpotifyMatchStatus.searching);
+          results[idx] = searching;
+          onItemUpdated(searching);
 
-        final outcome = await _searchSingleTrackPass1(
-          item.spotifyTrack,
-          session: ytmSession,
-        );
+          try {
+            final outcome = await _searchSingleTrackPass1(
+              item.spotifyTrack,
+              session: ytmSession,
+            );
+            if (gate.isCancelled) return;
+            consecutiveRateLimits = 0;
+            final updated = item.copyWith(
+              status: outcome.status,
+              candidates: outcome.candidates,
+              selectedCandidateIndex: outcome.selectedCandidateIndex,
+              clearSelectedCandidate: outcome.selectedCandidateIndex == null,
+            );
+            results[idx] = updated;
+            pass1Completed++;
+            onItemUpdated(updated);
+            onPass1Progress?.call(pass1Completed);
+            break;
+          } on YtmRateLimitException catch (e) {
+            if (gate.isCancelled) return;
+            consecutiveRateLimits++;
+            rateLimitAttempts++;
 
-        if (gate.isCancelled) return;
+            // Keep throttled track pending so it is never misclassified as notFound.
+            final reverted = item.copyWith(status: SpotifyMatchStatus.pending);
+            results[idx] = reverted;
+            onItemUpdated(reverted);
 
-        final updated = item.copyWith(
-          status: outcome.status,
-          candidates: outcome.candidates,
-          selectedCandidateIndex: outcome.selectedCandidateIndex,
-          clearSelectedCandidate: outcome.selectedCandidateIndex == null,
-        );
-        results[idx] = updated;
-        pass1Completed++;
-        onItemUpdated(updated);
-        onPass1Progress?.call(pass1Completed);
+            final shouldPause =
+                consecutiveRateLimits >= rateLimitPauseThreshold ||
+                    rateLimitAttempts > maxRateLimitRetriesPerTrack;
+            if (shouldPause || gate.isPaused) {
+              pass1Queue.addFirst(idx);
+              if (!pauseOnRateLimit) {
+                fatalRateLimit = e;
+                return;
+              }
+              if (!gate.isPaused) {
+                gate.pause();
+                onRateLimited?.call(e);
+              }
+              return;
+            }
+
+            final backoff = _computeRateLimitBackoff(
+              attempt: rateLimitAttempts - 1,
+              retryAfter: e.retryAfter,
+            );
+            if (!await gate.waitCancellable(backoff, _delayFn)) return;
+          }
+        }
       }
     }
 
-    await Future.wait([for (var w = 0; w < p1Workers; w++) pass1Worker()]);
-    if (gate.isCancelled) return List<SpotifyTransferTrackItem>.unmodifiable(results);
+    while (!gate.isCancelled &&
+        pass1Queue.isNotEmpty &&
+        fatalRateLimit == null) {
+      if (!await gate.waitIfPaused()) break;
+      if (gate.resumeEpoch != lastResumeEpoch) {
+        lastResumeEpoch = gate.resumeEpoch;
+        consecutiveRateLimits = 0;
+      }
+      final p1Workers = math.min(
+        pass1Concurrency.clamp(1, 6),
+        pass1Queue.length,
+      );
+      await Future.wait([for (var w = 0; w < p1Workers; w++) pass1Worker()]);
+    }
+
+    if (fatalRateLimit != null) {
+      throw SpotifyPublicPlaylistException(
+        SpotifyFetchErrorCode.rateLimited,
+        fatalRateLimit!.message,
+      );
+    }
+    if (gate.isCancelled) {
+      return List<SpotifyTransferTrackItem>.unmodifiable(results);
+    }
 
     // -------------------- Pass 2: Songs + Videos for uncertain/missing --------------------
-    final pass2Indices = <int>[
+    final pass2Queue = Queue<int>.from([
       for (var i = 0; i < results.length; i++)
         if (results[i].status == SpotifyMatchStatus.needsReview ||
             results[i].status == SpotifyMatchStatus.notFound)
           i,
-    ];
+    ]);
 
-    if (pass2Indices.isNotEmpty) {
+    if (pass2Queue.isNotEmpty) {
       onPass2Started?.call();
-      var pass2Cursor = 0;
-      final p2Workers =
-          math.min(pass2Concurrency.clamp(1, 4), pass2Indices.length);
 
       Future<void> pass2Worker() async {
-        while (true) {
-          if (!await gate.waitIfPaused()) return;
-          if (pass2Cursor >= pass2Indices.length) return;
-          final idx = pass2Indices[pass2Cursor++];
+        while (!gate.isCancelled && !gate.isPaused && fatalRateLimit == null) {
+          if (pass2Queue.isEmpty) return;
+          final idx = pass2Queue.removeFirst();
           final current = results[idx];
+          var rateLimitAttempts = 0;
 
-          final outcome = await _searchSingleTrackPass2(
-            current.spotifyTrack,
-            existingCandidates: current.candidates,
-            session: ytmSession,
-          );
+          while (!gate.isCancelled && fatalRateLimit == null) {
+            if (gate.isPaused) {
+              pass2Queue.addFirst(idx);
+              return;
+            }
 
-          if (gate.isCancelled) return;
+            try {
+              final outcome = await _searchSingleTrackPass2(
+                current.spotifyTrack,
+                existingCandidates: current.candidates,
+                session: ytmSession,
+              );
+              if (gate.isCancelled) return;
+              consecutiveRateLimits = 0;
+              final updated = current.copyWith(
+                status: outcome.status,
+                candidates: outcome.candidates,
+                selectedCandidateIndex: outcome.selectedCandidateIndex,
+                clearSelectedCandidate: outcome.selectedCandidateIndex == null,
+              );
+              results[idx] = updated;
+              onItemUpdated(updated);
+              break;
+            } on YtmRateLimitException catch (e) {
+              if (gate.isCancelled) return;
+              consecutiveRateLimits++;
+              rateLimitAttempts++;
 
-          final updated = current.copyWith(
-            status: outcome.status,
-            candidates: outcome.candidates,
-            selectedCandidateIndex: outcome.selectedCandidateIndex,
-            clearSelectedCandidate: outcome.selectedCandidateIndex == null,
-          );
-          results[idx] = updated;
-          onItemUpdated(updated);
+              if (current.status == SpotifyMatchStatus.notFound) {
+                final pending =
+                    current.copyWith(status: SpotifyMatchStatus.pending);
+                results[idx] = pending;
+                onItemUpdated(pending);
+              }
+
+              final shouldPause =
+                  consecutiveRateLimits >= rateLimitPauseThreshold ||
+                      rateLimitAttempts > maxRateLimitRetriesPerTrack;
+              if (shouldPause || gate.isPaused) {
+                pass2Queue.addFirst(idx);
+                if (!pauseOnRateLimit) {
+                  fatalRateLimit = e;
+                  return;
+                }
+                if (!gate.isPaused) {
+                  gate.pause();
+                  onRateLimited?.call(e);
+                }
+                return;
+              }
+
+              final backoff = _computeRateLimitBackoff(
+                attempt: rateLimitAttempts - 1,
+                retryAfter: e.retryAfter,
+              );
+              if (!await gate.waitCancellable(backoff, _delayFn)) return;
+            }
+          }
         }
       }
 
-      await Future.wait([for (var w = 0; w < p2Workers; w++) pass2Worker()]);
+      while (!gate.isCancelled &&
+          pass2Queue.isNotEmpty &&
+          fatalRateLimit == null) {
+        if (!await gate.waitIfPaused()) break;
+        if (gate.resumeEpoch != lastResumeEpoch) {
+          lastResumeEpoch = gate.resumeEpoch;
+          consecutiveRateLimits = 0;
+        }
+        final p2Workers = math.min(
+          pass2Concurrency.clamp(1, 4),
+          pass2Queue.length,
+        );
+        await Future.wait([for (var w = 0; w < p2Workers; w++) pass2Worker()]);
+      }
+
+      if (fatalRateLimit != null) {
+        throw SpotifyPublicPlaylistException(
+          SpotifyFetchErrorCode.rateLimited,
+          fatalRateLimit!.message,
+        );
+      }
     }
 
     return List<SpotifyTransferTrackItem>.unmodifiable(results);
@@ -267,6 +446,8 @@ class SpotifyTransferService {
           hl: 'en',
         );
         collected.addAll(hits);
+      } on YtmRateLimitException {
+        rethrow;
       } catch (_) {
         // Handled cleanly below; Pass 2 or fallback query may still succeed.
       }
@@ -300,6 +481,8 @@ class SpotifyTransferService {
             maxVideos: 0,
             maxTotal: 5,
           );
+        } on YtmRateLimitException {
+          rethrow;
         } catch (_) {
           // Retain primary candidates.
         }
@@ -340,6 +523,8 @@ class SpotifyTransferService {
           hl: 'en',
         );
         combined.addAll(broadHits);
+      } on YtmRateLimitException {
+        rethrow;
       } catch (_) {
         // Keep existing candidates if Pass 2 lookup fails.
       }
@@ -569,6 +754,7 @@ class SpotifyTransferService {
         gate: gate,
         ytmSession: ytmSession,
         onItemUpdated: (_) {},
+        pauseOnRateLimit: false,
       );
 
       // Collect existing videoIds already present in destination playlist to

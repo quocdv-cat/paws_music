@@ -12,9 +12,11 @@ import 'package:paws_music/core/services/database/app_database.dart';
 import 'package:paws_music/core/services/spotify/spotify_public_playlist_service.dart';
 import 'package:paws_music/core/services/spotify/spotify_track_matcher.dart';
 import 'package:paws_music/core/services/spotify/spotify_transfer_models.dart';
+import 'package:paws_music/core/services/spotify/spotify_transfer_service.dart';
 import 'package:paws_music/core/services/youtube/youtube_innertube_service.dart';
 import 'package:paws_music/models/song.dart';
 import 'package:paws_music/providers/database_provider.dart';
+import 'package:paws_music/providers/library_provider.dart';
 import 'package:paws_music/providers/online_music_provider.dart';
 import 'package:paws_music/providers/spotify_transfer_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1555,6 +1557,275 @@ void main() {
       expect(cleared.targetPlaylistName, '');
       expect(cleared.usedEmbedFallback, isFalse);
     });
+
+    test(
+      'QA-V210-P2-01: searchSpotifyCandidates throws YtmRateLimitException on 429/503/RESOURCE_EXHAUSTED while genuine HTTP 200 empty returns []',
+      () async {
+        final svc429 = YouTubeInnerTubeService(
+          client: MockClient(
+            (_) async => http.Response(
+              'Too Many Requests',
+              429,
+              headers: const {'retry-after': '4'},
+            ),
+          ),
+          delayFn: (_) async {},
+          allowLiveClientConfigFetch: false,
+        );
+        addTearDown(svc429.close);
+
+        await expectLater(
+          svc429.searchSpotifyCandidates('Starboy The Weeknd'),
+          throwsA(
+            isA<YtmRateLimitException>()
+                .having((e) => e.statusCode, 'statusCode', 429)
+                .having((e) => e.retryAfter, 'retryAfter', const Duration(seconds: 4)),
+          ),
+        );
+
+        final svc503 = YouTubeInnerTubeService(
+          client: MockClient((_) async => http.Response('Service Unavailable', 503)),
+          delayFn: (_) async {},
+          allowLiveClientConfigFetch: false,
+        );
+        addTearDown(svc503.close);
+
+        await expectLater(
+          svc503.searchSpotifyCandidates('Starboy The Weeknd'),
+          throwsA(
+            isA<YtmRateLimitException>()
+                .having((e) => e.statusCode, 'statusCode', 503),
+          ),
+        );
+
+        final svcPayload = YouTubeInnerTubeService(
+          client: MockClient(
+            (_) async => _jsonResponse({
+              'error': {
+                'code': 429,
+                'status': 'RESOURCE_EXHAUSTED',
+                'message': 'Quota exceeded / TOO_MANY_REQUESTS',
+              },
+            }),
+          ),
+          delayFn: (_) async {},
+          allowLiveClientConfigFetch: false,
+        );
+        addTearDown(svcPayload.close);
+
+        await expectLater(
+          svcPayload.searchSpotifyCandidates('Starboy The Weeknd'),
+          throwsA(isA<YtmRateLimitException>()),
+        );
+
+        final svcEmpty200 = YouTubeInnerTubeService(
+          client: MockClient(
+            (_) async => _jsonResponse(_ytmSearchResponse(const [])),
+          ),
+          delayFn: (_) async {},
+          allowLiveClientConfigFetch: false,
+        );
+        addTearDown(svcEmpty200.close);
+
+        final emptyResult =
+            await svcEmpty200.searchSpotifyCandidates('Nonexistent Track 9999');
+        expect(emptyResult, isEmpty);
+      },
+    );
+
+    test(
+      'QA-V210-P2-01: consecutive HTTP 429 keeps throttled tracks pending (never notFound), auto-pauses with rateLimitedNotice, and Resume completes cleanly',
+      () async {
+        final tracks = List.generate(
+          6,
+          (i) => _pathfinderTrackItem(
+            id: 'sp_rl_${i.toString().padLeft(16, '0')}',
+            title: 'RateTrack $i',
+            artists: ['Artist $i'],
+            durationMs: 200000,
+          ),
+        );
+
+        var throttleActive = false;
+        var matchedBeforeThrottle = 0;
+        final recordedDelays = <Duration>[];
+
+        final ytmMock = MockClient((req) async {
+          final body =
+              jsonDecode(utf8.decode(req.bodyBytes)) as Map<String, dynamic>;
+          final q = body['query'] as String;
+          final numMatch = RegExp(r'RateTrack (\d+)').firstMatch(q);
+          final idx = int.tryParse(numMatch?.group(1) ?? '') ?? 0;
+
+          if (throttleActive) {
+            return http.Response(
+              'Too Many Requests',
+              429,
+              headers: const {'retry-after': '2'},
+            );
+          }
+
+          // First 2 tracks succeed normally, then simulate YTM 429 throttle storm!
+          if (idx < 2 && matchedBeforeThrottle < 2) {
+            matchedBeforeThrottle++;
+            if (matchedBeforeThrottle >= 2) {
+              throttleActive = true;
+            }
+            return _jsonResponse(
+              _ytmSearchResponse([
+                _ytmResponsiveItem(
+                  videoId: 'vid_rl_$idx',
+                  title: 'RateTrack $idx',
+                  artists: ['Artist $idx'],
+                  duration: '3:20',
+                ),
+              ]),
+            );
+          }
+
+          if (throttleActive) {
+            return http.Response(
+              'Too Many Requests',
+              429,
+              headers: const {'retry-after': '2'},
+            );
+          }
+
+          return _jsonResponse(
+            _ytmSearchResponse([
+              _ytmResponsiveItem(
+                videoId: 'vid_rl_$idx',
+                title: 'RateTrack $idx',
+                artists: ['Artist $idx'],
+                duration: '3:20',
+              ),
+            ]),
+          );
+        });
+
+        final spotifySvc = SpotifyPublicPlaylistService(
+          client: buildSpotifyMock(() => tracks),
+          nowFn: () => DateTime(2026, 12, 31, 10),
+          delayFn: (_) async {},
+          hashCache: _InMemoryHashCache(),
+        );
+        final innerTubeSvc = YouTubeInnerTubeService(
+          client: ytmMock,
+          delayFn: (_) async {},
+          allowLiveClientConfigFetch: false,
+        );
+        final container = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            spotifyPublicPlaylistServiceProvider.overrideWithValue(spotifySvc),
+            youtubeInnerTubeServiceProvider.overrideWithValue(innerTubeSvc),
+            spotifyTransferServiceProvider.overrideWith((ref) {
+              return SpotifyTransferService(
+                spotifyService: ref.watch(spotifyPublicPlaylistServiceProvider),
+                innerTubeService: ref.watch(youtubeInnerTubeServiceProvider),
+                songRepository: ref.watch(songRepositoryProvider),
+                playlistRepository: ref.watch(playlistRepositoryProvider),
+                syncStore: ref.watch(spotifySyncStoreProvider),
+                delayFn: (d) async => recordedDelays.add(d),
+                pass1Concurrency: 2,
+                pass2Concurrency: 2,
+              );
+            }),
+            ytmAccountProvider.overrideWith(
+              () => _SignedOutYtmAccountNotifier(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final pausedCompleter = Completer<void>();
+        final sub = container.listen(spotifyTransferProvider, (_, next) {
+          if (next.isPaused &&
+              next.rateLimitedNotice &&
+              !pausedCompleter.isCompleted) {
+            pausedCompleter.complete();
+          }
+        });
+        addTearDown(sub.close);
+
+        final notifier = container.read(spotifyTransferProvider.notifier);
+        notifier.setInputUrl(
+          'https://open.spotify.com/playlist/$_samplePlaylistId',
+        );
+
+        final transferFuture = notifier.startTransfer();
+        await pausedCompleter.future.timeout(const Duration(seconds: 5));
+
+        // Let in-flight workers settle into paused state.
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        final pausedState = container.read(spotifyTransferProvider);
+        expect(pausedState.isPaused, isTrue);
+        expect(pausedState.rateLimitedNotice, isTrue);
+        // Critical QA-V210-P2-01 invariant: throttled tracks are NEVER marked notFound!
+        expect(pausedState.notFoundCount, 0);
+        expect(pausedState.matchedCount, greaterThanOrEqualTo(2));
+        expect(
+          pausedState.items
+              .where((i) => i.status == SpotifyMatchStatus.pending)
+              .length,
+          greaterThan(0),
+        );
+        expect(recordedDelays, isNotEmpty);
+
+        // Lift throttle and tap Resume -> notice clears and all 6 tracks finish cleanly!
+        throttleActive = false;
+        notifier.resume();
+        expect(container.read(spotifyTransferProvider).isPaused, isFalse);
+        expect(
+          container.read(spotifyTransferProvider).rateLimitedNotice,
+          isFalse,
+        );
+
+        await transferFuture;
+
+        final done = container.read(spotifyTransferProvider);
+        expect(done.isPaused, isFalse);
+        expect(done.rateLimitedNotice, isFalse);
+        expect(done.completedCount, 6);
+        expect(done.matchedCount, 6);
+        expect(done.notFoundCount, 0);
+      },
+    );
+
+    test(
+      'QA-V210-P2-01: genuine HTTP 200 empty search result still classifies track as notFound without rateLimitedNotice',
+      () async {
+        final tracks = [
+          _pathfinderTrackItem(
+            id: 'sp_nf_0000000000000001',
+            title: 'Genuinely Missing Song',
+            artists: ['Nobody At All'],
+            durationMs: 180000,
+          ),
+        ];
+
+        final container = createContainer(
+          spotifyHttp: buildSpotifyMock(() => tracks),
+          ytmHttp: MockClient(
+            (_) async => _jsonResponse(_ytmSearchResponse(const [])),
+          ),
+        );
+        addTearDown(container.dispose);
+
+        final notifier = container.read(spotifyTransferProvider.notifier);
+        notifier.setInputUrl(
+          'https://open.spotify.com/playlist/$_samplePlaylistId',
+        );
+        await notifier.startTransfer();
+
+        final st = container.read(spotifyTransferProvider);
+        expect(st.rateLimitedNotice, isFalse);
+        expect(st.isPaused, isFalse);
+        expect(st.notFoundCount, 1);
+        expect(st.items.single.status, SpotifyMatchStatus.notFound);
+      },
+    );
   });
 }
 

@@ -16,6 +16,7 @@ import '../../core/utils/app_utils.dart';
 import '../../core/utils/user_friendly_error.dart';
 import '../../models/song.dart';
 import '../../providers/device_tier_provider.dart';
+import '../../providers/discovery_provider.dart';
 import '../../providers/download_progress_provider.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/music_library_provider.dart';
@@ -32,6 +33,7 @@ import '../../widgets/error_state_view.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/loading_skeletons.dart';
 import '../../widgets/mini_player.dart';
+import '../../widgets/playlist_glass_dialogs.dart';
 import 'add_song_to_playlist_sheet.dart';
 
 enum _PlaylistSortOrder { defaultOrder, titleAsc, artistAsc, durationAsc }
@@ -62,157 +64,95 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
     );
   }
 
-  void _showRenameDialog(PlaylistWithSongs playlist) {
+  Future<void> _showRenameDialog(PlaylistWithSongs playlist) async {
     final strings = ref.read(appStringsProvider);
-    final nameController = TextEditingController(text: playlist.name);
-    final formKey = GlobalKey<FormState>();
-
-    showDialog<void>(
+    await showLiquidGlassDialog<void>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(strings.playlistRenameTitle),
-          content: Form(
-            key: formKey,
-            child: TextFormField(
-              controller: nameController,
-              autofocus: true,
-              decoration: InputDecoration(labelText: strings.nameLabel),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return strings.playlistRequired;
-                }
-                return null;
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(strings.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (!formKey.currentState!.validate()) return;
-                final repo = ref.read(playlistRepositoryProvider);
-                await repo.renamePlaylist(
-                  playlist.id,
-                  nameController.text.trim(),
-                );
-                ref.invalidate(playlistWithSongsProvider(playlist.id));
-                ref.invalidate(playlistsProvider);
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
-                }
-              },
-              child: Text(strings.save),
-            ),
-          ],
-        );
-      },
+      glassKey: const ValueKey('playlist_rename_glass_dialog'),
+      maxWidth: 400,
+      builder: (dialogContext) => _PlaylistRenameGlassForm(
+        strings: strings,
+        initialName: playlist.name,
+        onSave: (newName) async {
+          await ref
+              .read(playlistRepositoryProvider)
+              .renamePlaylist(playlist.id, newName);
+          ref.invalidate(playlistWithSongsProvider(playlist.id));
+          ref.invalidate(playlistsProvider);
+        },
+      ),
     );
   }
 
-  void _showEditDialog(PlaylistWithSongs playlist) {
+  Future<void> _showEditDialog(PlaylistWithSongs playlist) async {
     final strings = ref.read(appStringsProvider);
-    final nameController = TextEditingController(text: playlist.name);
-    final descriptionController =
-        TextEditingController(text: playlist.description);
-    final formKey = GlobalKey<FormState>();
-
-    showDialog<void>(
+    await showLiquidGlassDialog<void>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(strings.playlistEditTitle),
-          content: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: nameController,
-                  decoration: InputDecoration(labelText: strings.nameLabel),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return strings.playlistRequired;
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: descriptionController,
-                  decoration: InputDecoration(
-                    labelText: strings.playlistDescriptionOptional,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(strings.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (!formKey.currentState!.validate()) return;
-                final repo = ref.read(playlistRepositoryProvider);
-                await repo.updatePlaylist(
-                  playlist.id,
-                  nameController.text.trim(),
-                  descriptionController.text.trim(),
-                );
-                ref.invalidate(playlistWithSongsProvider(playlist.id));
-                ref.invalidate(playlistsProvider);
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
-                }
-              },
-              child: Text(strings.save),
-            ),
-          ],
-        );
-      },
+      glassKey: const ValueKey('playlist_edit_glass_dialog'),
+      maxWidth: 400,
+      builder: (dialogContext) => _PlaylistEditGlassForm(
+        strings: strings,
+        initialName: playlist.name,
+        initialDescription: playlist.description,
+        onSave: (newName, newDescription) async {
+          await ref.read(playlistRepositoryProvider).updatePlaylist(
+                playlist.id,
+                newName,
+                newDescription,
+              );
+          ref.invalidate(playlistWithSongsProvider(playlist.id));
+          ref.invalidate(playlistsProvider);
+        },
+      ),
     );
   }
 
-  void _showDeleteDialog(PlaylistWithSongs playlist) {
+  Future<void> _showDeleteDialog(
+    PlaylistWithSongs playlist, {
+    required bool hasSpotifySync,
+  }) async {
     final strings = ref.read(appStringsProvider);
-    showDialog<void>(
+    final deleted = await showDeletePlaylistGlassDialog(
       context: context,
-      builder: (dialogContext) {
-        final colorScheme = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          title: Text(strings.playlistDeleteTitle),
-          content: Text(
-            strings.playlistDeleteConfirm.replaceFirst('{name}', playlist.name),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(strings.cancel),
-            ),
-            TextButton(
-              onPressed: () async {
-                final repo = ref.read(playlistRepositoryProvider);
-                await repo.deletePlaylist(playlist.id);
-                ref.invalidate(playlistsProvider);
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
-                }
-                if (mounted && Navigator.of(context).canPop()) {
-                  Navigator.of(context).pop();
-                }
-              },
-              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
-              child: Text(strings.delete),
-            ),
-          ],
-        );
+      strings: strings,
+      playlistName: playlist.name,
+      isYtm: false,
+      trackCount: playlist.songs.length,
+      hasSpotifySync: hasSpotifySync,
+      onConfirmDelete: () async {
+        final repo = ref.read(playlistRepositoryProvider);
+        await repo.deletePlaylist(playlist.id);
+        await ref
+            .read(spotifySyncStoreProvider)
+            .removeByLocalPlaylistId(playlist.id);
+        await ref
+            .read(pinnedPlaylistIdsProvider.notifier)
+            .unpin(PinnedPlaylistIdsNotifier.localKey(playlist.id));
+        ref.invalidate(playlistsProvider);
+        ref.invalidate(playlistWithSongsProvider(playlist.id));
+        ref.invalidate(playlistSongCountProvider(playlist.id));
+        ref.invalidate(spotifySyncedPlaylistsProvider);
+        ref.invalidate(spotifySyncRecordProvider(playlist.id));
       },
     );
+
+    if (deleted && mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedLocalToast
+                  .replaceFirst('{name}', playlist.name),
+            ),
+          ),
+        );
+    }
   }
 
   Future<void> _removeSong(PlaylistWithSongs playlist, Song song) async {
@@ -332,6 +272,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
           coverArtworkPath: playlist.cover,
           songsAsync: AsyncData(playlist.songs),
           isYtm: false,
+          isEditable: true,
+          canDelete: true,
           hasSpotifySync: syncRecord != null,
           isSyncingSpotify: isSyncingSpotify,
           onSyncSpotify: syncRecord != null ? _syncFromSpotify : null,
@@ -354,7 +296,10 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                 _showEditDialog(playlist);
                 break;
               case 'delete':
-                _showDeleteDialog(playlist);
+                _showDeleteDialog(
+                  playlist,
+                  hasSpotifySync: syncRecord != null,
+                );
                 break;
             }
           },
@@ -684,10 +629,82 @@ class _YtmPlaylistDetailScreenState
     }
   }
 
+  Future<void> _showDeleteYtmDialog(
+    List<Song> songs, {
+    required bool hasSpotifySync,
+  }) async {
+    final strings = ref.read(appStringsProvider);
+    final session = ref.read(ytmAccountProvider).asData?.value;
+    if (!YouTubeInnerTubeService.canDeleteYtmPlaylist(
+      widget.playlist,
+      session,
+    )) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(strings.playlistDeleteProtectedError),
+            ),
+          );
+      }
+      return;
+    }
+
+    final deleted = await showDeletePlaylistGlassDialog(
+      context: context,
+      strings: strings,
+      playlistName: widget.playlist.title,
+      isYtm: true,
+      trackCount: songs.isNotEmpty ? songs.length : null,
+      hasSpotifySync: hasSpotifySync,
+      onConfirmDelete: () => ref
+          .read(ytmLibraryActionsProvider)
+          .deleteYtmPlaylist(widget.playlist.id),
+    );
+
+    if (deleted && mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              strings.playlistDeletedYtmToast
+                  .replaceFirst('{name}', widget.playlist.title),
+            ),
+          ),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final rawTracksAsync =
         ref.watch(ytmPlaylistTracksProvider(widget.playlist.browseId));
+    final ytmSession = ref.watch(ytmAccountProvider).asData?.value;
+    final canDelete = YouTubeInnerTubeService.canDeleteYtmPlaylist(
+      widget.playlist,
+      ytmSession,
+    );
+    final rawId =
+        YouTubeInnerTubeService.normalizeRawPlaylistId(widget.playlist.id);
+    final syncRecord =
+        ref.watch(spotifySyncRecordProvider(widget.playlist.id)).asData?.value ??
+            (rawId.isNotEmpty && rawId != widget.playlist.id
+                ? ref.watch(spotifySyncRecordProvider(rawId)).asData?.value
+                : null) ??
+            (widget.playlist.browseId != widget.playlist.id
+                ? ref
+                    .watch(spotifySyncRecordProvider(widget.playlist.browseId))
+                    .asData
+                    ?.value
+                : null);
     final tracksAsync = _optimisticOrder != null
         ? AsyncData(
             _optimisticallyRemovedIds.isEmpty
@@ -723,6 +740,9 @@ class _YtmPlaylistDetailScreenState
       coverArtworkPath: widget.playlist.thumbnailUrl,
       songsAsync: tracksAsync,
       isYtm: true,
+      isEditable: widget.playlist.isEditable,
+      canDelete: canDelete,
+      hasSpotifySync: syncRecord != null,
       downloadedSongIds: downloadedIds,
       isDownloadingAll: _isDownloadingAll,
       onRetry: () {
@@ -755,12 +775,258 @@ class _YtmPlaylistDetailScreenState
               ytmPlaylistTracksProvider(widget.playlist.browseId),
             );
             break;
+          case 'delete':
+            _showDeleteYtmDialog(
+              songs,
+              hasSpotifySync: syncRecord != null,
+            );
+            break;
         }
       },
       onDownloadAll: _downloadAllTracks,
       onDownloadSong: _downloadTrack,
       onRemoveSong: _canRemoveTracks ? _removeYtmSong : null,
       onReorderSong: _canReorderTracks ? _reorderYtmTrack : null,
+    );
+  }
+}
+
+class _PlaylistRenameGlassForm extends StatefulWidget {
+  const _PlaylistRenameGlassForm({
+    required this.strings,
+    required this.initialName,
+    required this.onSave,
+  });
+
+  final AppStrings strings;
+  final String initialName;
+  final Future<void> Function(String newName) onSave;
+
+  @override
+  State<_PlaylistRenameGlassForm> createState() =>
+      _PlaylistRenameGlassFormState();
+}
+
+class _PlaylistRenameGlassFormState extends State<_PlaylistRenameGlassForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final strings = widget.strings;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              strings.playlistRenameTitle,
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: semantic.textPrimary,
+                fontWeight: FontWeight.w800,
+                fontSize: 19,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _nameController,
+              autofocus: true,
+              enabled: !_isSaving,
+              style: TextStyle(color: semantic.textPrimary),
+              decoration: InputDecoration(labelText: strings.nameLabel),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return strings.playlistRequired;
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: _isSaving ? null : () => Navigator.pop(context),
+                    child: Text(strings.cancel),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: _isSaving
+                        ? null
+                        : () async {
+                            if (!_formKey.currentState!.validate()) return;
+                            setState(() => _isSaving = true);
+                            await widget.onSave(_nameController.text.trim());
+                            if (context.mounted) Navigator.pop(context);
+                          },
+                    child: _isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Text(strings.save),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaylistEditGlassForm extends StatefulWidget {
+  const _PlaylistEditGlassForm({
+    required this.strings,
+    required this.initialName,
+    required this.initialDescription,
+    required this.onSave,
+  });
+
+  final AppStrings strings;
+  final String initialName;
+  final String initialDescription;
+  final Future<void> Function(String newName, String newDescription) onSave;
+
+  @override
+  State<_PlaylistEditGlassForm> createState() => _PlaylistEditGlassFormState();
+}
+
+class _PlaylistEditGlassFormState extends State<_PlaylistEditGlassForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _descriptionController;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _descriptionController =
+        TextEditingController(text: widget.initialDescription);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final strings = widget.strings;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              strings.playlistEditTitle,
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: semantic.textPrimary,
+                fontWeight: FontWeight.w800,
+                fontSize: 19,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _nameController,
+              enabled: !_isSaving,
+              style: TextStyle(color: semantic.textPrimary),
+              decoration: InputDecoration(labelText: strings.nameLabel),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return strings.playlistRequired;
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _descriptionController,
+              enabled: !_isSaving,
+              style: TextStyle(color: semantic.textPrimary),
+              decoration: InputDecoration(
+                labelText: strings.playlistDescriptionOptional,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: _isSaving ? null : () => Navigator.pop(context),
+                    child: Text(strings.cancel),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, kMinInteractiveDimension),
+                    ),
+                    onPressed: _isSaving
+                        ? null
+                        : () async {
+                            if (!_formKey.currentState!.validate()) return;
+                            setState(() => _isSaving = true);
+                            await widget.onSave(
+                              _nameController.text.trim(),
+                              _descriptionController.text.trim(),
+                            );
+                            if (context.mounted) Navigator.pop(context);
+                          },
+                    child: _isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Text(strings.save),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -817,6 +1083,8 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
     required this.downloadedSongIds,
     required this.onMoreSelected,
     required this.onDownloadAll,
+    this.isEditable = false,
+    this.canDelete = false,
     this.isDownloadingAll = false,
     this.hasSpotifySync = false,
     this.isSyncingSpotify = false,
@@ -833,6 +1101,8 @@ class _HeroPlaylistDetailView extends ConsumerStatefulWidget {
   final String? coverArtworkPath;
   final AsyncValue<List<Song>> songsAsync;
   final bool isYtm;
+  final bool isEditable;
+  final bool canDelete;
   final Set<String> downloadedSongIds;
   final bool isDownloadingAll;
   final bool hasSpotifySync;
@@ -1013,20 +1283,160 @@ class _HeroPlaylistDetailViewState
       _searchQuery.trim().isEmpty &&
       visibleSongs.length > 1;
 
+  void _openPlaylistInfoDialog(
+    List<Song> allSongs,
+    List<Song> filteredSongs,
+    Color accentColor,
+  ) {
+    final strings = ref.read(appStringsProvider);
+    final playSource = filteredSongs.isNotEmpty ? filteredSongs : allSongs;
+    final downloadedCount = allSongs.where(_isSongDownloaded).length;
+
+    showPlaylistInfoGlassDialog(
+      context: context,
+      strings: strings,
+      title: widget.title,
+      subtitle: widget.subtitle,
+      isYtm: widget.isYtm,
+      songs: allSongs,
+      downloadedCount: downloadedCount,
+      coverArtworkPath: widget.coverArtworkPath,
+      isLoadingSongs: widget.songsAsync.isLoading && allSongs.isEmpty,
+      isEditable: widget.isEditable,
+      hasSpotifySync: widget.hasSpotifySync,
+      isSyncingSpotify: widget.isSyncingSpotify,
+      canDelete: widget.canDelete,
+      accentColor: accentColor,
+      onPlayAll: playSource.isNotEmpty ? () => _playAll(playSource) : null,
+      onShuffle: playSource.isNotEmpty ? () => _shufflePlay(playSource) : null,
+      onDownloadAll: () => widget.onDownloadAll(allSongs),
+      onAddSongs: !widget.isYtm
+          ? () => widget.onMoreSelected('add_songs', allSongs)
+          : null,
+      onRename: !widget.isYtm
+          ? () => widget.onMoreSelected('rename', allSongs)
+          : null,
+      onEdit: !widget.isYtm
+          ? () => widget.onMoreSelected('edit', allSongs)
+          : null,
+      onSyncSpotify:
+          (!widget.isYtm && widget.hasSpotifySync && widget.onSyncSpotify != null)
+              ? widget.onSyncSpotify
+              : null,
+      onRefresh: widget.isYtm
+          ? () => widget.onMoreSelected('refresh', allSongs)
+          : null,
+      onDelete: widget.canDelete
+          ? () => widget.onMoreSelected('delete', allSongs)
+          : null,
+    );
+  }
+
+  Future<void> _openMoreOptionsDialog({
+    required List<Song> allSongs,
+    required List<Song> filteredSongs,
+    required Color accentColor,
+    required AppStrings strings,
+  }) async {
+    HapticFeedback.selectionClick();
+    final items = <PlaylistGlassOptionItem>[
+      PlaylistGlassOptionItem(
+        key: const ValueKey('playlist_option_info_action'),
+        icon: Icons.info_outline_rounded,
+        label: strings.playlistInfoTitle,
+        value: 'info',
+      ),
+      if (widget.isYtm) ...[
+        PlaylistGlassOptionItem(
+          icon: Icons.playlist_play_rounded,
+          label: strings.playlistPlayNextLower,
+          value: 'play_next',
+        ),
+        PlaylistGlassOptionItem(
+          icon: Icons.queue_music_rounded,
+          label: strings.playlistAddAllToQueue,
+          value: 'add_all_queue',
+        ),
+        PlaylistGlassOptionItem(
+          icon: Icons.refresh_rounded,
+          label: strings.refresh,
+          value: 'refresh',
+        ),
+        if (widget.canDelete)
+          PlaylistGlassOptionItem(
+            key: const ValueKey('ytm_playlist_delete_action'),
+            icon: Icons.delete_outline_rounded,
+            label: strings.playlistDeleteTitle,
+            value: 'delete',
+            isDestructive: true,
+          ),
+      ] else ...[
+        if (widget.hasSpotifySync)
+          PlaylistGlassOptionItem(
+            icon: Icons.sync_rounded,
+            label: widget.isSyncingSpotify
+                ? strings.spotifySyncing
+                : strings.spotifySyncNow,
+            value: 'sync_now',
+            enabled: !widget.isSyncingSpotify,
+          ),
+        PlaylistGlassOptionItem(
+          icon: Icons.playlist_add_rounded,
+          label: strings.playlistAddSongs,
+          value: 'add_songs',
+        ),
+        PlaylistGlassOptionItem(
+          icon: Icons.drive_file_rename_outline_rounded,
+          label: strings.rename,
+          value: 'rename',
+        ),
+        PlaylistGlassOptionItem(
+          icon: Icons.edit_outlined,
+          label: strings.edit,
+          value: 'edit',
+        ),
+        PlaylistGlassOptionItem(
+          key: const ValueKey('local_playlist_delete_action'),
+          icon: Icons.delete_outline_rounded,
+          label: strings.delete,
+          value: 'delete',
+          isDestructive: true,
+        ),
+      ],
+    ];
+
+    final selected = await showPlaylistOptionsGlassDialog(
+      context: context,
+      title: widget.title,
+      items: items,
+      accentColor: accentColor,
+    );
+    if (!mounted || selected == null) return;
+    if (selected == 'info') {
+      _openPlaylistInfoDialog(allSongs, filteredSongs, accentColor);
+    } else {
+      widget.onMoreSelected(selected, allSongs);
+    }
+  }
+
   void _openTrackActions(Song song, List<Song> visibleSongs, int index) {
     final strings = ref.read(appStringsProvider);
     final playerSvc = ref.read(audioPlayerServiceProvider);
     final isRemoteYtm = YouTubeMusicService.isYouTubeSong(song);
     final canReorderNow = _canReorderNow(visibleSongs);
 
-    showModalBottomSheet<void>(
+    showLiquidGlassBottomSheet<void>(
       context: context,
+      glassKey: const ValueKey('playlist_track_actions_glass_sheet'),
+      accentColor: _derivedAccentColor,
       builder: (sheetCtx) {
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+        final theme = Theme.of(sheetCtx);
+        final semantic = AppSemanticColors.of(sheetCtx);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
                 child: Row(
@@ -1045,16 +1455,18 @@ class _HeroPlaylistDetailViewState
                             song.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(sheetCtx)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: semantic.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                           Text(
                             song.artist,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(sheetCtx).textTheme.bodySmall,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: semantic.textSecondary,
+                            ),
                           ),
                         ],
                       ),
@@ -1062,18 +1474,33 @@ class _HeroPlaylistDetailViewState
                   ],
                 ),
               ),
-              const Divider(height: 1),
+              Divider(
+                height: 1,
+                color: semantic.textPrimary.withValues(alpha: 0.12),
+              ),
               ListTile(
-                leading: const Icon(Icons.play_arrow_rounded),
-                title: Text(strings.playNow),
+                leading: Icon(
+                  Icons.play_arrow_rounded,
+                  color: semantic.textPrimary,
+                ),
+                title: Text(
+                  strings.playNow,
+                  style: TextStyle(color: semantic.textPrimary),
+                ),
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   playerSvc.playQueue(visibleSongs, startIndex: index);
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.playlist_play_rounded),
-                title: Text(strings.playNext),
+                leading: Icon(
+                  Icons.playlist_play_rounded,
+                  color: semantic.textPrimary,
+                ),
+                title: Text(
+                  strings.playNext,
+                  style: TextStyle(color: semantic.textPrimary),
+                ),
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   playerSvc.addNext(song);
@@ -1088,8 +1515,14 @@ class _HeroPlaylistDetailViewState
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.queue_music_rounded),
-                title: Text(strings.addToQueue),
+                leading: Icon(
+                  Icons.queue_music_rounded,
+                  color: semantic.textPrimary,
+                ),
+                title: Text(
+                  strings.addToQueue,
+                  style: TextStyle(color: semantic.textPrimary),
+                ),
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   playerSvc.addToQueue(song);
@@ -1107,8 +1540,14 @@ class _HeroPlaylistDetailViewState
                   isRemoteYtm &&
                   widget.onDownloadSong != null)
                 ListTile(
-                  leading: const Icon(Icons.download_rounded),
-                  title: Text(strings.downloadLocal),
+                  leading: Icon(
+                    Icons.download_rounded,
+                    color: semantic.textPrimary,
+                  ),
+                  title: Text(
+                    strings.downloadLocal,
+                    style: TextStyle(color: semantic.textPrimary),
+                  ),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     widget.onDownloadSong!(song);
@@ -1116,8 +1555,14 @@ class _HeroPlaylistDetailViewState
                 ),
               if (canReorderNow && index > 0)
                 ListTile(
-                  leading: const Icon(Icons.arrow_upward_rounded),
-                  title: Text(strings.playlistMoveUp),
+                  leading: Icon(
+                    Icons.arrow_upward_rounded,
+                    color: semantic.textPrimary,
+                  ),
+                  title: Text(
+                    strings.playlistMoveUp,
+                    style: TextStyle(color: semantic.textPrimary),
+                  ),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     widget.onReorderSong!(visibleSongs, index, index - 1);
@@ -1125,8 +1570,14 @@ class _HeroPlaylistDetailViewState
                 ),
               if (canReorderNow && index < visibleSongs.length - 1)
                 ListTile(
-                  leading: const Icon(Icons.arrow_downward_rounded),
-                  title: Text(strings.playlistMoveDown),
+                  leading: Icon(
+                    Icons.arrow_downward_rounded,
+                    color: semantic.textPrimary,
+                  ),
+                  title: Text(
+                    strings.playlistMoveDown,
+                    style: TextStyle(color: semantic.textPrimary),
+                  ),
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     widget.onReorderSong!(visibleSongs, index, index + 1);
@@ -1136,12 +1587,13 @@ class _HeroPlaylistDetailViewState
                 ListTile(
                   leading: Icon(
                     Icons.remove_circle_outline_rounded,
-                    color: Theme.of(sheetCtx).colorScheme.error,
+                    color: theme.colorScheme.error,
                   ),
                   title: Text(
                     strings.playlistRemoveFromPlaylist,
                     style: TextStyle(
-                      color: Theme.of(sheetCtx).colorScheme.error,
+                      color: theme.colorScheme.error,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   onTap: () {
@@ -1150,7 +1602,6 @@ class _HeroPlaylistDetailViewState
                   },
                 ),
             ],
-            ),
           ),
         );
       },
@@ -1212,6 +1663,7 @@ class _HeroPlaylistDetailViewState
                     heroHeight: heroHeight,
                     bgColor: bgColor,
                     onBgColor: onBgColor,
+                    accentColor: accentColor,
                     isDark: isDark,
                     songs: allSongs,
                     filteredSongs: filteredSongs,
@@ -1247,6 +1699,8 @@ class _HeroPlaylistDetailViewState
             _buildFloatingTopBar(
               context: context,
               allSongs: allSongs,
+              filteredSongs: filteredSongs,
+              accentColor: accentColor,
               strings: strings,
             ),
             Positioned(
@@ -1272,6 +1726,7 @@ class _HeroPlaylistDetailViewState
     required double heroHeight,
     required Color bgColor,
     required Color onBgColor,
+    required Color accentColor,
     required bool isDark,
     required List<Song> songs,
     required List<Song> filteredSongs,
@@ -1332,36 +1787,88 @@ class _HeroPlaylistDetailViewState
                 ),
               ),
               Positioned(
-                left: 24,
-                right: 24,
-                bottom: 8,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            color: onBgColor,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.35,
-                            height: 1.15,
+                left: 20,
+                right: 20,
+                bottom: 4,
+                child: Semantics(
+                  button: true,
+                  label: strings.playlistInfoTitle,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      key: const ValueKey('playlist_header_info_tap'),
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _openPlaylistInfoDialog(
+                          songs,
+                          filteredSongs,
+                          accentColor,
+                        );
+                      },
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minHeight: kMinInteractiveDimension,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      widget.subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: onBgColor.withValues(alpha: 0.68),
-                            fontWeight: FontWeight.w500,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                widget.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .headlineMedium
+                                    ?.copyWith(
+                                      color: onBgColor,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.35,
+                                      height: 1.15,
+                                    ),
+                              ),
+                              const SizedBox(height: 5),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      widget.subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: onBgColor.withValues(
+                                              alpha: 0.68,
+                                            ),
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 15,
+                                    color: onBgColor.withValues(alpha: 0.68),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
+                        ),
+                      ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -1795,6 +2302,8 @@ class _HeroPlaylistDetailViewState
   Widget _buildFloatingTopBar({
     required BuildContext context,
     required List<Song> allSongs,
+    required List<Song> filteredSongs,
+    required Color accentColor,
     required AppStrings strings,
   }) {
     final theme = Theme.of(context);
@@ -1852,132 +2361,28 @@ class _HeroPlaylistDetailViewState
                           height: 18,
                           color: Colors.white.withValues(alpha: 0.22),
                         ),
-                        PopupMenuButton<String>(
-                          tooltip: strings.more,
-                          padding: EdgeInsets.zero,
-                          position: PopupMenuPosition.under,
-                          onSelected: (value) =>
-                              widget.onMoreSelected(value, allSongs),
-                          itemBuilder: (_) => widget.isYtm
-                              ? [
-                                  PopupMenuItem(
-                                    value: 'play_next',
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.playlist_play_rounded,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.playlistPlayNextLower),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'add_all_queue',
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.queue_music_rounded,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.playlistAddAllToQueue),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'refresh',
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.refresh_rounded,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.refresh),
-                                      ],
-                                    ),
-                                  ),
-                                ]
-                              : [
-                                  if (widget.hasSpotifySync)
-                                    PopupMenuItem(
-                                      value: 'sync_now',
-                                      enabled: !widget.isSyncingSpotify,
-                                      child: Row(
-                                        children: [
-                                          const Icon(
-                                            Icons.sync_rounded,
-                                            size: 20,
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Text(
-                                            widget.isSyncingSpotify
-                                                ? strings.spotifySyncing
-                                                : strings.spotifySyncNow,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  PopupMenuItem(
-                                    value: 'add_songs',
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.playlist_add_rounded,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.playlistAddSongs),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'rename',
-                                    child: Row(
-                                      children: [
-                                        const Icon(
-                                            Icons
-                                                .drive_file_rename_outline_rounded,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.rename),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'edit',
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.edit_outlined,
-                                            size: 20),
-                                        const SizedBox(width: 10),
-                                        Text(strings.edit),
-                                      ],
-                                    ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          Icons.delete_outline_rounded,
-                                          size: 20,
-                                          color: theme.colorScheme.error,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Text(
-                                          strings.delete,
-                                          style: TextStyle(
-                                            color: theme.colorScheme.error,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                          child: const Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
+                        Tooltip(
+                          message: strings.more,
+                          child: InkWell(
+                            borderRadius: const BorderRadius.horizontal(
+                              right: Radius.circular(24),
                             ),
-                            child: Icon(
-                              Icons.more_horiz_rounded,
-                              size: 21,
-                              color: Colors.white,
+                            onTap: () => _openMoreOptionsDialog(
+                              allSongs: allSongs,
+                              filteredSongs: filteredSongs,
+                              accentColor: accentColor,
+                              strings: strings,
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: Icon(
+                                Icons.more_horiz_rounded,
+                                size: 21,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),
