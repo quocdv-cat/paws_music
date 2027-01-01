@@ -114,7 +114,7 @@ class _FakeSpotifyTransferNotifier extends SpotifyTransferNotifier {
   @override
   void resume() {
     resumeCalls++;
-    state = state.copyWith(isPaused: false);
+    state = state.copyWith(isPaused: false, rateLimitedNotice: false);
   }
 
   @override
@@ -325,6 +325,7 @@ SpotifyTransferState _stage1State({bool withPreview = true}) {
 SpotifyTransferState _stage2State({
   bool paused = false,
   bool finished = true,
+  bool rateLimitedNotice = false,
   SpotifyTransferFilter filter = SpotifyTransferFilter.all,
 }) {
   final items = _sampleTrackItems();
@@ -333,6 +334,7 @@ SpotifyTransferState _stage2State({
     preview: _samplePreview(),
     targetPlaylistName: 'Lofi Girl from Spotify',
     isPaused: paused,
+    rateLimitedNotice: rateLimitedNotice,
     currentStep: finished
         ? SpotifyTransferStep.reviewSuspicious
         : SpotifyTransferStep.searchYtm,
@@ -708,6 +710,41 @@ void main() {
       await tester.pumpAndSettle();
       expect(fake2.cancelCalls, 1);
     });
+
+    for (final lang in const [AppLanguage.en, AppLanguage.vi]) {
+      testWidgets(
+        'QA-V210-P2-01: rate-limit banner visible in [${lang.name}] at 360x800 1.3x with 0 overflow and hides after Resume',
+        (tester) async {
+          final strings = AppStrings.of(lang);
+          final fake = await pumpTransferScreen(
+            tester,
+            initialState: _stage2State(
+              paused: true,
+              finished: false,
+              rateLimitedNotice: true,
+            ),
+            viewport: const Size(360, 800),
+            language: lang,
+            textScale: 1.3,
+          );
+
+          expect(tester.takeException(), isNull);
+          final bannerFinder =
+              find.byKey(const ValueKey('spotify_transfer_rate_limit_banner'));
+          expect(bannerFinder, findsOneWidget);
+          expect(find.text(strings.spotifyTransferRateLimitNotice), findsOneWidget);
+
+          // Tapping Resume clears the rate-limit banner cleanly
+          final resumeBtn =
+              find.byKey(const ValueKey('spotify_transfer_pause_button'));
+          await tester.tap(resumeBtn);
+          await tester.pumpAndSettle();
+          expect(fake.resumeCalls, 1);
+          expect(bannerFinder, findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
   });
 
   group('Stage 3 Review interactions', () {

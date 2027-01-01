@@ -147,6 +147,12 @@ class StageProgressView extends ConsumerWidget {
                         message: strings.spotifyEmbedFallbackNotice,
                       ),
                     ],
+                    if (state.rateLimitedNotice) ...[
+                      const SizedBox(height: 10),
+                      _RateLimitNoticeBanner(
+                        message: strings.spotifyTransferRateLimitNotice,
+                      ),
+                    ],
                     if (state.createErrorCode != null) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -371,5 +377,56 @@ class StageProgressView extends ConsumerWidget {
       SpotifyTransferStep.reviewSuspicious => strings.spotifyStepReview,
       SpotifyTransferStep.createPlaylist => strings.spotifyStepCreate,
     };
+  }
+}
+
+class _RateLimitNoticeBanner extends StatelessWidget {
+  const _RateLimitNoticeBanner({
+    required this.message,
+  });
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final tint = isDark ? const Color(0xFFFFB74D) : const Color(0xFFB45309);
+
+    return Container(
+      key: const ValueKey('spotify_transfer_rate_limit_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: isDark ? 0.14 : 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: tint.withValues(alpha: isDark ? 0.34 : 0.30),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.hourglass_top_rounded,
+              size: 18,
+              color: tint,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: tint,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
