@@ -1,19 +1,20 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4031,
-  "versionName": "2.1.0",
+  "versionCode": 4032,
+  "versionName": "2.1.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk",
-  "sha256": "0D2368981F925C5E550A974BD06E91EC43316317CDAE4DEAAFF90A598972BE69",
-  "fileSize": 85667627,
+  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.1/app-release.apk",
+  "sha256": "0BDE4713790D9324EE6B65BD8E6534F3D48C46DF53DDC0FCE23B4D31C297B212",
+  "fileSize": 85913731,
   "releaseDate": "2027-01-01",
   "expiresAt": "2027-04-01T00:00:00Z",
   "changelog": [
-    "Hoàn tất chuyển đổi kho lưu trữ chính thức sang quocdv-cat/pawse và đồng bộ đầy đủ thương hiệu, liên kết phát hành cùng tài liệu Pawse",
-    "Chuyển mặc định địa chỉ kiểm tra cập nhật OTA trực tiếp tới quocdv-cat/pawse với cơ chế fail-closed chặt chẽ khi lỗi 404/chữ ký/mạng",
-    "Duy trì danh sách tên miền song song (quocdv-cat/pawse và quocdv-cat/paws_music) để đảm bảo tương thích ngược liền mạch với bản cầu nối Pawse v2.0.9+4030"
+    "Sửa triệt để phân trang danh sách phát YouTube Music >400 bài (tải đủ tối đa ~5.000 bài, loại bỏ bài gợi ý lọt vào cuối danh sách) và sửa lỗi Mix/Radio (RD*) hiển thị 0 bài.",
+    "Bổ sung tính năng Xóa danh sách phát (YouTube Music cá nhân & Pawse cục bộ) kèm chốt bảo vệ danh sách hệ thống và dọn dẹp đồng bộ/ghim tự động.",
+    "Bổ sung cửa sổ Thông tin chi tiết danh sách phát và đồng bộ hiệu ứng kính mờ Liquid Glass cho các menu/hộp thoại danh sách phát (tương thích Sáng / Tối / OLED / tắt hiệu ứng kính).",
+    "Cải thiện chuyển danh sách phát từ Spotify: tự động tạm dừng kèm thông báo khi YouTube Music giới hạn tần suất thay vì đánh dấu nhầm bài hát là không tìm thấy."
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "NKvYEipRT1bcf9C3rqfeZH4XY3nW4dRiFUQlsb/bfNisnp4PTxaTaS/VGTOWWzBoY3IxExE1dPvCLkeXTUGKBQ=="
+  "manifestSignature": "gBVLBUM28JTILsxkHMifIXWKjzfzR1wuUJYITaoKO1L6sQeMNlwhLR4bAx56A9pugdnd67pDrtCPoE+tA3I0Ag=="
 }

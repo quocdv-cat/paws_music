@@ -2,7 +2,7 @@
 
 **Application ID:** `com.example.paws_music` ([`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md))<br />
 **Brand / Repository:** **Pawse** ([`quocdv-cat/pawse`](https://github.com/quocdv-cat/pawse), formerly *Paws Music* / `quocdv-cat/paws_music`)<br />
-**Current Version:** `2.1.0+4031` (`OTA Stage 2 Active`, GitHub Release **`Pawse v2.1.0`**, tag `v2.1.0` @ `aca7477`, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391))<br />
+**Current Version:** `2.1.1+4032` (`OTA Stage 2 Active`, GitHub Release **`Pawse v2.1.1`**, tag `v2.1.1` @ `0fe8909`, `Android Release` [`#53125879191`](https://github.com/quocdv-cat/pawse/actions/runs/53125879191))<br />
 **Distribution Channel:** [GitHub Releases](https://github.com/quocdv-cat/pawse/releases) (`app-release.apk`, split-ABI APKs, `app-release.aab`) + [`update/manifest.json`](../update/manifest.json)
 
 ---
@@ -51,24 +51,24 @@ Per [`ADR-001`](decisions/ADR-001-APPLICATION-IDENTITY.md) (Option A), Pawse is 
 | :--- | :--- | :--- |
 | **`applicationId`** | `com.example.paws_music` | Requires globally unique reverse-DNS ID (Play rejects `com.example.*`) |
 | **`REQUEST_INSTALL_PACKAGES`** | Declared in `AndroidManifest.xml` to launch `FileProvider` APK installs | Heavily restricted by Google Play Device/Network Abuse policy; self-updating APKs are rejected |
-| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,667,627` bytes / `~81.7 MiB` in `v2.1.0+4031`, `sha256: 0d2368981f925c5e550a974bd06e91ec43316317cdae4deaaff90a598972be69`, plus split-ABI APKs with unified `versionCode=4031`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
+| **Update Delivery** | Ed25519 manifest (`update/manifest.json`) + `app-release.apk` (`85,913,731` bytes / `~81.9 MiB` in `v2.1.1+4032`, `sha256: 0bde4713790d9324ee6b65bd8e6534f3d48c46df53ddc0fce23b4d31c297b212`, plus split-ABI APKs with unified `versionCode=4032`) | Google Play App Bundle (`app-release.aab`) delivery & Play In-App Updates |
 | **Upgrade Continuity** | Enforced by Android `PackageManager` + `MainActivity.verifyApkInternal` (`pkgMatches` & cert SHA-256 equality) | Managed by Play App Signing key; cannot cross-install between `com.example.*` and a new ID |
 
 ---
 
 ## 3. Manifest Schema (`schemaVersion: 1`) & Canonical Payload
 
-Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `Pawse v2.1.0+4031` structure, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391); values must always match the published GitHub Release `SHA256SUMS.txt`):
+Current schema in [`update/manifest.json`](../update/manifest.json) (CI release `Pawse v2.1.1+4032` structure, `Android Release` [`#53125879191`](https://github.com/quocdv-cat/pawse/actions/runs/53125879191); values must always match the published GitHub Release `SHA256SUMS.txt`):
 
 ```json
 {
   "schemaVersion": 1,
-  "versionCode": 4031,
-  "versionName": "2.1.0",
+  "versionCode": 4032,
+  "versionName": "2.1.1",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk",
-  "sha256": "0D2368981F925C5E550A974BD06E91EC43316317CDAE4DEAAFF90A598972BE69",
-  "fileSize": 85667627,
+  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.1/app-release.apk",
+  "sha256": "0BDE4713790D9324EE6B65BD8E6534F3D48C46DF53DDC0FCE23B4D31C297B212",
+  "fileSize": 85913731,
   "releaseDate": "2027-01-01",
   "expiresAt": "2027-04-01T00:00:00Z",
   "changelog": [
