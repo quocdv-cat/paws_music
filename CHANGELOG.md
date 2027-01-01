@@ -12,14 +12,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [2.1.0+4031] — 2027-01-01
 
-**Release Prep (`Phase A`):** Full repository cutover to **`quocdv-cat/pawse`** and release preparation for **`Pawse v2.1.0+4031`** (`versionName = 2.1.0`, `versionCode = 4031`). CI Release APK metadata (`app-release.apk` size/SHA-256) and Ed25519-signed [`update/manifest.json`](update/manifest.json) (pointing `downloadUrl` directly to `quocdv-cat/pawse`) will be synchronized in **Phase B** after `Android Release` publishes **`Pawse v2.1.0`**.
+**Git Tag:** [`v2.1.0`](https://github.com/quocdv-cat/pawse/releases/tag/v2.1.0) (`aca7477`, GitHub Release **`Pawse v2.1.0`**, `Android Release` [`#53076185391`](https://github.com/quocdv-cat/pawse/actions/runs/53076185391)) | **Verified CI Baseline (`aca7477`):** `Android CI` [`#53076170667`](https://github.com/quocdv-cat/pawse/actions/runs/53076170667) (`938` Flutter tests, `72.48%` coverage across CI & Release, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#53076170695`](https://github.com/quocdv-cat/pawse/actions/runs/53076170695) (`9/9`), `Production Docs Policy` [`#53076170687`](https://github.com/quocdv-cat/pawse/actions/runs/53076170687) | **CI Release APK (`app-release.apk`):** `85,667,627` bytes (`~81.7 MiB`, `versionCode=4031`, `sha256: 0d2368981f925c5e550a974bd06e91ec43316317cdae4deaaff90a598972be69`, OTA `paws-ota-2026-01`, `expiresAt: 2027-04-01T00:00:00Z`)
 
 ### Changed & Hardened
-- **Repository Cutover to `quocdv-cat/pawse` & Direct OTA Endpoint:**
+- **Repository Cutover to `quocdv-cat/pawse` & Direct OTA Endpoint ([PR #42](https://github.com/quocdv-cat/pawse/pull/42)):**
   - Switched `AppUpdateService.defaultManifestUrl` directly to `https://raw.githubusercontent.com/quocdv-cat/pawse/main/update/manifest.json` and removed the retired HTTP-`404` fallback (`migratedManifestUrl`) to `quocdv-cat/paws_music`, keeping strict fail-closed behavior on HTTP `404`, invalid/expired signatures, network errors, and disallowed redirects.
   - Retained both `/quocdv-cat/pawse/` and `/quocdv-cat/paws_music/` (and `/repos/...` API equivalents) in `UpdateManifest.allowedRepoPathPrefixes` / `allowedApiRepoPathPrefixes` for backward compatibility with Bridge Release `v2.0.9+4030` and historical release redirects.
   - Updated `test/ota_manifest_security_test.dart` to assert direct `quocdv-cat/pawse` manifest fetching and fail-closed HTTP `404` handling without requesting `quocdv-cat/paws_music`, while retaining full dual-repo allowlist, `301` rename redirect chain, and negative security coverage.
-  - Synchronized active repository URLs, CI/Release badges, clone/download instructions, and OTA documentation in `README.md` and `docs/IN_APP_UPDATE_GUIDE.md` to `quocdv-cat/pawse`, and audited `.github/workflows/*.yml` confirming zero hardcoded `quocdv-cat/paws_music` references.
+  - Synchronized active repository URLs, CI/Release badges, clone/download instructions, and OTA documentation in `README.md` and `docs/IN_APP_UPDATE_GUIDE.md` to `quocdv-cat/pawse`, audited `.github/workflows/*.yml` confirming zero hardcoded `quocdv-cat/paws_music` references, and cut over [`update/manifest.json`](update/manifest.json) `downloadUrl` directly to `https://github.com/quocdv-cat/pawse/releases/download/v2.1.0/app-release.apk`.
 
 ---
 
