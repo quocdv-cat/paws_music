@@ -164,6 +164,16 @@ class PinnedPlaylistIdsNotifier extends AsyncNotifier<List<String>> {
     await _persist(current);
   }
 
+  Future<void> unpin(String id) async {
+    final normalized = id.trim();
+    if (normalized.isEmpty) return;
+    final current = List<String>.from(
+      state.asData?.value ?? await future,
+    );
+    if (!current.remove(normalized)) return;
+    await _persist(current);
+  }
+
   Future<void> setOrder(List<String> ids) async {
     await _persist(ids);
   }

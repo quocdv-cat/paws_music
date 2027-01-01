@@ -235,6 +235,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
       stage: SpotifyTransferStage.running,
       destination: effectiveDestination,
       isPaused: false,
+      rateLimitedNotice: false,
       isCancelling: false,
       currentStep: SpotifyTransferStep.readSpotify,
       spotifyReadElapsedMs: 0,
@@ -333,6 +334,13 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
             ),
           );
         },
+        onRateLimited: (_) {
+          if (!ref.mounted || gen != _transferGeneration || gate.isCancelled ||
+              state.stage != SpotifyTransferStage.running) {
+            return;
+          }
+          state = state.copyWith(isPaused: true, rateLimitedNotice: true);
+        },
       );
 
       if (!ref.mounted ||
@@ -351,6 +359,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
         completedCount: finalItems.length,
         estimatedRemainingSeconds: 0,
         isPaused: false,
+        rateLimitedNotice: false,
         currentStep: hasSuspicious
             ? SpotifyTransferStep.reviewSuspicious
             : SpotifyTransferStep.createPlaylist,
@@ -364,6 +373,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
       state = state.copyWith(
         stage: SpotifyTransferStage.input,
         isPaused: false,
+        rateLimitedNotice: false,
         isCancelling: false,
         previewErrorCode: e.code,
       );
@@ -376,6 +386,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
       state = state.copyWith(
         stage: SpotifyTransferStage.input,
         isPaused: false,
+        rateLimitedNotice: false,
         isCancelling: false,
         previewErrorCode: SpotifyFetchErrorCode.unexpected,
       );
@@ -409,7 +420,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
     final gate = _activeGate;
     if (gate == null || gate.isCancelled || !state.isPaused) return;
     gate.resume();
-    state = state.copyWith(isPaused: false);
+    state = state.copyWith(isPaused: false, rateLimitedNotice: false);
   }
 
   void cancel() {
@@ -423,6 +434,7 @@ class SpotifyTransferNotifier extends Notifier<SpotifyTransferState> {
     state = state.copyWith(
       stage: SpotifyTransferStage.input,
       isPaused: false,
+      rateLimitedNotice: false,
       isCancelling: false,
       currentStep: SpotifyTransferStep.readSpotify,
       items: const [],

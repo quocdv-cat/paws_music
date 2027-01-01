@@ -103,12 +103,14 @@ class _PlaylistStampCacheEntry {
     required this.tracks,
     required this.setVideoIds,
     this.musicVideoIds = const {},
+    this.isComplete = true,
   });
 
   final String? stamp;
   final List<Song> tracks;
   final Map<String, String> setVideoIds;
   final Set<String> musicVideoIds;
+  final bool isComplete;
 }
 
 /// Centralized YouTube / YouTube Music domain facade.
@@ -1733,6 +1735,9 @@ class YouTubeBackend {
     final normPl = YouTubeInnerTubeService.normalizeRawPlaylistId(rawPl);
     final vlPl = 'VL$normPl';
     _playlistsCache.clear();
+    _editablePlaylistIds.remove(normPl);
+    _editablePlaylistIds.remove(rawPl);
+    _editablePlaylistIds.remove(vlPl);
     _playlistSetVideoIds.remove(normPl);
     _playlistSetVideoIds.remove(rawPl);
     _playlistSetVideoIds.remove(vlPl);
@@ -1742,12 +1747,15 @@ class YouTubeBackend {
           key == rawPl ||
           key == vlPl ||
           key.endsWith('_$normPl') ||
-          key.endsWith('_$vlPl'),
+          key.endsWith('_$vlPl') ||
+          (rawPl.isNotEmpty && key.endsWith('_$rawPl')),
     );
     _songListCache.removeWhere(
       (key, _) =>
           key.startsWith('playlist_tracks_') &&
-          (key.endsWith('_$normPl') || key.endsWith('_$vlPl')),
+          (key.endsWith('_$normPl') ||
+              key.endsWith('_$vlPl') ||
+              (rawPl.isNotEmpty && key.endsWith('_$rawPl'))),
     );
   }
 
@@ -1772,7 +1780,9 @@ class YouTubeBackend {
       key,
       () async {
         await _ensureOnline();
-        final cachedStampEntry = _playlistStampCache[stampKey];
+        final rawCached = _playlistStampCache[stampKey];
+        final cachedStampEntry =
+            (rawCached != null && rawCached.isComplete) ? rawCached : null;
         final result = await _runInnerTube(
           () => _innerTubeService.fetchPlaylistTracksWithStamp(
             session,
@@ -1782,10 +1792,11 @@ class YouTubeBackend {
             cachedTracks: cachedStampEntry?.tracks,
             cachedSetVideoIds: cachedStampEntry?.setVideoIds,
             cachedMusicVideoIds: cachedStampEntry?.musicVideoIds,
+            cachedIsComplete: cachedStampEntry?.isComplete ?? false,
           ),
         );
         _recordPlaylistSetVideoIds(browseId, result.setVideoIds);
-        if (result.tracks.isNotEmpty) {
+        if (result.isComplete && result.tracks.isNotEmpty) {
           _putPlaylistStampEntry(
             stampKey,
             _PlaylistStampCacheEntry(
@@ -1793,6 +1804,7 @@ class YouTubeBackend {
               tracks: result.tracks,
               setVideoIds: result.setVideoIds,
               musicVideoIds: result.musicVideoIds,
+              isComplete: result.isComplete,
             ),
           );
         }
@@ -1863,21 +1875,27 @@ class YouTubeBackend {
         String? resolvedStamp;
         Map<String, String> resolvedSetVideoIds = const {};
         Set<String> resolvedMusicVideoIds = const {};
+        var resolvedIsComplete = false;
         var usedStampKey = anonStampKey;
 
         if (activeSession != null) {
           try {
-            final cached = _playlistStampCache[authStampKey];
+            final rawCached =
+                forceRefresh ? null : _playlistStampCache[authStampKey];
+            final cached =
+                (rawCached != null && rawCached.isComplete) ? rawCached : null;
             final result = await _runInnerTube(
               () => _innerTubeService.fetchPlaylistTracksWithStamp(
                 activeSession,
                 browseId,
                 playlistTitle: playlistTitle,
                 fallbackArtworkUrl: fallbackArtworkUrl,
-                cachedStamp: cached?.stamp,
-                cachedTracks: cached?.tracks,
-                cachedSetVideoIds: cached?.setVideoIds,
-                cachedMusicVideoIds: cached?.musicVideoIds,
+                cachedStamp: forceRefresh ? null : cached?.stamp,
+                cachedTracks: forceRefresh ? null : cached?.tracks,
+                cachedSetVideoIds: forceRefresh ? null : cached?.setVideoIds,
+                cachedMusicVideoIds:
+                    forceRefresh ? null : cached?.musicVideoIds,
+                cachedIsComplete: !forceRefresh && (cached?.isComplete ?? false),
                 hl: locale.hl,
                 gl: locale.gl,
               ),
@@ -1886,6 +1904,7 @@ class YouTubeBackend {
             resolvedStamp = result.stamp;
             resolvedSetVideoIds = result.setVideoIds;
             resolvedMusicVideoIds = result.musicVideoIds;
+            resolvedIsComplete = result.isComplete;
             usedStampKey = authStampKey;
           } on YouTubeInnerTubeException catch (e) {
             if (e.isAuthExpired) rethrow;
@@ -1895,28 +1914,33 @@ class YouTubeBackend {
           }
         }
         if (songs.isEmpty) {
-          final cached = _playlistStampCache[anonStampKey];
+          final rawCached =
+              forceRefresh ? null : _playlistStampCache[anonStampKey];
+          final cached =
+              (rawCached != null && rawCached.isComplete) ? rawCached : null;
           final result = await _innerTubeService.fetchPlaylistTracksWithStamp(
             null,
             browseId,
             playlistTitle: playlistTitle,
             fallbackArtworkUrl: fallbackArtworkUrl,
-            cachedStamp: cached?.stamp,
-            cachedTracks: cached?.tracks,
-            cachedSetVideoIds: cached?.setVideoIds,
-            cachedMusicVideoIds: cached?.musicVideoIds,
+            cachedStamp: forceRefresh ? null : cached?.stamp,
+            cachedTracks: forceRefresh ? null : cached?.tracks,
+            cachedSetVideoIds: forceRefresh ? null : cached?.setVideoIds,
+            cachedMusicVideoIds: forceRefresh ? null : cached?.musicVideoIds,
+            cachedIsComplete: !forceRefresh && (cached?.isComplete ?? false),
             hl: locale.hl,
             gl: locale.gl,
-            maxPages: 6,
+            maxPages: 50,
           );
           songs = result.tracks;
           resolvedStamp = result.stamp;
           resolvedSetVideoIds = result.setVideoIds;
           resolvedMusicVideoIds = result.musicVideoIds;
+          resolvedIsComplete = result.isComplete;
           usedStampKey = anonStampKey;
         }
         _recordPlaylistSetVideoIds(browseId, resolvedSetVideoIds);
-        if (songs.isNotEmpty) {
+        if (resolvedIsComplete && songs.isNotEmpty) {
           _putPlaylistStampEntry(
             usedStampKey,
             _PlaylistStampCacheEntry(
@@ -1924,6 +1948,7 @@ class YouTubeBackend {
               tracks: songs,
               setVideoIds: resolvedSetVideoIds,
               musicVideoIds: resolvedMusicVideoIds,
+              isComplete: resolvedIsComplete,
             ),
           );
         }

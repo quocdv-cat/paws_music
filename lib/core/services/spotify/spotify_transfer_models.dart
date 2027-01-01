@@ -517,6 +517,7 @@ class SpotifyTransferState {
     this.keepSynced = false,
     this.destination = SpotifyTransferDestination.pawsLocal,
     this.isPaused = false,
+    this.rateLimitedNotice = false,
     this.isCancelling = false,
     this.currentStep = SpotifyTransferStep.readSpotify,
     this.spotifyReadElapsedMs = 0,
@@ -547,6 +548,7 @@ class SpotifyTransferState {
   final bool keepSynced;
   final SpotifyTransferDestination destination;
   final bool isPaused;
+  final bool rateLimitedNotice;
   final bool isCancelling;
   final SpotifyTransferStep currentStep;
   final int spotifyReadElapsedMs;
@@ -645,6 +647,7 @@ class SpotifyTransferState {
     bool? keepSynced,
     SpotifyTransferDestination? destination,
     bool? isPaused,
+    bool? rateLimitedNotice,
     bool? isCancelling,
     SpotifyTransferStep? currentStep,
     int? spotifyReadElapsedMs,
@@ -682,6 +685,7 @@ class SpotifyTransferState {
       keepSynced: keepSynced ?? this.keepSynced,
       destination: destination ?? this.destination,
       isPaused: isPaused ?? this.isPaused,
+      rateLimitedNotice: rateLimitedNotice ?? this.rateLimitedNotice,
       isCancelling: isCancelling ?? this.isCancelling,
       currentStep: currentStep ?? this.currentStep,
       spotifyReadElapsedMs: spotifyReadElapsedMs ?? this.spotifyReadElapsedMs,
