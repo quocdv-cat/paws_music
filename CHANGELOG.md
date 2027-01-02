@@ -10,6 +10,24 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ---
 
+## [2.2.0+4033] — 2027-01-02
+
+**Release Prep (`Phase A`):** Release preparation for **`Pawse v2.2.0+4033`** (`versionName = 2.2.0`, `versionCode = 4033`) on **`quocdv-cat/pawse`**. **Verified CI Baseline (`b31f298`):** `Android CI` [`#53274196603`](https://github.com/quocdv-cat/pawse/actions/runs/53274196603) (`1,010` Flutter tests, `73.81%` coverage, `130` Kotlin JUnit tests, `22` Python CI tests), `Android Integration Tests (API 34)` [`#53274196624`](https://github.com/quocdv-cat/pawse/actions/runs/53274196624) (`9/9`), `Production Docs Policy` [`#53274196586`](https://github.com/quocdv-cat/pawse/actions/runs/53274196586). CI Release APK metadata (`app-release.apk` size/SHA-256) and Ed25519-signed [`update/manifest.json`](update/manifest.json) will be synchronized in **Phase B** after `Android Release` publishes **`Pawse v2.2.0`**.
+
+### Added
+- **Ra mắt `Pawse Connect v1` — E2EE Mobile ↔ Desktop ([PR #49](https://github.com/quocdv-cat/pawse/pull/49)):**
+  - Mở rộng `jam_relay/` thêm Durable Object `ConnectHub` (migration `v2`, giữ nguyên `JamRoom` v1), giao thức mật mã đầu-cuối với self-certifying `hubId`, mã hóa theo thiết bị AES-256-GCM + HMAC + Ed25519, `sessionId` chống replay, hỗ trợ 10 lệnh điều khiển phát nhạc, chống Split-Brain `<= 150ms`, cùng bảng chọn thiết bị Liquid Glass song ngữ EN/VI.
+- **Deep-Link QR 1 chạm, E2EE Delta Sync & LAN Direct Stream qua mDNS ([PR #50](https://github.com/quocdv-cat/pawse/pull/50)):**
+  - Đồng bộ Default Relay URL production (`wss://paws-jam-relay.dongquochn1-206.workers.dev`) và bổ sung native Android Deep-Link `pawse://connect` (`0` dependency mới, hộp thoại xác nhận đổi Hub không để lộ `secret=`).
+  - Bổ sung đồng bộ thư viện gia tăng đầu-cuối E2EE (`SYNC_REQUEST` / `SYNC_DELTA`, tombstone `30 ngày`, phân mảnh gói tin `<= 48 KB`).
+  - Bổ sung phát trực tiếp nhạc cục bộ lossless qua Wi-Fi LAN (`ConnectMdnsBridge.kt` + loopback proxy `127.0.0.1:0` bảo toàn nguyên vẹn `network_security_config.xml`, tự động fallback `1.5s`).
+
+### Licensing & Documentation
+- **Giấy phép mở GNU GPL-3.0-only ([PR #48](https://github.com/quocdv-cat/pawse/pull/48)):**
+  - Thêm tệp `LICENSE` (`GNU GPL-3.0-only`) và cập nhật thông tin bản quyền trong `README.md`.
+
+---
+
 ## [2.1.1+4032] — 2027-01-01
 
 **Git Tag:** [`v2.1.1`](https://github.com/quocdv-cat/pawse/releases/tag/v2.1.1) (`0fe8909`, GitHub Release **`Pawse v2.1.1`**, `Android Release` [`#53125879191`](https://github.com/quocdv-cat/pawse/actions/runs/53125879191)) | **Verified CI Baseline (`0fe8909`):** `Android CI` [`#53125823408`](https://github.com/quocdv-cat/pawse/actions/runs/53125823408) (`988` Flutter tests, `73.28%` coverage; `73.26%` in `Android Release`, `112` Kotlin JUnit tests across `11` suites, `22` Python CI tests), `Android Integration Tests (API 34)` [`#53125823498`](https://github.com/quocdv-cat/pawse/actions/runs/53125823498) (`9/9`), `Production Docs Policy` [`#53125823418`](https://github.com/quocdv-cat/pawse/actions/runs/53125823418) | **CI Release APK (`app-release.apk`):** `85,913,731` bytes (`~81.9 MiB`, `versionCode=4032`, `sha256: 0bde4713790d9324ee6b65bd8e6534f3d48c46df53ddc0fce23b4d31c297b212`, OTA `paws-ota-2026-01`, `expiresAt: 2027-04-01T00:00:00Z`)
