@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "versionCode": 4032,
-  "versionName": "2.1.1",
+  "versionCode": 4033,
+  "versionName": "2.2.0",
   "minimumSupportedVersionCode": 1,
-  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.1.1/app-release.apk",
-  "sha256": "0BDE4713790D9324EE6B65BD8E6534F3D48C46DF53DDC0FCE23B4D31C297B212",
-  "fileSize": 85913731,
-  "releaseDate": "2027-01-01",
-  "expiresAt": "2027-04-01T00:00:00Z",
+  "downloadUrl": "https://github.com/quocdv-cat/pawse/releases/download/v2.2.0/app-release.apk",
+  "sha256": "FBA046525A8896B8A2EA8525D809CDACDF57FC3092F194A35879398D12FAABAF",
+  "fileSize": 87060971,
+  "releaseDate": "2027-01-02",
+  "expiresAt": "2027-04-02T00:00:00Z",
   "changelog": [
-    "Sửa triệt để phân trang danh sách phát YouTube Music >400 bài (tải đủ tối đa ~5.000 bài, loại bỏ bài gợi ý lọt vào cuối danh sách) và sửa lỗi Mix/Radio (RD*) hiển thị 0 bài.",
-    "Bổ sung tính năng Xóa danh sách phát (YouTube Music cá nhân & Pawse cục bộ) kèm chốt bảo vệ danh sách hệ thống và dọn dẹp đồng bộ/ghim tự động.",
-    "Bổ sung cửa sổ Thông tin chi tiết danh sách phát và đồng bộ hiệu ứng kính mờ Liquid Glass cho các menu/hộp thoại danh sách phát (tương thích Sáng / Tối / OLED / tắt hiệu ứng kính).",
-    "Cải thiện chuyển danh sách phát từ Spotify: tự động tạm dừng kèm thông báo khi YouTube Music giới hạn tần suất thay vì đánh dấu nhầm bài hát là không tìm thấy."
+    "Ra mắt Pawse Connect v1 (E2EE Mobile ↔ Desktop): mã hóa đầu-cuối AES-256-GCM/HMAC/Ed25519, điều khiển phát nhạc 10 lệnh, chống Split-Brain <= 150ms và bảng chọn thiết bị Liquid Glass song ngữ EN/VI.",
+    "Hỗ trợ kết nối QR 1 chạm qua deep-link pawse://connect (hộp thoại xác nhận an toàn không lộ khóa bí mật) và đồng bộ mặc định máy chủ Relay production.",
+    "Bổ sung đồng bộ thư viện gia tăng E2EE Delta Sync và phát trực tiếp nhạc cục bộ lossless qua Wi-Fi LAN (mDNS + loopback proxy an toàn, tự động fallback 1,5s).",
+    "Áp dụng giấy phép mã nguồn mở GNU GPL-3.0-only và cập nhật thông tin bản quyền toàn dự án."
   ],
   "signatureAlgorithm": "ed25519",
   "signingKeyId": "paws-ota-2026-01",
-  "manifestSignature": "gBVLBUM28JTILsxkHMifIXWKjzfzR1wuUJYITaoKO1L6sQeMNlwhLR4bAx56A9pugdnd67pDrtCPoE+tA3I0Ag=="
+  "manifestSignature": "cnI1U1BHzyonmuAQ7xbbw8n8BCI19fSByROHurC9ow3MbQhq0kDJgCF1OonH1SqsboXUEW7tRrTHRy7Rz2/mBg=="
 }
