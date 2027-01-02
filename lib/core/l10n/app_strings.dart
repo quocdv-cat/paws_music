@@ -314,6 +314,49 @@ class AppStrings {
   final String settingsJamTitle;
   final String settingsJamSubIdle;
   final String settingsJamSubActive;
+  final String settingsConnectTitle;
+  final String settingsConnectSubIdle;
+  final String settingsConnectSubPairedOffline;
+  final String settingsConnectSubActive;
+  final String connectTitle;
+  final String connectSubtitle;
+  final String connectStatusConnected;
+  final String connectStatusConnecting;
+  final String connectStatusReconnecting;
+  final String connectStatusOffline;
+  final String connectE2eeBadge;
+  final String connectCreateHub;
+  final String connectOrPairDivider;
+  final String connectPairLinkLabel;
+  final String connectPairLinkHint;
+  final String connectPairButton;
+  final String connectPasteAction;
+  final String connectRelayServerLabel;
+  final String connectPairingCodeTitle;
+  final String connectCopyPairingLink;
+  final String connectCopiedPairingLink;
+  final String connectShowPairingLink;
+  final String connectDevicesHeader;
+  final String connectNoOtherDevices;
+  final String connectThisDeviceBadge;
+  final String connectActiveBadge;
+  final String connectHeadlessBadge;
+  final String connectGraceBadge;
+  final String connectTransferHere;
+  final String connectTransferToDevice;
+  final String connectRemotePlayingHeader;
+  final String connectLocalTrackNotice;
+  final String connectReconnect;
+  final String connectDisconnect;
+  final String connectUnpair;
+  final String connectRevokeHub;
+  final String connectRevokeConfirmTitle;
+  final String connectRevokeConfirmBody;
+  final String connectHubRevokedToast;
+  final String connectUnpairedToast;
+  final String connectErrorInvalidLink;
+  final String connectErrorLocalTrackHandoff;
+  final String connectTooltipDevices;
   final String settingsGlassPageTitle;
   final String settingsStoragePageTitle;
   final String switchChannel;
@@ -933,6 +976,54 @@ class AppStrings {
         settingsJamTitle = 'Listen Together',
         settingsJamSubIdle = 'Sync live playback with friends via a room code',
         settingsJamSubActive = '{code} · {count} listeners',
+        settingsConnectTitle = 'Pawse Connect',
+        settingsConnectSubIdle =
+            'Control and hand off playback across your Android & Desktop devices',
+        settingsConnectSubPairedOffline = 'Hub {hub} · Offline',
+        settingsConnectSubActive = 'Connected · {count} devices online',
+        connectTitle = 'Pawse Connect',
+        connectSubtitle = 'Encrypted multi-device control & playback handoff',
+        connectStatusConnected = 'Connected',
+        connectStatusConnecting = 'Connecting...',
+        connectStatusReconnecting = 'Reconnecting...',
+        connectStatusOffline = 'Offline',
+        connectE2eeBadge = 'E2EE',
+        connectCreateHub = 'Create Hub',
+        connectOrPairDivider = 'or pair with a link',
+        connectPairLinkLabel = 'Pairing link',
+        connectPairLinkHint = 'pawse://connect?v=1&hub=...',
+        connectPairButton = 'Pair Device',
+        connectPasteAction = 'Paste',
+        connectRelayServerLabel = 'Connect relay server',
+        connectPairingCodeTitle = 'Hub Pairing Code',
+        connectCopyPairingLink = 'Copy pairing link',
+        connectCopiedPairingLink = 'Copied encrypted pairing link (expires in 5m)',
+        connectShowPairingLink = 'Show pairing URI',
+        connectDevicesHeader = 'Online Devices',
+        connectNoOtherDevices =
+            'No other devices online yet. Share your pairing link with Pawse Desktop or another phone.',
+        connectThisDeviceBadge = 'This device',
+        connectActiveBadge = 'Playing',
+        connectHeadlessBadge = 'Headless',
+        connectGraceBadge = 'Reconnecting',
+        connectTransferHere = 'Play here',
+        connectTransferToDevice = 'Transfer',
+        connectRemotePlayingHeader = 'Playing on {device}',
+        connectLocalTrackNotice = 'Local file on source device',
+        connectReconnect = 'Connect',
+        connectDisconnect = 'Disconnect',
+        connectUnpair = 'Unpair',
+        connectRevokeHub = 'Revoke Hub',
+        connectRevokeConfirmTitle = 'Revoke Pawse Connect Hub?',
+        connectRevokeConfirmBody =
+            'This immediately disconnects all paired devices and deletes this Hub from the relay. You will need to pair again.',
+        connectHubRevokedToast = 'Hub revoked and all devices disconnected',
+        connectUnpairedToast = 'Unpaired from Pawse Connect Hub',
+        connectErrorInvalidLink =
+            'Invalid or expired pawse://connect pairing link',
+        connectErrorLocalTrackHandoff =
+            'This local audio file cannot be transferred directly to another device.',
+        connectTooltipDevices = 'Pawse Connect devices',
         settingsGlassPageTitle = 'Glass & Appearance',
         settingsStoragePageTitle = 'Downloads & Storage',
         switchChannel = 'Switch Channel',
@@ -1559,6 +1650,54 @@ class AppStrings {
         settingsJamTitle = 'Nghe cùng nhau',
         settingsJamSubIdle = 'Đồng bộ phát nhạc trực tiếp với bạn bè qua mã phòng',
         settingsJamSubActive = '{code} · {count} người nghe',
+        settingsConnectTitle = 'Pawse Connect',
+        settingsConnectSubIdle =
+            'Điều khiển và chuyển tiếp phát nhạc giữa điện thoại và máy tính',
+        settingsConnectSubPairedOffline = 'Hub {hub} · Ngoại tuyến',
+        settingsConnectSubActive = 'Đã kết nối · {count} thiết bị trực tuyến',
+        connectTitle = 'Pawse Connect',
+        connectSubtitle = 'Điều khiển đa thiết bị & chuyển tiếp phát nhạc mã hóa đầu-cuối',
+        connectStatusConnected = 'Đã kết nối',
+        connectStatusConnecting = 'Đang kết nối...',
+        connectStatusReconnecting = 'Đang kết nối lại...',
+        connectStatusOffline = 'Ngoại tuyến',
+        connectE2eeBadge = 'E2EE',
+        connectCreateHub = 'Tạo Hub mới',
+        connectOrPairDivider = 'hoặc ghép đôi bằng liên kết',
+        connectPairLinkLabel = 'Liên kết ghép đôi',
+        connectPairLinkHint = 'pawse://connect?v=1&hub=...',
+        connectPairButton = 'Ghép đôi thiết bị',
+        connectPasteAction = 'Dán',
+        connectRelayServerLabel = 'Máy chủ relay Connect',
+        connectPairingCodeTitle = 'Mã ghép đôi Hub',
+        connectCopyPairingLink = 'Sao chép liên kết ghép đôi',
+        connectCopiedPairingLink = 'Đã sao chép liên kết ghép đôi (hết hạn sau 5 phút)',
+        connectShowPairingLink = 'Xem liên kết ghép đôi',
+        connectDevicesHeader = 'Thiết bị trực tuyến',
+        connectNoOtherDevices =
+            'Chưa có thiết bị nào khác trực tuyến. Hãy sao chép liên kết ghép đôi sang Pawse Desktop hoặc điện thoại khác.',
+        connectThisDeviceBadge = 'Thiết bị này',
+        connectActiveBadge = 'Đang phát',
+        connectHeadlessBadge = 'Chạy nền',
+        connectGraceBadge = 'Đang nối lại',
+        connectTransferHere = 'Phát tại đây',
+        connectTransferToDevice = 'Chuyển phát',
+        connectRemotePlayingHeader = 'Đang phát trên {device}',
+        connectLocalTrackNotice = 'Tệp cục bộ trên thiết bị nguồn',
+        connectReconnect = 'Kết nối',
+        connectDisconnect = 'Ngắt kết nối',
+        connectUnpair = 'Hủy ghép đôi',
+        connectRevokeHub = 'Thu hồi Hub',
+        connectRevokeConfirmTitle = 'Thu hồi Pawse Connect Hub?',
+        connectRevokeConfirmBody =
+            'Thao tác này sẽ ngắt kết nối ngay lập tức tất cả thiết bị đã ghép đôi và xóa Hub khỏi máy chủ relay.',
+        connectHubRevokedToast = 'Đã thu hồi Hub và ngắt toàn bộ thiết bị',
+        connectUnpairedToast = 'Đã hủy ghép đôi khỏi Pawse Connect Hub',
+        connectErrorInvalidLink =
+            'Liên kết ghép đôi pawse://connect không hợp lệ hoặc đã hết hạn',
+        connectErrorLocalTrackHandoff =
+            'Tệp nhạc cục bộ này không thể chuyển trực tiếp sang thiết bị khác.',
+        connectTooltipDevices = 'Thiết bị Pawse Connect',
         settingsGlassPageTitle = 'Kính & Giao diện',
         settingsStoragePageTitle = 'Tải xuống & Bộ nhớ',
         switchChannel = 'Đổi kênh',

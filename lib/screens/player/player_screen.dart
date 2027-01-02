@@ -18,6 +18,7 @@ import '../../core/services/youtube/youtube_music_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/dynamic_artwork_palette.dart';
 import '../../models/song.dart';
+import '../../providers/connect_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/download_progress_provider.dart';
 import '../../providers/jam_provider.dart';
@@ -30,6 +31,7 @@ import '../../repositories/settings_repository.dart';
 import '../../widgets/animated_artwork_canvas.dart';
 import '../../widgets/animated_play_pause_button.dart';
 import '../../widgets/artwork_image.dart';
+import '../../widgets/connect_device_sheet.dart';
 import '../../widgets/download_progress_pill.dart';
 import '../../widgets/error_state_view.dart';
 import '../../widgets/glass_container.dart';
@@ -1508,6 +1510,60 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             const SizedBox(width: 2),
           ],
           Consumer(
+            builder: (ctx, connectRef, _) {
+              final connectSummary = connectRef.watch(
+                connectProvider.select(
+                  (s) => (
+                    isConnected: s.isConnected,
+                    hasMulti: s.hasMultipleOnlineDevices,
+                  ),
+                ),
+              );
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  ImmersiveCircleButton(
+                    key: const ValueKey('player_connect_button'),
+                    icon: Icons.devices_rounded,
+                    tooltip: strings.connectTooltipDevices,
+                    size: btnSize,
+                    fillColor: connectSummary.isConnected
+                        ? accentColor.withValues(alpha: 0.34)
+                        : Colors.black.withValues(alpha: 0.36),
+                    borderColor: connectSummary.isConnected
+                        ? accentColor.withValues(alpha: 0.85)
+                        : Colors.white.withValues(alpha: 0.22),
+                    onPressed: () => showConnectDeviceSheet(
+                      context,
+                      accentColor: accentColor,
+                    ),
+                  ),
+                  if (connectSummary.hasMulti)
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: IgnorePointer(
+                        child: Container(
+                          key: const ValueKey('player_connect_multi_badge'),
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: Colors.greenAccent.shade400,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.black.withValues(alpha: 0.7),
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(width: 2),
+          Consumer(
             builder: (ctx, jamRef, _) {
               final isJamActive = jamRef.watch(
                 jamProvider.select((s) => s.isActive),
@@ -2138,6 +2194,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 },
               ),
             ],
+            Consumer(
+              builder: (_, connectRef, _) {
+                final connectSummary = connectRef.watch(
+                  connectProvider.select(
+                    (s) => (
+                      isPaired: s.isPaired,
+                      isConnected: s.isConnected,
+                      shortHub: s.shortHubId,
+                      onlineCount: s.onlinePeerCount,
+                    ),
+                  ),
+                );
+                final subText = connectSummary.isConnected
+                    ? strings.settingsConnectSubActive
+                        .replaceFirst('{count}', '${connectSummary.onlineCount}')
+                    : connectSummary.isPaired
+                        ? strings.settingsConnectSubPairedOffline
+                            .replaceFirst('{hub}', connectSummary.shortHub)
+                        : strings.connectSubtitle;
+                return ListTile(
+                  leading: Icon(
+                    Icons.devices_rounded,
+                    color: connectSummary.isConnected ? accentColor : null,
+                  ),
+                  title: Text(strings.connectTitle),
+                  subtitle: Text(
+                    subText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    showConnectDeviceSheet(context, accentColor: accentColor);
+                  },
+                );
+              },
+            ),
             Consumer(
               builder: (_, jamRef, _) {
                 final jamSummary = jamRef.watch(

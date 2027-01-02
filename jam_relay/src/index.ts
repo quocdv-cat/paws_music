@@ -26,8 +26,13 @@
  *   posMs + (clientNowMs + clockOffsetMs - sentAtMs)   while playing.
  */
 
+import { ConnectHub, isValidHubId } from "./connect_hub.ts";
+
+export { ConnectHub };
+
 export interface Env {
   JAM_ROOMS: DurableObjectNamespace;
+  CONNECT_HUBS: DurableObjectNamespace;
 }
 
 /** 31 chars: no 0, O, 1, I, L. */
@@ -87,7 +92,62 @@ export default {
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (path === "/health" && request.method === "GET") {
-      return json({ ok: true, service: "paws-jam-relay", serverMs: Date.now() });
+      return json({
+        ok: true,
+        service: "paws-jam-relay",
+        connectV1: true,
+        serverMs: Date.now(),
+      });
+    }
+
+    if (path === "/connect/v1/hubs" && request.method === "POST") {
+      let bodyText: string;
+      try {
+        bodyText = await request.text();
+      } catch {
+        return json({ error: "invalid_body" }, 400);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyText);
+      } catch {
+        return json({ error: "invalid_json" }, 400);
+      }
+      const hubId =
+        parsed && typeof parsed === "object"
+          ? (parsed as Record<string, unknown>).hubId
+          : null;
+      if (!isValidHubId(hubId)) {
+        return json({ error: "invalid_hub_id" }, 400);
+      }
+      const id = env.CONNECT_HUBS.idFromName(hubId);
+      const stub = env.CONNECT_HUBS.get(id);
+      return stub.fetch(
+        new Request("https://connect-hub/init", {
+          method: "POST",
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: bodyText,
+        }),
+      );
+    }
+
+    const connectWsMatch = /^\/connect\/v1\/hubs\/([^/]+)\/ws$/.exec(path);
+    if (connectWsMatch && request.method === "GET") {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return json({ error: "expected_websocket_upgrade" }, 426);
+      }
+      let rawHubId: string;
+      try {
+        rawHubId = decodeURIComponent(connectWsMatch[1]);
+      } catch {
+        return json({ error: "invalid_hub_id" }, 400);
+      }
+      if (!isValidHubId(rawHubId)) {
+        return json({ error: "invalid_hub_id" }, 400);
+      }
+      const id = env.CONNECT_HUBS.idFromName(rawHubId);
+      const stub = env.CONNECT_HUBS.get(id);
+      return stub.fetch(request);
     }
 
     if (path === "/rooms" && request.method === "POST") {

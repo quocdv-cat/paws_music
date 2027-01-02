@@ -8,12 +8,14 @@
 #   5. In the app, use the relay base URL (https://... or wss://...) when hosting/joining a Jam.
 #
 # Endpoints:
-#   GET  /health                    -> 200 {"ok":true}
-#   POST /rooms                     -> 201 {"roomCode":"JMXXXXXX","code":"XXXXXX"}
-#   GET  /ws/<roomCode>?role=host   -> WebSocket upgrade (role=guest is the default)
+#   GET  /health                     -> 200 {"ok":true}
+#   POST /rooms                      -> 201 {"roomCode":"JMXXXXXX","code":"XXXXXX"}
+#   GET  /ws/<roomCode>?role=host    -> WebSocket upgrade (role=guest is the default)
+#   POST /connect/v1/hubs            -> 201 {"ok":true,"hubId":"...","created":true}
+#   GET  /connect/v1/hubs/<id>/ws    -> Pawse Connect v1 WebSocket upgrade
 #
-# The relay only forwards tiny JSON control messages (state / tick / ping / pong).
-# It NEVER carries audio: every guest streams the track itself from its own source.
+# The relay only forwards tiny JSON control messages (state / tick / ping / pong / Connect v1).
+# It NEVER carries audio: every device streams the track itself from its own source.
 
 name = "paws-jam-relay"
 main = "src/index.ts"
@@ -23,7 +25,15 @@ compatibility_date = "2024-11-01"
 name = "JAM_ROOMS"
 class_name = "JamRoom"
 
+[[durable_objects.bindings]]
+name = "CONNECT_HUBS"
+class_name = "ConnectHub"
+
 [[migrations]]
 tag = "v1"
 # SQLite-backed Durable Object (also works on the Workers Free plan).
 new_sqlite_classes = ["JamRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["ConnectHub"]
