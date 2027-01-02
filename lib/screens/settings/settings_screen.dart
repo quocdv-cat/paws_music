@@ -15,8 +15,10 @@ import '../../core/services/spotify/spotify_transfer_models.dart';
 import '../../core/services/update/app_update_service.dart';
 import '../../core/services/update/update_models.dart';
 import '../../core/services/youtube/youtube_innertube_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/user_friendly_error.dart';
 import '../../providers/advanced_features_provider.dart';
+import '../../providers/connect_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/discovery_provider.dart';
 import '../../providers/jam_provider.dart';
@@ -28,6 +30,7 @@ import '../../providers/settings_provider.dart';
 import '../../providers/spotify_transfer_provider.dart';
 import '../../providers/update_provider.dart';
 import '../../repositories/settings_repository.dart';
+import '../../widgets/connect_device_sheet.dart';
 import '../../widgets/duplicate_songs_sheet.dart';
 import '../../widgets/jam_session_sheet.dart';
 import '../../widgets/update_dialog.dart';
@@ -75,6 +78,25 @@ class SettingsScreen extends ConsumerWidget {
             .replaceFirst('{code}', jamSummary.code!)
             .replaceFirst('{count}', '${jamSummary.count}')
         : strings.settingsJamSubIdle;
+
+    final connectSummary = ref.watch(
+      connectProvider.select(
+        (s) => (
+          isPaired: s.isPaired,
+          isConnected: s.isConnected,
+          hasMulti: s.hasMultipleOnlineDevices,
+          shortHub: s.shortHubId,
+          onlineCount: s.onlinePeerCount,
+        ),
+      ),
+    );
+    final connectSubtitle = connectSummary.isConnected
+        ? strings.settingsConnectSubActive
+            .replaceFirst('{count}', '${connectSummary.onlineCount}')
+        : connectSummary.isPaired
+            ? strings.settingsConnectSubPairedOffline
+                .replaceFirst('{hub}', connectSummary.shortHub)
+            : strings.settingsConnectSubIdle;
 
     final bentoItems = <SettingsBentoItem>[
       SettingsBentoItem(
@@ -220,6 +242,14 @@ class SettingsScreen extends ConsumerWidget {
               const SizedBox(height: 12),
               spotifyTransferCard,
             ],
+            const SizedBox(height: 12),
+            _SettingsConnectBannerCard(
+              title: strings.settingsConnectTitle,
+              subtitle: connectSubtitle,
+              isConnected: connectSummary.isConnected,
+              hasMultipleDevices: connectSummary.hasMulti,
+              onTap: () => showConnectDeviceSheet(context),
+            ),
             const SizedBox(height: 12),
             SettingsUpdateBannerCard(item: updateBannerItem),
             const SizedBox(height: 28),
@@ -2196,5 +2226,123 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     controller.dispose();
+  }
+}
+
+class _SettingsConnectBannerCard extends StatelessWidget {
+  const _SettingsConnectBannerCard({
+    required this.title,
+    required this.subtitle,
+    required this.isConnected,
+    required this.hasMultipleDevices,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool isConnected;
+  final bool hasMultipleDevices;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final semantic = AppSemanticColors.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final badgeBg = isConnected
+        ? theme.colorScheme.primary.withValues(alpha: 0.22)
+        : (isDark
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.42)
+            : theme.colorScheme.primaryContainer.withValues(alpha: 0.7));
+    final badgeIconColor = isConnected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onPrimaryContainer;
+
+    return Material(
+      key: const ValueKey('settings_pawse_connect_card'),
+      color: theme.colorScheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: semantic.borderSubtle),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.devices_rounded,
+                      size: 22,
+                      color: badgeIconColor,
+                    ),
+                  ),
+                  if (hasMultipleDevices)
+                    Positioned(
+                      right: -2,
+                      top: -2,
+                      child: Container(
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: Colors.greenAccent.shade400,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: theme.colorScheme.surfaceContainerLow,
+                            width: 1.8,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
