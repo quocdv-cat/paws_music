@@ -5,6 +5,9 @@ import 'package:crypto/crypto.dart' as dart_crypto;
 import '../../../models/song.dart';
 import '../jam/jam_client.dart';
 import 'connect_crypto.dart';
+import 'connect_lan_stream.dart';
+
+export 'connect_lan_stream.dart' show ConnectLanStreamDescriptor;
 
 /// Lifecycle states of a [PawseConnectClient].
 enum ConnectConnectionStatus {
@@ -99,7 +102,8 @@ enum ConnectResumePolicy {
 enum ConnectLocalTrackPolicy {
   reject('reject'),
   skipToNextYtm('skip_to_next_ytm'),
-  matchYtmCounterpart('match_ytm_counterpart');
+  matchYtmCounterpart('match_ytm_counterpart'),
+  lanStream('lan_stream');
 
   const ConnectLocalTrackPolicy(this.wire);
   final String wire;
@@ -108,6 +112,7 @@ enum ConnectLocalTrackPolicy {
     return switch (raw) {
       'skip_to_next_ytm' => ConnectLocalTrackPolicy.skipToNextYtm,
       'match_ytm_counterpart' => ConnectLocalTrackPolicy.matchYtmCounterpart,
+      'lan_stream' => ConnectLocalTrackPolicy.lanStream,
       _ => ConnectLocalTrackPolicy.reject,
     };
   }
@@ -395,6 +400,7 @@ class ConnectStateSnapshot {
     this.queueWindowOffset = 0,
     this.currentTrack,
     this.queue = const <ConnectTrack>[],
+    this.lanStream,
   });
 
   final int revision;
@@ -414,6 +420,7 @@ class ConnectStateSnapshot {
   final int queueWindowOffset;
   final ConnectTrack? currentTrack;
   final List<ConnectTrack> queue;
+  final ConnectLanStreamDescriptor? lanStream;
 
   static String computeQueueHash(List<ConnectTrack> queue) {
     final key = queue
@@ -444,6 +451,7 @@ class ConnectStateSnapshot {
               .take(ConnectTrack.maxQueueItems)
               .map((t) => t.toJson())
               .toList(growable: false),
+        if (lanStream != null) 'lanStream': lanStream!.toJson(),
       };
 
   static ConnectStateSnapshot? tryParse(Map<String, dynamic> raw) {
@@ -493,6 +501,7 @@ class ConnectStateSnapshot {
       queueWindowOffset: (_asInt(raw['queueWindowOffset']) ?? 0).clamp(0, 100000),
       currentTrack: currentTrack,
       queue: List<ConnectTrack>.unmodifiable(parsedQueue),
+      lanStream: ConnectLanStreamDescriptor.tryParse(raw['lanStream']),
     );
   }
 }
@@ -588,6 +597,7 @@ class ConnectTransferPayload {
     this.resumePolicy = ConnectResumePolicy.preserveState,
     this.localTrackPolicy = ConnectLocalTrackPolicy.reject,
     this.handoffSnapshot,
+    this.lanStream,
   });
 
   final String transferId;
@@ -596,6 +606,7 @@ class ConnectTransferPayload {
   final ConnectResumePolicy resumePolicy;
   final ConnectLocalTrackPolicy localTrackPolicy;
   final ConnectStateSnapshot? handoffSnapshot;
+  final ConnectLanStreamDescriptor? lanStream;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'transferId': transferId,
@@ -605,6 +616,7 @@ class ConnectTransferPayload {
         'localTrackPolicy': localTrackPolicy.wire,
         if (handoffSnapshot != null)
           'handoffSnapshot': handoffSnapshot!.toJson(),
+        if (lanStream != null) 'lanStream': lanStream!.toJson(),
       };
 
   static ConnectTransferPayload? tryParse(Map<String, dynamic> raw) {
@@ -629,6 +641,7 @@ class ConnectTransferPayload {
       resumePolicy: ConnectResumePolicy.fromWire(raw['resumePolicy']),
       localTrackPolicy: ConnectLocalTrackPolicy.fromWire(raw['localTrackPolicy']),
       handoffSnapshot: snapshot,
+      lanStream: ConnectLanStreamDescriptor.tryParse(raw['lanStream']),
     );
   }
 }
@@ -643,6 +656,7 @@ class ConnectTransferGranted {
     this.resumePolicy = ConnectResumePolicy.preserveState,
     this.localTrackPolicy = ConnectLocalTrackPolicy.reject,
     this.carriedSnapshot,
+    this.lanStream,
   });
 
   final String transferId;
@@ -653,6 +667,7 @@ class ConnectTransferGranted {
   final ConnectResumePolicy resumePolicy;
   final ConnectLocalTrackPolicy localTrackPolicy;
   final ConnectStateSnapshot? carriedSnapshot;
+  final ConnectLanStreamDescriptor? lanStream;
 }
 
 class ConnectErrorFrame {

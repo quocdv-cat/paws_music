@@ -10,6 +10,7 @@ import 'connect_client_state.dart';
 import 'connect_crypto.dart';
 import 'connect_key_store.dart';
 import 'connect_models.dart';
+import 'connect_sync_models.dart';
 
 export 'connect_client_state.dart'
     show ConnectClientInfo, ConnectReplayGuard, ConnectTransportUtils;
@@ -81,6 +82,9 @@ class PawseConnectClient {
       StreamController<ConnectStateSnapshot>.broadcast();
   final _commandController = StreamController<ConnectCommand>.broadcast();
   final _commandAckController = StreamController<ConnectCommandAck>.broadcast();
+  final _syncRequestController =
+      StreamController<ConnectSyncRequest>.broadcast();
+  final _syncDeltaController = StreamController<ConnectSyncDelta>.broadcast();
   final _transferGrantedController =
       StreamController<ConnectTransferGranted>.broadcast();
   final _errorController = StreamController<ConnectErrorFrame>.broadcast();
@@ -93,6 +97,9 @@ class PawseConnectClient {
   Stream<ConnectCommand> get commandStream => _commandController.stream;
   Stream<ConnectCommandAck> get commandAckStream =>
       _commandAckController.stream;
+  Stream<ConnectSyncRequest> get syncRequestStream =>
+      _syncRequestController.stream;
+  Stream<ConnectSyncDelta> get syncDeltaStream => _syncDeltaController.stream;
   Stream<ConnectTransferGranted> get transferGrantedStream =>
       _transferGrantedController.stream;
   Stream<ConnectErrorFrame> get errorStream => _errorController.stream;
@@ -301,6 +308,8 @@ class PawseConnectClient {
       case 'STATE_TICK':
       case 'COMMAND':
       case 'COMMAND_ACK':
+      case 'SYNC_REQUEST':
+      case 'SYNC_DELTA':
         await _handlePeerEnvelope(msg);
     }
   }
@@ -506,6 +515,7 @@ class PawseConnectClient {
     );
 
     ConnectStateSnapshot? carriedSnapshot;
+    ConnectLanStreamDescriptor? lanStream;
     var resumePolicy = ConnectResumePolicy.preserveState;
     var localPolicy = ConnectLocalTrackPolicy.reject;
 
@@ -520,6 +530,7 @@ class PawseConnectClient {
         resumePolicy = transfer.resumePolicy;
         localPolicy = transfer.localTrackPolicy;
         carriedSnapshot = transfer.handoffSnapshot;
+        lanStream = transfer.lanStream;
       }
     }
 
@@ -532,6 +543,7 @@ class PawseConnectClient {
         carriedSnapshot = ConnectStateSnapshot.tryParse(decodedSnap);
       }
     }
+    lanStream ??= carriedSnapshot?.lanStream;
 
     _transferGrantedController.add(
       ConnectTransferGranted(
@@ -543,6 +555,7 @@ class PawseConnectClient {
         resumePolicy: resumePolicy,
         localTrackPolicy: localPolicy,
         carriedSnapshot: carriedSnapshot,
+        lanStream: lanStream,
       ),
     );
   }
@@ -580,8 +593,23 @@ class PawseConnectClient {
           _commandController.add(cmd);
         }
       case 'COMMAND_ACK':
-        final ack = ConnectCommandAck.tryParse(body);
-        if (ack != null) _commandAckController.add(ack);
+        final syncType = body['pawseSyncType'];
+        if (syncType == ConnectSyncRequest.wireType) {
+          final req = ConnectSyncRequest.tryParse(body, fromDeviceId: from);
+          if (req != null) _syncRequestController.add(req);
+        } else if (syncType == ConnectSyncDelta.wireType) {
+          final delta = ConnectSyncDelta.tryParse(body, fromDeviceId: from);
+          if (delta != null) _syncDeltaController.add(delta);
+        } else {
+          final ack = ConnectCommandAck.tryParse(body);
+          if (ack != null) _commandAckController.add(ack);
+        }
+      case 'SYNC_REQUEST':
+        final req = ConnectSyncRequest.tryParse(body, fromDeviceId: from);
+        if (req != null) _syncRequestController.add(req);
+      case 'SYNC_DELTA':
+        final delta = ConnectSyncDelta.tryParse(body, fromDeviceId: from);
+        if (delta != null) _syncDeltaController.add(delta);
     }
   }
 
@@ -686,11 +714,38 @@ class PawseConnectClient {
     );
   }
 
+  /// Sends an E2EE `SYNC_REQUEST` carried inside outer `COMMAND_ACK`
+  /// (100% compatible with already-deployed Cloudflare `ConnectHub` DO).
+  Future<bool> sendSyncRequest(
+    ConnectSyncRequest request, {
+    String? toDeviceId,
+  }) {
+    return _sendSealedEnvelope(
+      type: 'COMMAND_ACK',
+      to: toDeviceId,
+      bodyPayload: request.toJson(),
+    );
+  }
+
+  /// Sends an E2EE `SYNC_DELTA` chunk carried inside outer `COMMAND_ACK`
+  /// (100% compatible with already-deployed Cloudflare `ConnectHub` DO).
+  Future<bool> sendSyncDelta(
+    ConnectSyncDelta delta, {
+    String? toDeviceId,
+  }) {
+    return _sendSealedEnvelope(
+      type: 'COMMAND_ACK',
+      to: toDeviceId,
+      bodyPayload: delta.toJson(),
+    );
+  }
+
   Future<bool> sendTransferTo({
     required String targetDeviceId,
     ConnectResumePolicy resumePolicy = ConnectResumePolicy.preserveState,
     ConnectLocalTrackPolicy localTrackPolicy = ConnectLocalTrackPolicy.reject,
     ConnectStateSnapshot? handoffSnapshot,
+    ConnectLanStreamDescriptor? lanStream,
     int? expectedEpochOverride,
   }) {
     final transferId = _uuid.v4();
@@ -707,6 +762,7 @@ class PawseConnectClient {
         resumePolicy: resumePolicy,
         localTrackPolicy: localTrackPolicy,
         handoffSnapshot: handoffSnapshot,
+        lanStream: lanStream,
       ).toJson(),
     );
   }
@@ -784,6 +840,8 @@ class PawseConnectClient {
     await _snapshotController.close();
     await _commandController.close();
     await _commandAckController.close();
+    await _syncRequestController.close();
+    await _syncDeltaController.close();
     await _transferGrantedController.close();
     await _errorController.close();
   }
