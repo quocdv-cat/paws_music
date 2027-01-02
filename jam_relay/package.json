@@ -2,12 +2,14 @@
   "name": "paws-music-jam-relay",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Cloudflare Worker + Durable Object relay for Paws Music Jam sessions (JSON control messages only).",
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-transform-types --test test/connect_and_jam.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250101.0",
