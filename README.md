@@ -9,6 +9,7 @@
   <p>
     <a href="https://github.com/quocdv-cat/pawse/actions/workflows/android-ci.yml"><img src="https://github.com/quocdv-cat/pawse/actions/workflows/android-ci.yml/badge.svg?branch=main" alt="Android CI" /></a>
     <a href="https://github.com/quocdv-cat/pawse/releases/tag/v2.1.1"><img src="https://img.shields.io/badge/release-v2.1.1%2B4032-1DB954?style=flat-square" alt="Release v2.1.1+4032" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
     <img src="https://img.shields.io/badge/Flutter-3.44.8%20%7C%20Dart%20%5E3.12.2-0175C2?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.44.8 and Dart ^3.12.2" />
     <img src="https://img.shields.io/badge/Android-minSdk%2026%20%7C%20compileSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 26, compileSdk 37" />
     <img src="https://img.shields.io/badge/Data-SQLite%20v4%20%2B%20Backup%20v3-0A0A0D?style=flat-square" alt="SQLite v4 and Backup v3" />
@@ -211,3 +212,13 @@ This repository enforces a strict **6-file Production Documentation Allowlist** 
 - **[In-App Update & Key Governance Guide](docs/IN_APP_UPDATE_GUIDE.md)** — Ed25519 OTA architecture, signing CLI, key rotation/revocation, and rollback SOP
 - **[ADR-001: Application Identity](docs/decisions/ADR-001-APPLICATION-IDENTITY.md)** — Immutable `com.example.paws_music` package ID decision and GitHub APK vs Google Play Store boundaries
 - **[ADR-002: Dependency & Toolchain Strategy](docs/decisions/ADR-002-DEPENDENCY-TOOLCHAIN-STRATEGY.md)** — Native MediaStore & `sqlite3` Native Assets migration, `youtube_explode_dart`, and AGP/`compileSdk` alignment
+
+---
+
+## License
+
+**Pawse** is licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**.
+
+Copyright (C) 2027 Đồng Văn Quốc (quocdv-cat)
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3 of the License. See the [LICENSE](LICENSE) file for the full license text.
