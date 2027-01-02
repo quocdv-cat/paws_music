@@ -357,6 +357,21 @@ class AppStrings {
   final String connectErrorInvalidLink;
   final String connectErrorLocalTrackHandoff;
   final String connectTooltipDevices;
+  final String connectDeepLinkConfirmTitle;
+  final String connectDeepLinkConfirmBody;
+  final String connectDeepLinkReplaceTitle;
+  final String connectDeepLinkReplaceBody;
+  final String connectDeepLinkReplaceConfirm;
+  final String connectDeepLinkInvalid;
+  final String connectDeepLinkExpired;
+  final String connectDeepLinkPairedToast;
+  final String connectLanFallbackTimeout;
+  final String connectLanFallbackUnreachable;
+  final String connectLanFallbackRejected;
+  final String connectLanStreamingBadge;
+  final String connectSyncNow;
+  final String connectSyncing;
+  final String connectSyncDoneToast;
   final String settingsGlassPageTitle;
   final String settingsStoragePageTitle;
   final String switchChannel;
@@ -1024,6 +1039,28 @@ class AppStrings {
         connectErrorLocalTrackHandoff =
             'This local audio file cannot be transferred directly to another device.',
         connectTooltipDevices = 'Pawse Connect devices',
+        connectDeepLinkConfirmTitle = 'Pair with Pawse Connect Hub?',
+        connectDeepLinkConfirmBody =
+            'Pair this device with Hub {hub} via {relay}?',
+        connectDeepLinkReplaceTitle = 'Switch Pawse Connect Hub?',
+        connectDeepLinkReplaceBody =
+            'This device is already paired to Hub {currentHub}. Switching will disconnect it and pair with Hub {newHub} via {relay}.',
+        connectDeepLinkReplaceConfirm = 'Switch & Pair',
+        connectDeepLinkInvalid =
+            'Invalid or malformed pawse://connect pairing link.',
+        connectDeepLinkExpired =
+            'This pawse://connect pairing link has expired. Generate a new QR code.',
+        connectDeepLinkPairedToast = 'Paired with Pawse Connect Hub {hub}',
+        connectLanFallbackTimeout =
+            'LAN direct stream timed out (1.5s). Devices may be on different networks or AP isolation is enabled; falling back.',
+        connectLanFallbackUnreachable =
+            'LAN direct stream unavailable on this network (e.g. mobile data or AP isolation); falling back.',
+        connectLanFallbackRejected =
+            'LAN direct stream rejected by security check (invalid LAN address or expired token); falling back.',
+        connectLanStreamingBadge = 'LAN Direct',
+        connectSyncNow = 'Sync Library',
+        connectSyncing = 'Syncing...',
+        connectSyncDoneToast = 'Library synced across Pawse Connect',
         settingsGlassPageTitle = 'Glass & Appearance',
         settingsStoragePageTitle = 'Downloads & Storage',
         switchChannel = 'Switch Channel',
@@ -1698,6 +1735,28 @@ class AppStrings {
         connectErrorLocalTrackHandoff =
             'Tệp nhạc cục bộ này không thể chuyển trực tiếp sang thiết bị khác.',
         connectTooltipDevices = 'Thiết bị Pawse Connect',
+        connectDeepLinkConfirmTitle = 'Ghép đôi với Pawse Connect Hub?',
+        connectDeepLinkConfirmBody =
+            'Ghép đôi thiết bị này với Hub {hub} qua máy chủ {relay}?',
+        connectDeepLinkReplaceTitle = 'Chuyển đổi Pawse Connect Hub?',
+        connectDeepLinkReplaceBody =
+            'Thiết bị này đang ghép đôi với Hub {currentHub}. Tiếp tục sẽ ngắt kết nối Hub hiện tại và ghép đôi với Hub {newHub} qua {relay}.',
+        connectDeepLinkReplaceConfirm = 'Chuyển & Ghép đôi',
+        connectDeepLinkInvalid =
+            'Liên kết ghép đôi pawse://connect không hợp lệ hoặc sai định dạng.',
+        connectDeepLinkExpired =
+            'Liên kết ghép đôi pawse://connect đã hết hạn. Vui lòng tạo mã QR mới.',
+        connectDeepLinkPairedToast = 'Đã ghép đôi với Pawse Connect Hub {hub}',
+        connectLanFallbackTimeout =
+            'Quá thời gian kết nối phát trực tiếp qua LAN (1.5 giây). Thiết bị có thể khác mạng Wi-Fi hoặc bật AP Isolation; đang chuyển sang chế độ dự phòng.',
+        connectLanFallbackUnreachable =
+            'Không thể phát trực tiếp qua mạng LAN (ví dụ đang dùng 4G hoặc bật AP Isolation); đang chuyển sang chế độ dự phòng.',
+        connectLanFallbackRejected =
+            'Luồng phát trực tiếp LAN bị từ chối vì lý do bảo mật (địa chỉ LAN không hợp lệ hoặc mã hết hạn); đang chuyển sang chế độ dự phòng.',
+        connectLanStreamingBadge = 'Phát LAN trực tiếp',
+        connectSyncNow = 'Đồng bộ thư viện',
+        connectSyncing = 'Đang đồng bộ...',
+        connectSyncDoneToast = 'Đã đồng bộ thư viện qua Pawse Connect',
         settingsGlassPageTitle = 'Kính & Giao diện',
         settingsStoragePageTitle = 'Tải xuống & Bộ nhớ',
         switchChannel = 'Đổi kênh',

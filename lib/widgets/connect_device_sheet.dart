@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/l10n/app_strings.dart';
 import '../core/services/connect/connect_crypto.dart';
+import '../core/services/connect/connect_deep_link_service.dart';
+import '../core/services/connect/connect_lan_stream.dart';
 import '../core/services/connect/connect_models.dart';
 import '../core/theme/app_theme.dart';
 import '../providers/connect_provider.dart';
@@ -20,18 +22,30 @@ import 'playlist_glass_dialogs.dart';
 Future<void> showConnectDeviceSheet(
   BuildContext context, {
   Color? accentColor,
+  String? initialPairingUri,
+  bool autoPromptPairConfirmation = false,
 }) {
   return showLiquidGlassBottomSheet<void>(
     context: context,
     glassKey: const ValueKey('connect_device_glass_sheet'),
     accentColor: accentColor,
     maxHeightFactor: 0.84,
-    builder: (_) => const ConnectDeviceSheet(),
+    builder: (_) => ConnectDeviceSheet(
+      initialPairingUri: initialPairingUri,
+      autoPromptPairConfirmation: autoPromptPairConfirmation,
+    ),
   );
 }
 
 class ConnectDeviceSheet extends ConsumerStatefulWidget {
-  const ConnectDeviceSheet({super.key});
+  const ConnectDeviceSheet({
+    super.key,
+    this.initialPairingUri,
+    this.autoPromptPairConfirmation = false,
+  });
+
+  final String? initialPairingUri;
+  final bool autoPromptPairConfirmation;
 
   @override
   ConsumerState<ConnectDeviceSheet> createState() => _ConnectDeviceSheetState();
@@ -49,12 +63,106 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
   @override
   void initState() {
     super.initState();
+    final incoming = widget.initialPairingUri?.trim();
+    if (incoming != null && incoming.isNotEmpty) {
+      _pairUriController.text = incoming;
+    }
     Future<void>.microtask(() async {
       final current = ref.read(connectProvider);
       if (!current.isPaired && !current.isActiveConnection) {
         await ref.read(connectProvider.notifier).loadSavedHub();
       }
+      if (mounted &&
+          widget.autoPromptPairConfirmation &&
+          incoming != null &&
+          incoming.isNotEmpty) {
+        await _confirmAndPairDeepLink(incoming);
+      }
     });
+  }
+
+  Future<void> _confirmAndPairDeepLink(String rawUri) async {
+    if (!mounted || _busy) return;
+    final lang = await ref
+        .read(appLanguageProvider.future)
+        .catchError((_) => AppLanguage.en);
+    if (!mounted) return;
+    final strings = AppStrings.of(lang);
+    final validation = await ConnectDeepLinkService.validateUri(rawUri);
+    if (!mounted) return;
+    if (!validation.isValid || validation.parsed == null) {
+      final errMsg = validation.errorCode == ConnectDeepLinkErrorCode.expired
+          ? strings.connectDeepLinkExpired
+          : strings.connectDeepLinkInvalid;
+      setState(() => _pairInputError = errMsg);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(errMsg)),
+      );
+      return;
+    }
+
+    final current = ref.read(connectProvider);
+    final isReplacing = current.isPaired;
+    final title = isReplacing
+        ? strings.connectDeepLinkReplaceTitle
+        : strings.connectDeepLinkConfirmTitle;
+    final body = (isReplacing
+            ? strings.connectDeepLinkReplaceBody
+                .replaceFirst('{currentHub}', current.shortHubId)
+                .replaceFirst('{newHub}', validation.shortHubId)
+            : strings.connectDeepLinkConfirmBody
+                .replaceFirst('{hub}', validation.shortHubId))
+        .replaceFirst('{relay}', validation.relayHost);
+    final confirmLabel = isReplacing
+        ? strings.connectDeepLinkReplaceConfirm
+        : strings.connectPairButton;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('connect_deeplink_confirm_dialog'),
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            key: const ValueKey('connect_deeplink_cancel_button'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('connect_deeplink_confirm_button'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _pairInputError = null;
+    });
+    try {
+      final ok = await ref.read(connectProvider.notifier).pairFromUri(rawUri);
+      if (!mounted) return;
+      if (ok) {
+        _pairUriController.clear();
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              strings.connectDeepLinkPairedToast
+                  .replaceFirst('{hub}', validation.shortHubId),
+            ),
+          ),
+        );
+      } else {
+        setState(() => _pairInputError = strings.connectErrorInvalidLink);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -199,6 +307,48 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
     }
   }
 
+  String? _resolveNoticeText(AppStrings strings, ConnectSessionState s) {
+    if (s.lanFallbackReason != null) {
+      return switch (s.lanFallbackReason!) {
+        ConnectLanFallbackReason.timeout => strings.connectLanFallbackTimeout,
+        ConnectLanFallbackReason.invalidUrl ||
+        ConnectLanFallbackReason.expired ||
+        ConnectLanFallbackReason.invalidHmac ||
+        ConnectLanFallbackReason.unauthorized =>
+          strings.connectLanFallbackRejected,
+        ConnectLanFallbackReason.unreachable ||
+        ConnectLanFallbackReason.unavailable =>
+          strings.connectLanFallbackUnreachable,
+      };
+    }
+    if (s.errorCode == 'LAN_STREAM_TIMEOUT') {
+      return strings.connectLanFallbackTimeout;
+    }
+    if (s.errorCode == 'LAN_STREAM_REJECTED') {
+      return strings.connectLanFallbackRejected;
+    }
+    if (s.errorCode == 'LAN_STREAM_UNREACHABLE') {
+      return strings.connectLanFallbackUnreachable;
+    }
+    if (s.errorCode == 'UNHANDOFFABLE_LOCAL_TRACK') {
+      return strings.connectErrorLocalTrackHandoff;
+    }
+    if (s.errorMessage != null && s.errorMessage!.isNotEmpty) {
+      return s.errorMessage!;
+    }
+    return null;
+  }
+
+  Future<void> _triggerSyncNow(AppStrings strings) async {
+    if (_busy) return;
+    final ok = await ref.read(connectProvider.notifier).requestLibrarySync();
+    if (ok && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(strings.connectSyncDoneToast)),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -213,6 +363,8 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
       _relayInitialized = true;
     }
 
+    final noticeText = _resolveNoticeText(strings, connectState);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
       child: Column(
@@ -221,13 +373,10 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
         children: [
           _buildHeader(theme, semantic, strings, connectState),
           const SizedBox(height: 16),
-          if (connectState.errorMessage != null &&
-              connectState.errorMessage!.isNotEmpty) ...[
+          if (noticeText != null) ...[
             ConnectNoticeBanner(
               icon: Icons.error_outline_rounded,
-              text: connectState.errorCode == 'UNHANDOFFABLE_LOCAL_TRACK'
-                  ? strings.connectErrorLocalTrackHandoff
-                  : connectState.errorMessage!,
+              text: noticeText,
               backgroundColor: theme.colorScheme.errorContainer,
               foregroundColor: theme.colorScheme.onErrorContainer,
             ),
@@ -302,6 +451,12 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
                       icon: Icons.lock_rounded,
                       label: strings.connectE2eeBadge,
                       color: theme.colorScheme.primary,
+                    ),
+                  if (s.isLanStreaming)
+                    ConnectMiniPill(
+                      icon: Icons.lan_rounded,
+                      label: strings.connectLanStreamingBadge,
+                      color: theme.colorScheme.tertiary,
                     ),
                 ],
               ),
@@ -608,6 +763,17 @@ class _ConnectDeviceSheetState extends ConsumerState<ConnectDeviceSheet> {
           spacing: 8,
           runSpacing: 8,
           children: [
+            if (s.isConnected)
+              FilledButton.tonalIcon(
+                key: const ValueKey('connect_sync_now_button'),
+                onPressed: (_busy || s.isSyncing)
+                    ? null
+                    : () => _triggerSyncNow(strings),
+                icon: const Icon(Icons.sync_rounded, size: 18),
+                label: Text(
+                  s.isSyncing ? strings.connectSyncing : strings.connectSyncNow,
+                ),
+              ),
             if (s.isActiveConnection)
               OutlinedButton.icon(
                 onPressed: _busy

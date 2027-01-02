@@ -8,6 +8,11 @@ typedef ConnectCounterpartLookup = Future<Song?> Function(
   ConnectTrack localTrack,
 );
 
+typedef ConnectLanStreamResolver = Future<Song?> Function(
+  ConnectTrack localTrack,
+  ConnectLanStreamDescriptor descriptor,
+);
+
 /// Executes all 10 Pawse Connect v1 remote commands and builds/resolves
 /// playback snapshots and handoff queues against [AudioPlayerService].
 class ConnectPlaybackExecutor {
@@ -238,11 +243,14 @@ class ConnectPlaybackExecutor {
     return out;
   }
 
-  /// Resolves a transferred snapshot queue honoring [policy] for local tracks.
+  /// Resolves a transferred snapshot queue honoring [policy] for local tracks
+  /// and optional verified E2EE LAN Direct Stream descriptors with graceful fallback.
   Future<({List<Song> songs, int startIndex})?> resolveHandoffQueue({
     required ConnectStateSnapshot snapshot,
     required ConnectLocalTrackPolicy policy,
     required ConnectCounterpartLookup counterpartLookup,
+    ConnectLanStreamDescriptor? lanStream,
+    ConnectLanStreamResolver? lanStreamResolver,
   }) async {
     final current = snapshot.currentTrack;
     final rawQueue = snapshot.queue.isNotEmpty
@@ -252,40 +260,50 @@ class ConnectPlaybackExecutor {
 
     final startRawIdx = snapshot.currentIndex.clamp(0, rawQueue.length - 1);
     final activeTrack = current ?? rawQueue[startRawIdx];
+    final effectiveLan = lanStream ?? snapshot.lanStream;
 
     if (activeTrack.isLocal) {
-      switch (policy) {
-        case ConnectLocalTrackPolicy.reject:
-          return null;
-        case ConnectLocalTrackPolicy.skipToNextYtm:
-          final ytmSongs = <Song>[];
-          int? targetIdx;
-          for (var i = 0; i < rawQueue.length; i++) {
-            final song = rawQueue[i].toYtmSong();
-            if (song != null) {
-              if (targetIdx == null && i >= startRawIdx) {
-                targetIdx = ytmSongs.length;
-              }
-              ytmSongs.add(song);
-            }
-          }
-          if (ytmSongs.isEmpty) return null;
-          return (songs: ytmSongs, startIndex: targetIdx ?? 0);
-        case ConnectLocalTrackPolicy.matchYtmCounterpart:
-          final matched = await counterpartLookup(activeTrack);
-          if (matched == null) return null;
+      if (effectiveLan != null && lanStreamResolver != null) {
+        final lanSong = await lanStreamResolver(activeTrack, effectiveLan);
+        if (lanSong != null) {
           final songs = <Song>[];
           var targetIdx = 0;
           for (var i = 0; i < rawQueue.length; i++) {
             if (i == startRawIdx) {
               targetIdx = songs.length;
-              songs.add(matched);
+              songs.add(lanSong);
             } else {
               final song = rawQueue[i].toYtmSong();
               if (song != null) songs.add(song);
             }
           }
           return (songs: songs, startIndex: targetIdx);
+        }
+      }
+
+      switch (policy) {
+        case ConnectLocalTrackPolicy.reject:
+          return null;
+        case ConnectLocalTrackPolicy.skipToNextYtm:
+          return _skipLocalToNextYtm(rawQueue, startRawIdx);
+        case ConnectLocalTrackPolicy.matchYtmCounterpart:
+          return _matchLocalToYtm(
+            rawQueue,
+            startRawIdx,
+            activeTrack,
+            counterpartLookup,
+          );
+        case ConnectLocalTrackPolicy.lanStream:
+          // Graceful fallback chain when LAN Direct Stream times out or fails:
+          // 1) Try matching a YTM counterpart, 2) skip to next YTM track, 3) null.
+          final matched = await _matchLocalToYtm(
+            rawQueue,
+            startRawIdx,
+            activeTrack,
+            counterpartLookup,
+          );
+          if (matched != null) return matched;
+          return _skipLocalToNextYtm(rawQueue, startRawIdx);
       }
     }
 
@@ -305,5 +323,46 @@ class ConnectPlaybackExecutor {
       return (songs: <Song>[single], startIndex: 0);
     }
     return (songs: ytmSongs, startIndex: targetIdx);
+  }
+
+  ({List<Song> songs, int startIndex})? _skipLocalToNextYtm(
+    List<ConnectTrack> rawQueue,
+    int startRawIdx,
+  ) {
+    final ytmSongs = <Song>[];
+    int? targetIdx;
+    for (var i = 0; i < rawQueue.length; i++) {
+      final song = rawQueue[i].toYtmSong();
+      if (song != null) {
+        if (targetIdx == null && i >= startRawIdx) {
+          targetIdx = ytmSongs.length;
+        }
+        ytmSongs.add(song);
+      }
+    }
+    if (ytmSongs.isEmpty) return null;
+    return (songs: ytmSongs, startIndex: targetIdx ?? 0);
+  }
+
+  Future<({List<Song> songs, int startIndex})?> _matchLocalToYtm(
+    List<ConnectTrack> rawQueue,
+    int startRawIdx,
+    ConnectTrack activeTrack,
+    ConnectCounterpartLookup counterpartLookup,
+  ) async {
+    final matched = await counterpartLookup(activeTrack);
+    if (matched == null) return null;
+    final songs = <Song>[];
+    var targetIdx = 0;
+    for (var i = 0; i < rawQueue.length; i++) {
+      if (i == startRawIdx) {
+        targetIdx = songs.length;
+        songs.add(matched);
+      } else {
+        final song = rawQueue[i].toYtmSong();
+        if (song != null) songs.add(song);
+      }
+    }
+    return (songs: songs, startIndex: targetIdx);
   }
 }

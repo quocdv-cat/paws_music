@@ -2,17 +2,23 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/constants/app_constants.dart';
 import '../core/services/audio/audio_player_service.dart';
 import '../core/services/connect/connect_crypto.dart';
+import '../core/services/connect/connect_deep_link_service.dart';
 import '../core/services/connect/connect_key_store.dart';
+import '../core/services/connect/connect_lan_stream.dart';
 import '../core/services/connect/connect_models.dart';
 import '../core/services/connect/connect_playback_executor.dart';
+import '../core/services/connect/connect_sync_engine.dart';
 import '../core/services/connect/pawse_connect_client.dart';
 import '../core/services/youtube/youtube_backend.dart';
 import '../models/song.dart';
 import '../repositories/settings_repository.dart';
+import 'database_provider.dart';
+import 'library_provider.dart';
 import 'player_provider.dart';
 
 /// Injectable secure keystore provider (override with [InMemoryYouTubeSecureStorage] in tests).
@@ -24,6 +30,32 @@ final connectKeyStoreProvider = Provider<ConnectKeyStore>(
 final connectClientFactoryProvider = Provider<PawseConnectClient Function()>(
   (ref) => () => PawseConnectClient(),
 );
+
+/// Injectable deep-link service provider (`com.example.paws_music/deep_link`).
+final connectDeepLinkServiceProvider = Provider<ConnectDeepLinkService>((ref) {
+  final service = ConnectDeepLinkService();
+  ref.onDispose(() => unawaited(service.dispose()));
+  return service;
+});
+
+/// Injectable local `127.0.0.1` LAN Direct Stream proxy provider.
+final connectLanStreamProxyProvider = Provider<ConnectLanStreamProxy>((ref) {
+  final proxy = ConnectLanStreamProxy();
+  ref.onDispose(() => unawaited(proxy.dispose()));
+  return proxy;
+});
+
+/// Injectable Android `NsdManager` mDNS discovery bridge provider.
+final connectMdnsBridgeProvider = Provider<ConnectMdnsBridge>((ref) {
+  final bridge = ConnectMdnsBridge();
+  ref.onDispose(() => unawaited(bridge.dispose()));
+  return bridge;
+});
+
+/// Injectable E2EE incremental Delta Sync engine backed by SQLite v4 + SharedPreferences.
+final connectSyncEngineProvider = Provider<ConnectSyncEngine>((ref) {
+  return ConnectSyncEngine(database: ref.watch(appDatabaseProvider));
+});
 
 /// Injectable YTM counterpart lookup for `localTrackPolicy == match_ytm_counterpart`.
 final connectCounterpartResolverProvider = Provider<ConnectCounterpartLookup>(
@@ -63,6 +95,11 @@ class ConnectSessionState {
     this.remoteSnapshot,
     this.errorCode,
     this.errorMessage,
+    this.isSyncing = false,
+    this.lastSyncAtMs,
+    this.lanFallbackReason,
+    this.isLanStreaming = false,
+    this.discoveredLanPeers = const <ConnectMdnsPeer>[],
   });
 
   final ConnectConnectionStatus status;
@@ -78,6 +115,11 @@ class ConnectSessionState {
   final ConnectStateSnapshot? remoteSnapshot;
   final String? errorCode;
   final String? errorMessage;
+  final bool isSyncing;
+  final int? lastSyncAtMs;
+  final ConnectLanFallbackReason? lanFallbackReason;
+  final bool isLanStreaming;
+  final List<ConnectMdnsPeer> discoveredLanPeers;
 
   bool get isPaired => hubId != null && hubId!.isNotEmpty;
   bool get isConnected => status == ConnectConnectionStatus.connected;
@@ -127,6 +169,12 @@ class ConnectSessionState {
     String? errorCode,
     String? errorMessage,
     bool clearError = false,
+    bool? isSyncing,
+    int? lastSyncAtMs,
+    ConnectLanFallbackReason? lanFallbackReason,
+    bool clearLanFallback = false,
+    bool? isLanStreaming,
+    List<ConnectMdnsPeer>? discoveredLanPeers,
   }) {
     return ConnectSessionState(
       status: status ?? this.status,
@@ -147,6 +195,13 @@ class ConnectSessionState {
           : (remoteSnapshot ?? this.remoteSnapshot),
       errorCode: clearError ? null : (errorCode ?? this.errorCode),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      isSyncing: isSyncing ?? this.isSyncing,
+      lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
+      lanFallbackReason: clearLanFallback
+          ? null
+          : (lanFallbackReason ?? this.lanFallbackReason),
+      isLanStreaming: isLanStreaming ?? this.isLanStreaming,
+      discoveredLanPeers: discoveredLanPeers ?? this.discoveredLanPeers,
     );
   }
 }
@@ -159,21 +214,29 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
   static const Duration volumeDebounceDuration = Duration(milliseconds: 100);
   static const int seekJumpThresholdMs = 1500;
   static const Duration splitBrainFadeOutDuration = Duration(milliseconds: 120);
+  static const Uuid _uuid = Uuid();
 
   final ConnectPlaybackExecutor _executor = ConnectPlaybackExecutor();
+  final ConnectSyncReassembler _syncReassembler = ConnectSyncReassembler();
 
   PawseConnectClient? _client;
   ConnectHubCredentials? _credentials;
   ConnectDeviceIdentity? _identity;
+  ConnectLanStreamProxy? _cachedLanProxy;
+  ConnectMdnsBridge? _cachedMdnsBridge;
+  bool _disposed = false;
 
   StreamSubscription<ConnectConnectionStatus>? _statusSub;
   StreamSubscription<ConnectClientInfo>? _infoSub;
   StreamSubscription<ConnectPresenceUpdate>? _presenceSub;
   StreamSubscription<ConnectStateSnapshot>? _snapshotSub;
   StreamSubscription<ConnectCommand>? _commandSub;
+  StreamSubscription<ConnectSyncRequest>? _syncReqSub;
+  StreamSubscription<ConnectSyncDelta>? _syncDeltaSub;
   StreamSubscription<ConnectTransferGranted>? _transferSub;
   StreamSubscription<ConnectErrorFrame>? _errorSub;
   StreamSubscription<PlayerStateModel>? _playerSub;
+  StreamSubscription<List<ConnectMdnsPeer>>? _mdnsPeersSub;
 
   Timer? _tickTimer;
   Timer? _volumeDebounceTimer;
@@ -192,7 +255,9 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
 
   @override
   ConnectSessionState build() {
+    _disposed = false;
     ref.onDispose(() {
+      _disposed = true;
       unawaited(_teardownClient());
     });
     return const ConnectSessionState();
@@ -200,6 +265,30 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
 
   AudioPlayerService get _audio => ref.read(audioPlayerServiceProvider);
   ConnectKeyStore get _keyStore => ref.read(connectKeyStoreProvider);
+
+  ConnectLanStreamProxy _ensureLanProxy() {
+    final existing = _cachedLanProxy;
+    if (existing != null) return existing;
+    final created = ref.read(connectLanStreamProxyProvider);
+    _cachedLanProxy = created;
+    return created;
+  }
+
+  ConnectMdnsBridge _ensureMdnsBridge() {
+    final existing = _cachedMdnsBridge;
+    if (existing != null) return existing;
+    final created = ref.read(connectMdnsBridgeProvider);
+    _cachedMdnsBridge = created;
+    return created;
+  }
+
+  ConnectSyncEngine? _tryGetSyncEngine() {
+    try {
+      return ref.read(connectSyncEngineProvider);
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> loadSavedHub({
     bool autoConnect = false,
@@ -379,10 +468,21 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
           .then((_) => _handleRemoteCommand(cmd))
           .catchError((Object _) {});
     });
+    _syncReqSub = client.syncRequestStream.listen(
+      (req) => unawaited(_handleSyncRequest(req)),
+    );
+    _syncDeltaSub = client.syncDeltaStream.listen(
+      (delta) => unawaited(_handleSyncDelta(delta)),
+    );
     _transferSub = client.transferGrantedStream.listen(
       (granted) => unawaited(_handleTransferGranted(granted)),
     );
     _errorSub = client.errorStream.listen(_onErrorFrame);
+    final mdnsBridge = _ensureMdnsBridge();
+    _mdnsPeersSub = mdnsBridge.peersStream.listen((lanPeers) {
+      if (_disposed || !ref.mounted) return;
+      state = state.copyWith(discoveredLanPeers: lanPeers);
+    });
 
     try {
       await client.connect(
@@ -411,6 +511,7 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
 
     _playerSub = _audio.stateStream.listen(_onLocalPlayerState);
     _tickTimer = Timer.periodic(tickInterval, (_) => _sendTickIfActive());
+    unawaited(mdnsBridge.startDiscoveryForHub(credentials.hubId));
 
     if (state.isActiveDevice) {
       unawaited(publishSnapshotNow(force: true));
@@ -418,7 +519,107 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
     return true;
   }
 
+  /// Requests an incremental E2EE `SYNC_DELTA` from peers (or a specific peer).
+  Future<bool> requestLibrarySync({
+    String? peerDeviceId,
+    int? sinceMs,
+    List<String> wantScopes = ConnectSyncRequest.defaultScopes,
+  }) async {
+    final client = _client;
+    final creds = _credentials;
+    if (client == null || creds == null || !state.isConnected) return false;
+
+    final engine = _tryGetSyncEngine();
+    final effectiveSince = sinceMs ??
+        (engine == null
+            ? 0
+            : await engine.metadataStore.getPeerWatermarkMs(
+                creds.hubId,
+                peerDeviceId ?? 'hub',
+              ));
+    final req = ConnectSyncRequest(
+      syncId: _uuid.v4(),
+      sinceMs: effectiveSince,
+      wantScopes: wantScopes,
+    );
+    state = state.copyWith(isSyncing: true);
+    final sent = await client.sendSyncRequest(req, toDeviceId: peerDeviceId);
+    if (!sent) {
+      state = state.copyWith(isSyncing: false);
+    }
+    return sent;
+  }
+
+  Future<void> _handleSyncRequest(ConnectSyncRequest req) async {
+    final client = _client;
+    final identity = _identity;
+    final engine = _tryGetSyncEngine();
+    if (client == null || identity == null || engine == null) return;
+    if (engine.isApplyingRemoteDelta) return;
+
+    final chunks = await engine.buildOutboundDeltas(
+      syncId: req.syncId,
+      localDeviceId: identity.deviceId,
+      sinceMs: req.sinceMs,
+      wantScopes: req.wantScopes,
+      maxChunkBytes: req.maxChunkBytes,
+      nowMs: client.estimatedServerMs,
+    );
+    for (final chunk in chunks) {
+      await client.sendSyncDelta(chunk, toDeviceId: req.fromDeviceId);
+    }
+  }
+
+  Future<void> _handleSyncDelta(ConnectSyncDelta chunk) async {
+    if (_disposed || !ref.mounted) return;
+    final client = _client;
+    final creds = _credentials;
+    final identity = _identity;
+    final engine = _tryGetSyncEngine();
+    if (client == null || creds == null || identity == null || engine == null) {
+      return;
+    }
+
+    final merged = _syncReassembler.addChunk(chunk, nowMs: client.clockMs());
+    if (merged == null) return;
+
+    state = state.copyWith(isSyncing: true);
+    try {
+      final report = await engine.applyDelta(
+        merged,
+        hubId: creds.hubId,
+        localDeviceId: identity.deviceId,
+        peerDeviceId: merged.fromDeviceId,
+        nowMs: client.estimatedServerMs,
+      );
+      if (_disposed || !ref.mounted) return;
+      state = state.copyWith(
+        isSyncing: false,
+        lastSyncAtMs: report.newWatermarkMs > 0
+            ? report.newWatermarkMs
+            : client.estimatedServerMs,
+      );
+      _invalidateSyncedLibraryProviders();
+    } catch (_) {
+      if (!_disposed && ref.mounted) {
+        state = state.copyWith(isSyncing: false);
+      }
+    }
+  }
+
+  void _invalidateSyncedLibraryProviders() {
+    try {
+      ref.invalidate(favoriteSongsProvider);
+      ref.invalidate(favoritesCountProvider);
+      ref.invalidate(playlistsProvider);
+      ref.invalidate(recentlyPlayedProvider);
+      ref.invalidate(continueListeningProvider);
+      ref.invalidate(homeScreenDataProvider);
+    } catch (_) {}
+  }
+
   void _onStatus(ConnectConnectionStatus next) {
+    if (_disposed || !ref.mounted) return;
     state = state.copyWith(
       status: next,
       clearError: next == ConnectConnectionStatus.connected,
@@ -426,6 +627,7 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
   }
 
   void _onInfo(ConnectClientInfo info) {
+    if (_disposed || !ref.mounted) return;
     final prevEpoch = _localEpoch;
     if (info.epoch > _localEpoch) _localEpoch = info.epoch;
     if (info.epoch > prevEpoch &&
@@ -447,6 +649,7 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
   }
 
   void _onPresence(ConnectPresenceUpdate presence) {
+    if (_disposed || !ref.mounted) return;
     final prevCount = state.onlinePeerCount;
     state = state.copyWith(
       epoch: presence.epoch,
@@ -462,11 +665,13 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
   }
 
   void _onRemoteSnapshot(ConnectStateSnapshot snapshot) {
+    if (_disposed || !ref.mounted) return;
     if (snapshot.activeDeviceId == state.deviceId) return;
     state = state.copyWith(remoteSnapshot: snapshot);
   }
 
   void _onErrorFrame(ConnectErrorFrame err) {
+    if (_disposed || !ref.mounted) return;
     state = state.copyWith(
       errorCode: err.code,
       errorMessage: err.message,
@@ -600,7 +805,7 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
   Future<bool> transferPlaybackTo(
     String targetDeviceId, {
     ConnectResumePolicy resumePolicy = ConnectResumePolicy.preserveState,
-    ConnectLocalTrackPolicy localTrackPolicy = ConnectLocalTrackPolicy.reject,
+    ConnectLocalTrackPolicy? localTrackPolicy,
   }) async {
     final client = _client;
     if (client == null || !state.isConnected) return false;
@@ -613,12 +818,31 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
             queueOmitted: false,
           )
         : state.remoteSnapshot;
+    final effectivePolicy = localTrackPolicy ??
+        (snapshot?.lanStream != null
+            ? ConnectLocalTrackPolicy.lanStream
+            : ConnectLocalTrackPolicy.reject);
     return client.sendTransferTo(
       targetDeviceId: targetDeviceId,
       resumePolicy: resumePolicy,
-      localTrackPolicy: localTrackPolicy,
+      localTrackPolicy: effectivePolicy,
       handoffSnapshot: snapshot,
+      lanStream: snapshot?.lanStream,
     );
+  }
+
+  static String _lanErrorCode(ConnectLanFallbackReason reason) {
+    return switch (reason) {
+      ConnectLanFallbackReason.timeout => 'LAN_STREAM_TIMEOUT',
+      ConnectLanFallbackReason.invalidUrl ||
+      ConnectLanFallbackReason.expired ||
+      ConnectLanFallbackReason.invalidHmac ||
+      ConnectLanFallbackReason.unauthorized =>
+        'LAN_STREAM_REJECTED',
+      ConnectLanFallbackReason.unreachable ||
+      ConnectLanFallbackReason.unavailable =>
+        'LAN_STREAM_UNREACHABLE',
+    };
   }
 
   Future<void> _handleTransferGranted(ConnectTransferGranted granted) async {
@@ -630,9 +854,12 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
       activeDeviceId: granted.newActiveDeviceId,
       clearLease: true,
       clearError: true,
+      clearLanFallback: true,
     );
 
     if (granted.newActiveDeviceId != state.deviceId) {
+      _cachedLanProxy?.revokeAll();
+      state = state.copyWith(isLanStreaming: false);
       if (granted.epoch > prevEpoch && _audio.currentState.isPlaying) {
         await _audio.fadeOutAndPause(duration: splitBrainFadeOutDuration);
       }
@@ -645,18 +872,77 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
       return;
     }
 
+    final effectiveLan = granted.lanStream ?? snapshot.lanStream;
+    ConnectLanFallbackReason? fallbackReason;
+    var usedLanStream = false;
+
+    Future<Song?> resolveLanStream(
+      ConnectTrack localTrack,
+      ConnectLanStreamDescriptor descriptor,
+    ) async {
+      final creds = _credentials;
+      if (creds == null || !creds.e2eeEnabled) {
+        fallbackReason = ConnectLanFallbackReason.invalidHmac;
+        return null;
+      }
+      final kMac = await ConnectCrypto.deriveMacKey(creds.kMaster, creds.hubId);
+      final result = await _ensureLanProxy().probeAndRegister(
+        descriptor: descriptor,
+        hubId: creds.hubId,
+        kMac: kMac,
+      );
+      if (result.isSuccess && result.proxyUri != null) {
+        usedLanStream = true;
+        return ConnectLanStreamProxy.buildProxySong(
+          trackId: localTrack.trackId,
+          title: localTrack.title,
+          artist: localTrack.artist,
+          album: localTrack.album,
+          durationMs: localTrack.durationMs,
+          proxyUri: result.proxyUri!,
+          localFileName: localTrack.localFileName,
+          mimeType: result.mimeType ?? descriptor.mimeType,
+          fileSizeBytes: result.contentLength ?? descriptor.fileSizeBytes,
+        );
+      }
+      fallbackReason =
+          result.fallbackReason ?? ConnectLanFallbackReason.unavailable;
+      return null;
+    }
+
     final resolved = await _executor.resolveHandoffQueue(
       snapshot: snapshot,
       policy: granted.localTrackPolicy,
       counterpartLookup: ref.read(connectCounterpartResolverProvider),
+      lanStream: effectiveLan,
+      lanStreamResolver: resolveLanStream,
     );
     if (resolved == null) {
       state = state.copyWith(
-        errorCode: 'UNHANDOFFABLE_LOCAL_TRACK',
-        errorMessage: 'Local audio track cannot be transferred directly',
+        isLanStreaming: false,
+        lanFallbackReason: fallbackReason,
+        errorCode: fallbackReason != null
+            ? _lanErrorCode(fallbackReason!)
+            : 'UNHANDOFFABLE_LOCAL_TRACK',
+        errorMessage: fallbackReason != null
+            ? 'LAN direct stream unavailable'
+            : 'Local audio track cannot be transferred directly',
       );
       return;
     }
+
+    state = state.copyWith(
+      isLanStreaming: usedLanStream,
+      lanFallbackReason: usedLanStream ? null : fallbackReason,
+      clearLanFallback: usedLanStream || fallbackReason == null,
+      errorCode: (!usedLanStream && fallbackReason != null)
+          ? _lanErrorCode(fallbackReason!)
+          : null,
+      errorMessage: (!usedLanStream && fallbackReason != null)
+          ? 'LAN direct stream unavailable'
+          : null,
+      clearError: usedLanStream || fallbackReason == null,
+    );
 
     await _audio.setQueue(resolved.songs, startIndex: resolved.startIndex);
 
@@ -693,9 +979,13 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
     state = state.copyWith(
       status: ConnectConnectionStatus.disconnected,
       peers: const <ConnectPeer>[],
+      discoveredLanPeers: const <ConnectMdnsPeer>[],
+      isSyncing: false,
+      isLanStreaming: false,
       clearActiveDevice: true,
       clearLease: true,
       clearRemoteSnapshot: true,
+      clearLanFallback: true,
       clearError: true,
     );
   }
@@ -722,18 +1012,26 @@ class ConnectNotifier extends Notifier<ConnectSessionState> {
     _tickTimer = null;
     _volumeDebounceTimer?.cancel();
     _volumeDebounceTimer = null;
+    _cachedLanProxy?.revokeAll();
+    if (_cachedMdnsBridge != null) {
+      unawaited(_cachedMdnsBridge!.stopDiscovery());
+    }
     final subs = <StreamSubscription<dynamic>?>[
       _statusSub,
       _infoSub,
       _presenceSub,
       _snapshotSub,
       _commandSub,
+      _syncReqSub,
+      _syncDeltaSub,
       _transferSub,
       _errorSub,
       _playerSub,
+      _mdnsPeersSub,
     ];
     _statusSub = _infoSub = _presenceSub = _snapshotSub = null;
-    _commandSub = _transferSub = _errorSub = _playerSub = null;
+    _commandSub = _syncReqSub = _syncDeltaSub = null;
+    _transferSub = _errorSub = _playerSub = _mdnsPeersSub = null;
     for (final s in subs) {
       await s?.cancel();
     }

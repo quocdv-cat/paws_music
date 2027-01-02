@@ -12,6 +12,7 @@ import 'core/constants/app_constants.dart';
 import 'core/routes/app_router.dart';
 import 'core/services/audio/audio_player_service.dart';
 import 'core/services/audio/paws_audio_handler.dart';
+import 'core/services/connect/connect_deep_link_service.dart';
 import 'core/services/youtube/network_handoff_bridge.dart';
 import 'core/services/youtube/youtube_auth_service.dart';
 import 'core/services/youtube/youtube_backend.dart';
@@ -19,6 +20,7 @@ import 'core/services/youtube/youtube_innertube_service.dart';
 import 'core/services/youtube/youtube_music_service.dart';
 import 'core/theme/app_theme.dart';
 import 'models/song.dart';
+import 'providers/connect_provider.dart';
 import 'providers/database_provider.dart';
 import 'providers/download_progress_provider.dart';
 import 'providers/library_provider.dart';
@@ -27,6 +29,7 @@ import 'providers/player_provider.dart';
 import 'providers/settings_provider.dart';
 import 'repositories/settings_repository.dart';
 import 'widgets/artwork_image.dart';
+import 'widgets/connect_device_sheet.dart';
 
 /// Pure, unit-testable guard evaluating whether a cross-device YouTube Music
 /// `ServerQueue` should be offered for handoff on this device.
@@ -137,9 +140,11 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<bool>? _notificationClickSub;
+  StreamSubscription<String>? _deepLinkSub;
   DateTime? _lastServerQueueCheckAt;
   String? _lastOfferedServerQueueSignature;
   bool _checkingServerQueue = false;
+  bool _handlingDeepLink = false;
 
   @override
   void initState() {
@@ -199,7 +204,66 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _notificationClickSub?.cancel();
+    _deepLinkSub?.cancel();
     super.dispose();
+  }
+
+  Future<void> _installDeepLinkListener() async {
+    if (!mounted || kIsWeb) return;
+    final service = ref.read(connectDeepLinkServiceProvider);
+    _deepLinkSub ??= service.incomingUriStream.listen(
+      (uri) => unawaited(_handleConnectDeepLink(uri)),
+    );
+    await service.start();
+  }
+
+  Future<void> _handleConnectDeepLink(String rawUri) async {
+    if (!mounted || _handlingDeepLink) return;
+    _handlingDeepLink = true;
+    try {
+      final service = ref.read(connectDeepLinkServiceProvider);
+      final validation = await service.validate(rawUri);
+      if (!mounted) return;
+      final strings = ref.read(appStringsProvider);
+
+      if (!validation.isValid) {
+        final messenger = _scaffoldMessengerKey.currentState;
+        if (messenger != null) {
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(
+                validation.errorCode == ConnectDeepLinkErrorCode.expired
+                    ? strings.connectDeepLinkExpired
+                    : strings.connectDeepLinkInvalid,
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
+      final currentPath =
+          AppRouter.router.routerDelegate.currentConfiguration.uri.path;
+      if (currentPath == AppRoutes.splash) {
+        AppRouter.router.go(AppRoutes.home);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      if (!mounted) return;
+      final navContext =
+          AppRouter.router.routerDelegate.navigatorKey.currentContext;
+      if (navContext == null || !navContext.mounted) return;
+      await showConnectDeviceSheet(
+        navContext,
+        initialPairingUri: rawUri,
+        autoPromptPairConfirmation: true,
+      );
+    } catch (_) {
+      // Never leak raw URI or crash on malformed deep links.
+    } finally {
+      _handlingDeepLink = false;
+    }
   }
 
   Future<void> _runStartupTasks() async {
@@ -226,6 +290,7 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
       ref.read(playbackTrackerProvider);
       ref.read(discordRpcServiceProvider);
       NetworkHandoffBridge.instance.install();
+      unawaited(_installDeepLinkListener());
       unawaited(YouTubeBackend.instance.cleanupOrphanPartFiles());
 
       final settings = await ref

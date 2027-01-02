@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.StatFs
 import android.provider.Settings
 import android.webkit.CookieManager
@@ -159,14 +160,40 @@ class MainActivity : AudioServiceActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.example.paws_music/app_updater"
         private const val YTM_AUTH_CHANNEL = "com.example.paws_music/ytm_auth"
+        private const val DEEP_LINK_CHANNEL = "com.example.paws_music/deep_link"
+        private const val CONNECT_MDNS_CHANNEL = ConnectMdnsBridge.CHANNEL_NAME
+        private const val METHOD_GET_INITIAL_LINK = "getInitialLink"
+        private const val METHOD_ON_DEEP_LINK = "onDeepLink"
         private const val REQUEST_CODE_YTM_LOGIN = 4091
 
         private var activeActivityInstance: MainActivity? = null
     }
 
     private val ytmAuthState = YtmAuthChannelState<MethodChannel.Result>()
+    private val deepLinkState = ConnectDeepLinkState()
     private var ytmAuthChannel: MethodChannel? = null
     private var appUpdaterChannel: MethodChannel? = null
+    private var deepLinkChannel: MethodChannel? = null
+    private var connectMdnsChannel: MethodChannel? = null
+    private var connectMdnsBridge: ConnectMdnsBridge? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        deepLinkState.onInitialUri(ConnectDeepLinkHelper.extractValidatedConnectUri(intent))
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val validatedUri = ConnectDeepLinkHelper.extractValidatedConnectUri(intent)
+        deepLinkState.onNewUri(
+            validatedUri = validatedUri,
+            isChannelReady = deepLinkChannel != null,
+            dispatch = { uri ->
+                deepLinkChannel?.invokeMethod(METHOD_ON_DEEP_LINK, uri)
+            }
+        )
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -176,6 +203,51 @@ class MainActivity : AudioServiceActivity() {
         // Register engine-scoped audio/artwork/solver/storage/scanner/device services once per
         // shared cached FlutterEngine so Activity teardown never interrupts background playback.
         PawsEngineServicesPlugin.ensureRegistered(flutterEngine)
+
+        deepLinkChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEEP_LINK_CHANNEL)
+            .also { ch ->
+                ch.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        METHOD_GET_INITIAL_LINK -> {
+                            result.success(deepLinkState.consumeInitialUri())
+                        }
+                        else -> result.notImplemented()
+                    }
+                }
+            }
+
+        connectMdnsBridge?.stopDiscovery()
+        connectMdnsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CONNECT_MDNS_CHANNEL
+        ).also { ch ->
+            val bridge = ConnectMdnsBridge(applicationContext, ch)
+            connectMdnsBridge = bridge
+            ch.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    ConnectMdnsBridge.METHOD_START_DISCOVERY -> {
+                        val hubHash = call.argument<String>("hubHash")
+                            ?: (call.arguments as? String)
+                        if (!ConnectMdnsBridge.isValidHubHash(hubHash)) {
+                            result.error(
+                                "INVALID_HUB_HASH",
+                                "Expected 11-char base64url hubHash",
+                                null
+                            )
+                            return@setMethodCallHandler
+                        }
+                        result.success(bridge.startDiscovery(hubHash))
+                    }
+
+                    ConnectMdnsBridge.METHOD_STOP_DISCOVERY -> {
+                        bridge.stopDiscovery()
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+        }
 
         ytmAuthChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, YTM_AUTH_CHANNEL)
             .also { ch ->
@@ -452,15 +524,21 @@ class MainActivity : AudioServiceActivity() {
                 null
             )
         }
+        connectMdnsBridge?.stopDiscovery()
+        connectMdnsBridge = null
         // Only clear strictly Activity-bound channels if this instance is still active;
         // engine-scoped services live in PawsEngineServicesPlugin until onDetachedFromEngine.
         if (activeActivityInstance === this) {
             ytmAuthChannel?.setMethodCallHandler(null)
             appUpdaterChannel?.setMethodCallHandler(null)
+            deepLinkChannel?.setMethodCallHandler(null)
+            connectMdnsChannel?.setMethodCallHandler(null)
             activeActivityInstance = null
         }
         ytmAuthChannel = null
         appUpdaterChannel = null
+        deepLinkChannel = null
+        connectMdnsChannel = null
         super.onDestroy()
     }
 }
