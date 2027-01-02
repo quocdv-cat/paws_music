@@ -48,7 +48,7 @@ class _StubConnectNotifier extends ConnectNotifier {
     Duration ttl = const Duration(minutes: 5),
     int? nowSec,
   }) async {
-    return 'pawse://connect?v=1&hub=AAAAAAAAAAAAAAAAAAAAAA&secret=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&relay=wss%3A%2F%2Fpaws-music-jam.workers.dev&enc=1';
+    return 'pawse://connect?v=1&hub=AAAAAAAAAAAAAAAAAAAAAA&secret=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&relay=wss%3A%2F%2Fpaws-jam-relay.dongquochn1-206.workers.dev&enc=1';
   }
 }
 
@@ -99,7 +99,7 @@ ConnectSessionState _multiDevicePairedState() {
     status: ConnectConnectionStatus.connected,
     hubId: 'K8yqLXU0CJxI_kt4pPSfcg',
     deviceId: 'dev_android_pixel6a',
-    relayOrigin: 'wss://paws-music-jam.workers.dev',
+    relayOrigin: 'wss://paws-jam-relay.dongquochn1-206.workers.dev',
     e2eeEnabled: true,
     epoch: 4,
     activeDeviceId: 'dev_win11_desktop01',

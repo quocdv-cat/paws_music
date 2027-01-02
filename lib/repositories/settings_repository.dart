@@ -238,7 +238,8 @@ class SettingsRepository {
   static const _keyLastFmUsername = 'settings_scrobble_lastfm_username';
   static const _keyListenBrainzEnabled =
       'settings_scrobble_listenbrainz_enabled';
-  static const defaultJamRelayUrl = 'wss://paws-music-jam.workers.dev';
+  static const defaultJamRelayUrl =
+      'wss://paws-jam-relay.dongquochn1-206.workers.dev';
   static const _keyJamRelayUrl = 'settings_jam_relay_url';
   static const keyYtmLastLocalPlaybackAtMs =
       'settings_ytm_last_local_playback_at_ms';

@@ -755,7 +755,7 @@ void main() {
       final validUri = ConnectPairingUri(
         hubId: hubKeys.hubId,
         kMaster: kMaster,
-        relayOrigin: 'wss://paws-music-jam.workers.dev',
+        relayOrigin: 'wss://paws-jam-relay.dongquochn1-206.workers.dev',
         e2eeEnabled: true,
         expiresAtSec: nowSec + 300,
       ).encode();
@@ -811,7 +811,7 @@ void main() {
       final badHubUri = ConnectPairingUri(
         hubId: 'AAAAAAAAAAAAAAAAAAAAAA',
         kMaster: kMaster,
-        relayOrigin: 'wss://paws-music-jam.workers.dev',
+        relayOrigin: 'wss://paws-jam-relay.dongquochn1-206.workers.dev',
         e2eeEnabled: true,
       ).encode();
       await expectLater(
@@ -833,7 +833,7 @@ void main() {
       final creds = ConnectHubCredentials(
         hubId: hubKeys.hubId,
         kMaster: kMaster,
-        relayOrigin: 'wss://paws-music-jam.workers.dev',
+        relayOrigin: 'wss://paws-jam-relay.dongquochn1-206.workers.dev',
         e2eeEnabled: true,
         pairedAtMs: 1798855000000,
       );
@@ -895,7 +895,7 @@ void main() {
           credentials: ConnectHubCredentials(
             hubId: hub.hubId,
             kMaster: kMaster,
-            relayOrigin: 'https://paws-music-jam.workers.dev',
+            relayOrigin: 'https://paws-jam-relay.dongquochn1-206.workers.dev',
             e2eeEnabled: true,
             pairedAtMs: 1,
           ),
@@ -1040,7 +1040,19 @@ void main() {
         },
       );
 
-      for (var i = 0; i < 80 && audioA.calls.length < 10; i++) {
+      bool hasFinalPostSetQueueSnapshot() {
+        final snap = containerB.read(connectProvider).remoteSnapshot;
+        return audioA.calls.contains('setQueue:2:0') &&
+            audioA.currentState.isPlaying &&
+            snap != null &&
+            snap.currentTrack?.videoId == 'dQw4w9WgXcQ' &&
+            snap.playbackState == ConnectPlaybackState.playing &&
+            snap.queue.length == 2 &&
+            snap.repeatMode == 'one' &&
+            snap.shuffleMode == 'on';
+      }
+
+      for (var i = 0; i < 120 && !hasFinalPostSetQueueSnapshot(); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       expect(audioA.calls, containsAll(<String>[
@@ -1060,8 +1072,11 @@ void main() {
       final targetB = containerB.read(connectProvider).deviceId!;
       await notifierB.transferPlaybackTo(targetB);
       for (var i = 0;
-          i < 80 &&
+          i < 120 &&
               (containerB.read(connectProvider).epoch < 2 ||
+                  !containerB.read(connectProvider).isActiveDevice ||
+                  containerA.read(connectProvider).isActiveDevice ||
+                  audioA.currentState.isPlaying ||
                   !audioB.currentState.isPlaying);
           i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));

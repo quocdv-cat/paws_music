@@ -69,6 +69,20 @@ class ConnectPairingUri {
     ).toString();
   }
 
+  /// Parses and cryptographically validates a `pawse://connect?v=1&...` URI,
+  /// returning `null` on any validation failure without logging secrets.
+  static Future<ConnectPairingUri?> tryParse(
+    String? raw, {
+    int? nowSec,
+  }) async {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      return await ConnectCrypto.parsePairingUri(raw, nowSec: nowSec);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Never leaks `kMaster` into logs or crash dumps.
   @override
   String toString() =>
@@ -111,6 +125,8 @@ class ConnectCrypto {
   static const String hubSeedSalt = 'pawse-connect-v1-hub-seed';
   static const String hubSeedInfo = 'pawse-connect-v1/hub-ed25519-seed';
   static const String hubIdPrefix = 'pawse-hub-id-v1|';
+  static const String mdnsHubHashPrefix = 'pawse-mdns-hub-v1|';
+  static const String lanStreamHmacPrefix = 'LAN-STREAM|';
   static const String macKeyInfo = 'pawse-connect-v1/frame-hmac-sha256';
   static const String e2eeKeyInfoPrefix = 'pawse-connect-v1/payload-aes256gcm|';
 
@@ -249,6 +265,58 @@ class ConnectCrypto {
       info: utf8.encode(macKeyInfo),
     );
     return Uint8List.fromList(await key.extractBytes());
+  }
+
+  /// Phase 3: Privacy-preserving 11-char mDNS `hh` TXT hash derived from `hubId`.
+  /// `hh = base64UrlNoPad(SHA-256("pawse-mdns-hub-v1|" || hubId)[0..8])`.
+  static String computeMdnsHubHash(String hubId) {
+    final digest =
+        dart_crypto.sha256.convert(utf8.encode('$mdnsHubHashPrefix$hubId')).bytes;
+    return base64UrlNoPadEncode(digest.sublist(0, 8));
+  }
+
+  /// Phase 3: Computes the single-session LAN Direct Stream HMAC token with
+  /// exact Rust ↔ Dart parity:
+  /// `base64UrlNoPad(HMAC-SHA256(K_mac, UTF8("LAN-STREAM|" + hubId + "|" + sessionNonce + "|" + trackId + "|" + expMs)))`.
+  static Future<String> computeLanStreamHmacToken({
+    required Uint8List kMac,
+    required String hubId,
+    required String sessionNonce,
+    required String trackId,
+    required int expMs,
+  }) async {
+    if (kMac.length != keyBytes) {
+      throw const ConnectCryptoException(
+        'INVALID_KEY',
+        'K_mac must be 32 bytes',
+      );
+    }
+    final payload = '$lanStreamHmacPrefix$hubId|$sessionNonce|$trackId|$expMs';
+    final macObj = await _hmacSha256.calculateMac(
+      utf8.encode(payload),
+      secretKey: SecretKey(kMac),
+    );
+    return base64UrlNoPadEncode(macObj.bytes);
+  }
+
+  /// Phase 3: Constant-time verification of a LAN Direct Stream HMAC token.
+  static Future<bool> verifyLanStreamHmacToken({
+    required Uint8List kMac,
+    required String hubId,
+    required String sessionNonce,
+    required String trackId,
+    required int expMs,
+    required String providedToken,
+  }) async {
+    if (kMac.length != keyBytes) return false;
+    final providedBytes = base64UrlNoPadDecode(providedToken);
+    if (providedBytes == null || providedBytes.length != 32) return false;
+    final payload = '$lanStreamHmacPrefix$hubId|$sessionNonce|$trackId|$expMs';
+    final expected = await _hmacSha256.calculateMac(
+      utf8.encode(payload),
+      secretKey: SecretKey(kMac),
+    );
+    return constantTimeBytesEqual(providedBytes, expected.bytes);
   }
 
   /// Patch 2: Derives per-sender `K_e2ee_dev` (32B) via HKDF-SHA256.
